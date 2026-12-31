@@ -239,8 +239,7 @@ impl Rack {
         let (Some(a), Some(b)) = (read(&names[0]), read(&names[1])) else {
             return false;
         };
-        let slots = [a, b]
-            .map(|text| self.aside(|r| r.apply(&text).map(|()| std::mem::take(&mut r.slots))));
+        let slots = [a, b].map(|text| self.read_patch(&text).map(|(slots, _)| slots));
         let [Ok(a), Ok(b)] = slots else { return false };
         let pair = Pair {
             names,

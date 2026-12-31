@@ -1,38 +1,25 @@
 //! Random patches, small random changes, and undoing them. Each idea is tried
 //! out on a tiny hidden picture first, so that duds are never shown.
 
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use super::{Link, MAX_SLOTS, Rack, Signal, Slot, advance, layers};
 use crate::audio::{Analyser, BUFFER, Levels, demo_with};
 use crate::render::Renderer;
 
-/// Give up looking for something good after this many tries...
-const TRIES: usize = 12;
-/// ...or this many seconds, as the picture stands still meanwhile.
-const PATIENCE: f32 = 0.3;
-/// Always this many, however slow the machine: most ideas are good, so it's rare
-/// for them all to be rejected.
-const FEWEST_TRIES: usize = 3;
 const UNDOS: usize = 100;
 /// At most this many components play at once after a change.
 const BUSY: usize = 6;
 /// An operator is never mixed in less than this, or it would hardly show.
 const FAINTEST: f32 = 0.3;
 
-/// Something asked for with a key, done when the renderer is at hand.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Wish {
-    Surprise,
-    Vary,
-}
-
-/// The rack at some point, to go back to.
+/// The rack at some point: to go back to, or to change to.
 pub struct Moment {
-    slots: Vec<Slot>,
-    selected: usize,
-    patch: Option<String>,
-    saved: Option<String>,
+    pub slots: Vec<Slot>,
+    pub selected: usize,
+    /// The patch it began as, and what is in its file.
+    pub patch: Option<String>,
+    pub saved: Option<String>,
 }
 
 /// A small random number generator (splitmix64).
@@ -118,7 +105,7 @@ impl Rack {
             Some(m) => {
                 let now = self.moment();
                 self.redo.push(now);
-                self.restore(m);
+                self.change(m, false);
                 self.message = format!("undone; {} more", self.undo.len());
             }
             None => self.message = "nothing to undo".into(),
@@ -130,90 +117,22 @@ impl Rack {
             Some(m) => {
                 let now = self.moment();
                 self.undo.push(now);
-                self.restore(m);
+                self.change(m, false);
                 self.message = "back again".into();
             }
             None => self.message = "nothing to bring back".into(),
         }
     }
 
-    fn restore(&mut self, m: Moment) {
-        self.install(m.slots);
-        self.select(m.selected.min(self.slots.len().saturating_sub(1)), true);
-        self.patch = m.patch;
-        self.saved = m.saved;
-    }
-
-    /// Moves smoothly to these components. Ones that are already playing carry
-    /// on from where they are.
-    fn install(&mut self, slots: Vec<Slot>) {
-        let mut now = std::mem::take(&mut self.slots);
-        for mut slot in slots {
-            match now.iter().position(|s| s.id == slot.id) {
-                Some(i) => slot.carry_on_from(&now.remove(i)),
-                None => slot.fade = 0.0,
-            }
-            self.slots.push(slot);
-        }
-        for slot in &mut now {
-            slot.on = false;
-            slot.leaving = true;
-        }
-        self.slots.append(&mut now);
-        self.sort();
-    }
-
-    /// Does what was asked for since the last frame.
-    pub fn grant(&mut self, renderer: &mut Renderer) {
-        self.next_pair(renderer);
-        if self.on_stage() {
-            return;
-        }
-        let Some(wish) = self.wish.take() else { return };
-        let begun = Instant::now();
-        for tried in 1..=TRIES {
-            let (slots, message) = match wish {
-                Wish::Surprise => (self.surprise(), String::new()),
-                Wish::Vary => match self.vary() {
-                    Some(changed) => changed,
-                    None => {
-                        self.message = "nothing to vary: it's all locked or out".into();
-                        return;
-                    }
-                },
-            };
-            if judge(renderer, &slots).is_none() {
-                self.remember();
-                self.install(slots);
-                self.message = message;
-                if wish == Wish::Surprise {
-                    // It's a new thing, so saving asks for a new name.
-                    self.patch = None;
-                    self.saved = None;
-                    self.changed = false;
-                    self.message = "u goes back   k keeps the selected one".into();
-                }
-                self.select(self.selected.min(self.slots.len().saturating_sub(1)), false);
-                return;
-            }
-            if tried >= FEWEST_TRIES && begun.elapsed().as_secs_f32() > PATIENCE {
-                break;
-            }
-        }
-        self.message = "no good ideas that time; try again".into();
-    }
-
     /// A random patch that isn't a dud.
     pub(super) fn good_surprise(&mut self, renderer: &mut Renderer) -> Option<Vec<Slot>> {
-        (0..TRIES)
+        (0..12)
             .map(|_| self.surprise())
             .find(|slots| judge(renderer, slots).is_none())
     }
 
-    /// A random patch around whatever is locked. Everything keeps its place in
-    /// the list; only what is switched on changes, and how it is set.
-    pub(super) fn surprise(&mut self) -> Vec<Slot> {
-        let mut rng = std::mem::replace(&mut self.rng, Rng(0));
+    /// The rack with every other component listed too, switched off.
+    pub(super) fn whole_list(&mut self) -> Vec<Slot> {
         let mut slots: Vec<Slot> = self.slots.iter().filter(|s| !s.leaving).cloned().collect();
         for name in self.in_order() {
             if slots.len() < MAX_SLOTS && !slots.iter().any(|s| s.component == name) {
@@ -221,6 +140,14 @@ impl Rack {
             }
         }
         slots.sort_by_key(|s| !s.is_source);
+        slots
+    }
+
+    /// A random patch around whatever is locked. Everything keeps its place in
+    /// the list; only what is switched on changes, and how it is set.
+    pub(super) fn surprise(&mut self) -> Vec<Slot> {
+        let mut rng = std::mem::replace(&mut self.rng, Rng(0));
+        let mut slots = self.whole_list();
         for slot in slots.iter_mut().filter(|s| !s.locked) {
             slot.on = false;
         }
@@ -236,7 +163,11 @@ impl Rack {
             let target = [1, 2, 2, 2, 3, 3][rng.below(6)].max(kept + 1);
             for _ in kept..target {
                 let on = |name: &str| slots.iter().any(|s| s.on && s.component == name);
-                let ready = |name: &str| self.components.iter().any(|c| c.ready && c.name == name);
+                let ready = |name: &str| {
+                    self.components
+                        .iter()
+                        .any(|c| c.working.is_some() && c.name == name)
+                };
                 let able: Vec<usize> = (0..slots.len())
                     .filter(|i| {
                         let s = &slots[*i];
@@ -321,17 +252,29 @@ fn switch(slots: &mut [Slot], rng: &mut Rng) -> Option<String> {
 }
 
 impl Slot {
-    fn carry_on_from(&mut self, now: &Slot) {
+    /// Takes the place of `now`, and reaches its own settings in about `over`
+    /// seconds.
+    pub fn carry_on_from(&mut self, now: &Slot, over: f32) {
+        self.id = now.id;
         self.fade = now.fade;
         self.phase = now.phase;
+        self.stop_gliding();
         for knob in &mut self.knobs {
+            knob.rate = 3.0 / over.max(0.01);
             // Nothing to see while it is out, so it can jump.
             knob.glide_from = now
                 .knobs
                 .iter()
                 .find(|k| k.param.name == knob.param.name)
                 .map(|k| k.live)
-                .filter(|_| now.fade > 0.0);
+                .filter(|_| now.fade > 0.0 && over > 0.0);
+        }
+    }
+
+    pub fn stop_gliding(&mut self) {
+        for knob in &mut self.knobs {
+            knob.glide_from = None;
+            knob.behind = 0.0;
         }
     }
 
@@ -446,8 +389,8 @@ impl Slot {
 }
 
 pub const SMALL: (u32, u32) = (64, 36);
-/// Seconds that an idea plays for while you wait.
-const GLIMPSE: f32 = 1.6;
+/// Seconds that an idea for `g` or `v` plays for.
+pub const GLIMPSE: f32 = 1.6;
 /// Quiet enough that only the kicks are beats: two a second, as in most music.
 /// With more, anything that pulses would count as flashing.
 const HATS: f32 = 0.03;
@@ -460,6 +403,7 @@ fn film(
     sound: bool,
     fps: usize,
     seconds: f32,
+    go_on: &dyn Fn() -> bool,
 ) -> Option<Vec<Vec<u8>>> {
     let mut slots: Vec<Slot> = slots
         .iter()
@@ -467,16 +411,16 @@ fn film(
         .cloned()
         .map(|s| Slot { fade: 1.0, ..s })
         .collect();
-    slots
-        .iter_mut()
-        .flat_map(|s| &mut s.knobs)
-        .for_each(|k| k.glide_from = None);
+    slots.iter_mut().for_each(Slot::stop_gliding);
     renderer.at_size(SMALL, |renderer| {
         let mut analyser = Analyser::new();
         let mut samples = vec![0.0; BUFFER];
         let mut film = Vec::new();
         let dt = 1.0 / fps as f32;
         for i in 0..(fps as f32 * seconds).round() as usize {
+            if !go_on() {
+                return None;
+            }
             let time = i as f32 * dt;
             if sound {
                 demo_with(time, HATS, &mut samples);
@@ -498,17 +442,19 @@ fn film(
 
 /// What is wrong with a patch, from a glimpse of it.
 fn judge(renderer: &mut Renderer, slots: &[Slot]) -> Option<Dud> {
-    audition(renderer, slots, GLIMPSE).err()
+    audition(renderer, slots, GLIMPSE, &|| true).err()
 }
 
 /// Tries a patch out, once with a beat and once in silence, and returns the
-/// frames of the first at 60 a second.
+/// frames of the first at 60 a second. If it should not go on, the answer means
+/// nothing.
 pub fn audition(
     renderer: &mut Renderer,
     slots: &[Slot],
     seconds: f32,
+    go_on: &dyn Fn() -> bool,
 ) -> Result<Vec<Vec<u8>>, Dud> {
-    let film60 = film(renderer, slots, true, 60, seconds).unwrap_or_default();
+    let film60 = film(renderer, slots, true, 60, seconds, go_on).unwrap_or_default();
     if film60.is_empty() {
         return Err(Dud::Dark); // it could not be drawn
     }
@@ -544,7 +490,7 @@ pub fn audition(
     } else if flashes(&film60, 60) {
         return Err(Dud::Flashing);
     }
-    let quiet = film(renderer, slots, false, 30, seconds).unwrap_or_default();
+    let quiet = film(renderer, slots, false, 30, seconds, go_on).unwrap_or_default();
     let hearing = average(&mut loud.iter().zip(&quiet).map(|(a, b)| difference(a, b)));
     if hearing < 1.5 {
         return Err(Dud::Deaf);
@@ -556,7 +502,7 @@ pub fn audition(
 /// any second. This follows the limits in WCAG 2.2 (general and red flashes),
 /// but on a tiny picture and with one test sound, so it is no guarantee. What
 /// counts depends a lot on the details here.
-fn flashes(film: &[Vec<u8>], fps: usize) -> bool {
+pub fn flashes(film: &[Vec<u8>], fps: usize) -> bool {
     /// Pixels on each side of a cell, which counts as one spot.
     const CELL: usize = 4;
     const WIDE: usize = SMALL.0 as usize / CELL;
@@ -691,6 +637,10 @@ mod tests {
         let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         assert!(r.play(key) || r.key(key));
         r.grant(renderer);
+        while r.wish.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            r.grant(renderer);
+        }
         settle(r);
     }
 
@@ -775,7 +725,7 @@ mod tests {
         let list = |r: &Rack| {
             r.slots
                 .iter()
-                .map(|s| (s.id, s.component.clone()))
+                .map(|s| s.component.clone())
                 .collect::<Vec<_>>()
         };
         let (order, selected) = (list(&r), r.selected);
@@ -843,27 +793,6 @@ mod tests {
     }
 
     #[test]
-    fn changes_glide() {
-        let (mut r, _) = rack("cube");
-        let quiet = Levels {
-            bass: 0.0,
-            mid: 0.0,
-            treble: 0.0,
-            beat: 0.0,
-            beats: 0.0,
-            surge: 0.0,
-        };
-        let mut slots = r.slots.clone();
-        slots[0].knobs[1].param.set(2.0);
-        r.install(slots);
-        r.update(&quiet, 0.0, 1.0 / 60.0);
-        let size = r.slots[0].knobs[1].live;
-        assert!((0.7..1.1).contains(&size), "{size}");
-        settle(&mut r);
-        assert!((r.slots[0].knobs[1].live - 2.0).abs() < 0.02);
-    }
-
-    #[test]
     fn removing_and_loading_can_be_undone() {
         let (mut r, mut renderer) = rack("cube,twist");
         let before = r.to_text();
@@ -909,7 +838,7 @@ mod tests {
     fn most_ideas_are_good() {
         let (mut r, mut renderer) = rack("hexagons,cube,trails");
         let mut counts = std::collections::BTreeMap::new();
-        let begun = Instant::now();
+        let begun = std::time::Instant::now();
         const N: usize = 60;
         for _ in 0..N {
             let slots = r.surprise();

@@ -97,11 +97,7 @@ impl Rack {
         }
         g.at = g.at.min(g.pictures.len() - 1);
         let text = g.pictures[g.at].text.clone();
-        let slots = self.aside(|r| {
-            r.apply(&text)
-                .map(|()| (std::mem::take(&mut r.slots), r.message.clone()))
-        });
-        let (slots, problem) = slots.unwrap_or_else(|e| (Vec::new(), e));
+        let (slots, problem) = self.read_patch(&text).unwrap_or_else(|e| (Vec::new(), e));
         let slots = self.ready(slots);
         if let Some(g) = &mut self.gallery {
             g.slots = slots;
@@ -128,15 +124,9 @@ impl Rack {
             KeyCode::Char('o') => {
                 let text = g.pictures[g.at].text.clone();
                 self.gallery = None;
-                self.remember();
-                match self.apply(&text) {
-                    Ok(()) => {
-                        // Saving asks for a name, as after a surprise.
-                        self.patch = None;
-                        self.saved = None;
-                        self.changed = false;
-                        self.message = "from the gallery; u goes back".into();
-                    }
+                // Saving asks for a name, as after a surprise.
+                match self.change_to_text(&text, None) {
+                    Ok(()) => self.message = "from the gallery; u goes back".into(),
                     Err(e) => self.message = e,
                 }
             }

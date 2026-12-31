@@ -2,8 +2,10 @@
 //! of each other, then the picture goes through the operators in turn. Any
 //! slider can follow the music.
 
+mod change;
 mod evolve;
 mod gallery;
+mod ideas;
 mod patches;
 mod sidebar;
 mod sweep;
@@ -17,9 +19,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::audio::Levels;
 use crate::effects::{COMMON, FOLDER, INTERVAL, read, read_all};
 use crate::panel::{self, Param};
-use crate::render::{Layer, Renderer};
-use evolve::{Moment, Rng, Wish};
+use crate::render::{Blend, Layer, Renderer};
+use change::Changes;
+use evolve::{Moment, Rng};
 use gallery::Gallery;
+use ideas::{Ideas, Wish};
 use patches::{Entry, Store};
 use taste::Taste;
 
@@ -59,7 +63,10 @@ const BUILT_IN: [(&str, &str); 16] = [
 
 /// The number keys reach the first nine.
 const MAX_SLOTS: usize = 24;
-/// Seconds for a component to come in or go out.
+/// The places of the sliders that every component shows.
+const THRESHOLD: usize = 0;
+const FADE_TIME: usize = 1;
+/// Seconds for a single component to come in or go out.
 const FADE: f32 = 0.35;
 /// Seconds for the slow wave to go up and down.
 const WAVE_PERIOD: f32 = 8.0;
@@ -126,8 +133,9 @@ struct Knob {
     live: f32,
     /// Set to the old value when a new one should be reached smoothly.
     glide_from: Option<f32>,
-    /// How far there still is to glide.
+    /// How far there still is to glide, and how fast.
     behind: f32,
+    rate: f32,
 }
 
 impl Knob {
@@ -138,6 +146,7 @@ impl Knob {
             link: None,
             glide_from: None,
             behind: 0.0,
+            rate: 0.0,
         };
         knob.link = knob.first_link();
         knob
@@ -165,7 +174,7 @@ impl Knob {
             self.behind = from - target;
         }
         self.live = (target + self.behind).clamp(p.min, p.max);
-        self.behind *= (-dt * 7.0).exp();
+        self.behind *= (-dt * self.rate).exp();
         if p.step >= 1.0 {
             self.live = self.live.round(); // half a slice makes no sense
         }
@@ -215,8 +224,8 @@ struct Component {
     params: Vec<Param>,
     /// The source last given to the GPU, whether or not it compiled.
     tried: String,
-    /// Some version of it has compiled.
-    ready: bool,
+    /// The last version that compiled, which is the one in use.
+    working: Option<String>,
     error: Option<String>,
 }
 
@@ -229,7 +238,7 @@ impl Component {
             is_source: false,
             params: Vec::new(),
             tried: String::new(),
-            ready: false,
+            working: None,
             error: None,
         };
         c.set_source(source);
@@ -347,6 +356,12 @@ fn advance(slots: &mut [Slot], levels: &Levels, time: f32, dt: f32) {
     }
 }
 
+/// Goes from 0 to 1 without a sudden start or end.
+fn smooth(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 /// What to draw. Components that are out cost nothing.
 fn layers(slots: &[Slot]) -> Vec<Layer<'_>> {
     let playing = slots.iter().filter(|s| s.fade > 0.0);
@@ -365,9 +380,13 @@ pub struct Rack {
     common: String,
     glue: String,
     components: Vec<Component>,
+    /// Goes up with each component that is compiled.
+    shaders: u32,
     slots: Vec<Slot>,
-    /// Shared by every component, and by the effects.
-    threshold: Knob,
+    /// The beat threshold, which the effects have too, and the time to change
+    /// patches.
+    shared: [Knob; 2],
+    changes: Changes,
     /// Lit for a moment on each beat.
     beat_light: bool,
     next_id: u64,
@@ -388,6 +407,7 @@ pub struct Rack {
     kept: String,
     kept_at: Option<Instant>,
     wish: Option<Wish>,
+    ideas: Ideas,
     undo: Vec<Moment>,
     redo: Vec<Moment>,
     rng: Rng,
@@ -416,8 +436,10 @@ impl Rack {
             components: BUILT_IN
                 .map(|(name, source)| Component::new(name.into(), source.into()))
                 .into(),
+            shaders: 0,
             slots: Vec::new(),
-            threshold: Knob::new(panel::beat_threshold_slider()),
+            shared: [panel::beat_threshold_slider(), panel::patch_fade_slider()].map(Knob::new),
+            changes: Changes::new(),
             beat_light: false,
             next_id: 0,
             selected: 0,
@@ -431,6 +453,7 @@ impl Rack {
             kept: String::new(),
             kept_at: None,
             wish: None,
+            ideas: Ideas::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             rng: Rng::new(),
@@ -560,12 +583,13 @@ impl Rack {
             let result = panel::parse(&whole)
                 .and_then(known)
                 .and_then(|p| renderer.load_component(&c.name, &whole).map(|()| p));
-            c.tried = whole;
             c.error = match result {
                 Ok(params) => {
                     c.params = params;
-                    c.ready = true;
+                    c.working = Some(whole.clone());
+                    self.shaders += 1;
                     // Its sliders may have changed, so old states no longer fit.
+                    self.changes.outgoing = None;
                     self.undo.clear();
                     self.redo.clear();
                     self.slots
@@ -576,6 +600,7 @@ impl Rack {
                 }
                 Err(e) => Some(c.locate(&e, &self.glue)),
             };
+            c.tried = whole;
         }
         self.sort();
         self.knob = self.knob.min(self.knobs().saturating_sub(1));
@@ -588,18 +613,33 @@ impl Rack {
 
     /// Loudness jump that counts as a beat; higher means fewer beats.
     pub fn beat_threshold(&self) -> f32 {
-        self.threshold.param.value
+        self.shared[THRESHOLD].param.value
+    }
+
+    /// Seconds to change from one patch to another.
+    pub fn patch_fade(&self) -> f32 {
+        self.shared[FADE_TIME].param.value
+    }
+
+    pub fn set_patch_fade(&mut self, value: f32) {
+        self.shared[FADE_TIME].param.set(value);
     }
 
     pub fn set_beat_threshold(&mut self, value: f32) {
-        self.threshold.param.value = value;
-        self.threshold.live = value;
+        self.shared[THRESHOLD].param.value = value;
     }
 
     /// Moves everything on by one frame.
     pub fn update(&mut self, levels: &Levels, time: f32, dt: f32) {
         self.beat_light = levels.beat > 0.4;
-        self.threshold.update(levels, time, dt);
+        for knob in &mut self.shared {
+            knob.update(levels, time, dt);
+        }
+        if self.on_stage() {
+            self.changes.outgoing = None;
+        }
+        self.changes
+            .update(dt, |slots| advance(slots, levels, time, dt));
         if let Some(taste) = &mut self.taste {
             taste
                 .both()
@@ -626,6 +666,11 @@ impl Rack {
             (_, Some(gallery)) => &gallery.slots,
             _ => &self.slots,
         })
+    }
+
+    /// What is still to be seen of the patch before this one.
+    pub fn blend(&self) -> Option<Blend<'_>> {
+        self.changes.blend().filter(|_| !self.on_stage())
     }
 
     /// Whether a taste test or the gallery has the whole screen, and the keys.
@@ -755,33 +800,33 @@ impl Rack {
         }
     }
 
-    /// How many sliders the selected component has, with the shared one last.
+    /// How many sliders the selected component has, with the shared ones last.
     fn knobs(&self) -> usize {
-        self.slots.get(self.selected).map_or(0, |s| s.knobs.len()) + 1
+        self.slots.get(self.selected).map_or(0, |s| s.knobs.len()) + self.shared.len()
     }
 
     fn knob_at(&self, i: usize) -> &Knob {
         self.slots
             .get(self.selected)
             .and_then(|s| s.knobs.get(i))
-            .unwrap_or(&self.threshold)
+            .unwrap_or_else(|| &self.shared[self.shared_at(i).unwrap_or(0)])
     }
 
     fn knob_at_mut(&mut self, i: usize) -> &mut Knob {
-        self.slots
-            .get_mut(self.selected)
-            .and_then(|s| s.knobs.get_mut(i))
-            .unwrap_or(&mut self.threshold)
+        if let Some(shared) = self.shared_at(i) {
+            return &mut self.shared[shared];
+        }
+        &mut self.slots[self.selected].knobs[i]
     }
 
-    /// Whether this is the shared slider, which can't follow the music: it
-    /// decides what counts as a beat in the first place.
-    fn is_threshold(&self, i: usize) -> bool {
-        i + 1 == self.knobs()
+    /// Which of the shared sliders this is, if it is one. They can't follow the
+    /// music: one even decides what counts as a beat in the first place.
+    fn shared_at(&self, i: usize) -> Option<usize> {
+        i.checked_sub(self.knobs() - self.shared.len())
     }
 
     fn connect_selected(&mut self) {
-        if self.is_threshold(self.knob) {
+        if self.shared_at(self.knob).is_some() {
             self.message = "this one can't follow the music".into();
         } else {
             self.knob_at_mut(self.knob).connect_next();
@@ -789,7 +834,7 @@ impl Rack {
     }
 
     fn deepen(&mut self, by: f32) {
-        if self.is_threshold(self.knob) {
+        if self.shared_at(self.knob).is_some() {
             self.message = "this one can't follow the music".into();
         } else if let Some(link) = &mut self.knob_at_mut(self.knob).link {
             link.depth = ((link.depth + by) * 10.0).round().clamp(-10.0, 10.0) / 10.0;
@@ -819,8 +864,8 @@ impl Rack {
         }
         match key.code {
             _ if self.choosing() => return false,
-            KeyCode::Char('g') => self.wish = Some(Wish::Surprise),
-            KeyCode::Char('v') => self.wish = Some(Wish::Vary),
+            KeyCode::Char('g') => self.ask(Wish::Surprise),
+            KeyCode::Char('v') => self.ask(Wish::Vary),
             KeyCode::Char('t') => self.start_tasting(),
             KeyCode::Char('b') => {
                 if let Err(e) = self.open_gallery() {
@@ -959,7 +1004,6 @@ impl Rack {
         let Some(entry) = self.entries.get(at).cloned() else {
             return;
         };
-        self.remember();
         match self.load_entry(&entry) {
             Ok(()) => {
                 self.menu = Menu::Closed;
@@ -967,10 +1011,7 @@ impl Rack {
                     self.message = format!("loaded {}", entry.title());
                 }
             }
-            Err(e) => {
-                self.undo.pop(); // nothing happened
-                self.message = e;
-            }
+            Err(e) => self.message = e,
         }
     }
 
@@ -1231,23 +1272,26 @@ mod tests {
     }
 
     #[test]
-    fn beat_threshold_is_under_every_component() {
+    fn shared_sliders_are_under_every_component() {
         let mut r = Rack::new();
         for names in ["", "cube", "twist"] {
             r.fill(names).unwrap();
             r.select(r.slots.len().saturating_sub(1), true);
-            let before = r.beat_threshold();
-            press(&mut r, KeyCode::Up); // wraps to the last
-            press(&mut r, KeyCode::Right);
-            press(&mut r, KeyCode::Char('c'));
-            press(&mut r, KeyCode::Char('.'));
-            assert!(
-                (r.beat_threshold() - before - 0.02).abs() < 1e-5 && r.threshold.link.is_none()
-            );
+            let before = (r.beat_threshold(), r.patch_fade());
+            for _ in 0..2 {
+                press(&mut r, KeyCode::Up); // wraps to the last
+                press(&mut r, KeyCode::Right);
+                press(&mut r, KeyCode::Char('c'));
+                press(&mut r, KeyCode::Char('.'));
+            }
+            assert!((r.beat_threshold() - before.0 - 0.02).abs() < 1e-5);
+            assert_eq!(r.patch_fade(), before.1 + 0.25);
+            assert!(r.shared.iter().all(|k| k.link.is_none()));
         }
         press(&mut r, KeyCode::Char('0'));
         assert_eq!(r.beat_threshold(), 0.12);
-        assert!(!r.to_text().contains("threshold")); // it isn't part of a patch
+        let text = r.to_text(); // they aren't part of a patch
+        assert!(!text.contains("threshold") && !text.contains("fade"));
     }
 
     #[test]

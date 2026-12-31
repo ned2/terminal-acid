@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::audio::{Analyser, Levels, SPECTRUM_BANDS, SPECTRUM_HISTORY, WAVE_POINTS};
 use crate::panel::MAX_PARAMS;
-pub use layers::Layer;
+pub use layers::{Blend, From, Layer};
 
 const FEEDBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -90,7 +90,13 @@ impl Renderer {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .context("no usable GPU found")?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        // By default, memory is taken in such large steps that the picture stops for
+        // up to half a second when it takes one.
+        let options = wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&options))
             .context("could not open the GPU")?;
 
         let layout = make_layout(&device, false);
@@ -412,7 +418,18 @@ fn draw(
     bind: &wgpu::BindGroup,
     view: &wgpu::TextureView,
 ) {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let mut pass = clear(encoder, view);
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bind, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+/// Starts a pass on a black picture, and only blackens it if nothing is drawn.
+fn clear<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view,
             depth_slice: None,
@@ -423,10 +440,7 @@ fn draw(
             },
         })],
         ..Default::default()
-    });
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, bind, &[]);
-    pass.draw(0..3, 0..1);
+    })
 }
 
 impl Pipelines {

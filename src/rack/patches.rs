@@ -9,7 +9,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use super::{Link, MAX_SLOTS, Menu, Rack, Signal};
+use super::evolve::Moment;
+use super::{Link, MAX_SLOTS, Menu, Rack, Signal, Slot};
 use crate::config::write;
 
 pub const MAX_NAME: usize = 30;
@@ -110,35 +111,39 @@ pub fn check_name(name: &str) -> Result<(), &'static str> {
     }
 }
 
-impl Rack {
-    /// The rack as text, leaving out anything on its way out.
-    pub(super) fn to_text(&self) -> String {
-        let mut text = String::new();
-        for s in self.slots.iter().filter(|s| !s.leaving) {
-            let (on, locked) = (
-                if s.on { "on" } else { "off" },
-                if s.locked { " locked" } else { "" },
-            );
-            text += &format!("[{}] {on}{locked}\n", s.component);
-            for k in &s.knobs {
-                text += &format!("{} = {:.*}", k.param.name, k.param.decimals, k.param.value);
-                if let Some(l) = &k.link {
-                    text += &format!(", {} {:+.1}", l.signal.name(), l.depth);
-                }
-                text.push('\n');
+impl Slot {
+    pub fn to_text(&self) -> String {
+        let (on, locked) = (
+            if self.on { "on" } else { "off" },
+            if self.locked { " locked" } else { "" },
+        );
+        let mut text = format!("[{}] {on}{locked}\n", self.component);
+        for k in &self.knobs {
+            text += &format!("{} = {:.*}", k.param.name, k.param.decimals, k.param.value);
+            if let Some(l) = &k.link {
+                text += &format!(", {} {:+.1}", l.signal.name(), l.depth);
             }
             text.push('\n');
         }
+        text.push('\n');
         text
     }
+}
 
-    /// Fades from the current rack to the one in `text`. Components that it
+impl Rack {
+    /// The rack as text, leaving out anything on its way out.
+    pub(super) fn to_text(&self) -> String {
+        let staying = self.slots.iter().filter(|s| !s.leaving);
+        staying.map(Slot::to_text).collect()
+    }
+
+    /// Puts the patch in `text` into the rack, without a fade. Components that it
     /// doesn't mention are listed too, switched off.
     pub(super) fn apply(&mut self, text: &str) -> Result<(), String> {
         if !text.lines().any(|l| l.starts_with('[')) {
             return Err("there is no patch in that file".into());
         }
-        let mut old = std::mem::take(&mut self.slots);
+        self.slots.clear();
         let mut missing = Vec::new();
         let mut known = false;
         for line in text.lines().map(str::trim) {
@@ -156,11 +161,6 @@ impl Rack {
             }
         }
         self.list_the_rest();
-        for slot in &mut old {
-            slot.on = false;
-            slot.leaving = true;
-        }
-        self.slots.append(&mut old);
         self.sort();
         let first = self.slots.iter().position(|s| s.on).unwrap_or(0);
         self.select(first, true);
@@ -169,6 +169,35 @@ impl Rack {
         } else {
             format!("missing: {}", missing.join(", "))
         };
+        Ok(())
+    }
+
+    /// Reads a patch without touching the rack. Also says what was missing.
+    pub(super) fn read_patch(&mut self, text: &str) -> Result<(Vec<Slot>, String), String> {
+        self.aside(|r| {
+            r.apply(text)?;
+            Ok((std::mem::take(&mut r.slots), std::mem::take(&mut r.message)))
+        })
+    }
+
+    /// Changes to the patch in `text`, which has this name if it was saved.
+    pub(super) fn change_to_text(
+        &mut self,
+        text: &str,
+        patch: Option<String>,
+    ) -> Result<(), String> {
+        let (slots, missing) = self.read_patch(text)?;
+        let saved = patch
+            .as_ref()
+            .and_then(|p| fs::read_to_string(self.store.as_ref()?.patch(p)).ok());
+        let to = Moment {
+            selected: slots.iter().position(|s| s.on).unwrap_or(0),
+            slots,
+            patch,
+            saved,
+        };
+        self.change(to, true);
+        self.message = missing;
         Ok(())
     }
 
@@ -273,7 +302,7 @@ impl Rack {
         name + &self.to_text()
     }
 
-    fn is_changed(&self) -> bool {
+    pub(super) fn is_changed(&self) -> bool {
         // Components that were only listed after the patch was saved, and are
         // still off, don't count.
         let text = self.to_text();
@@ -337,22 +366,7 @@ impl Rack {
             .transpose()
             .map_err(|e| format!("could not load: {e}"))?;
         let before = self.with_name();
-        match &text {
-            Some(text) => self.apply(text)?,
-            None => {
-                let mut fresh = Rack {
-                    components: std::mem::take(&mut self.components),
-                    ..Rack::new()
-                };
-                fresh.starter();
-                self.components = std::mem::take(&mut fresh.components);
-                self.apply(&fresh.to_text())?;
-            }
-        }
-        if let Err(e) = write(&previous, &before) {
-            self.message = format!("the old rack was not kept: {e}");
-        }
-        self.patch = match entry {
+        let patch = match entry {
             Entry::Saved(name) => Some(name.clone()),
             Entry::Previous => text
                 .as_ref()
@@ -360,10 +374,16 @@ impl Rack {
                 .map(str::to_owned),
             Entry::Starter => None,
         };
-        self.saved = self
-            .patch
-            .as_ref()
-            .and_then(|p| fs::read_to_string(self.store.as_ref()?.patch(p)).ok());
+        let text = text.unwrap_or_else(|| {
+            self.aside(|r| {
+                r.starter();
+                r.to_text()
+            })
+        });
+        self.change_to_text(&text, patch)?;
+        if let Err(e) = write(&previous, &before) {
+            self.message = format!("the old rack was not kept: {e}");
+        }
         self.keep();
         Ok(())
     }

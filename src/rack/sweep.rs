@@ -178,7 +178,7 @@ impl Sweep {
                 continue;
             };
             if rack.replace(&text).is_ok()
-                && let Ok(film) = audition(renderer, &rack.slots, TRIAL)
+                && let Ok(film) = audition(renderer, &rack.slots, TRIAL, &|| true)
             {
                 let look = Look::new(&film, &rack.slots);
                 sweep.kept.push(Kept { file, text, look });
@@ -191,7 +191,7 @@ impl Sweep {
     fn step(&mut self, rack: &mut Rack, renderer: &mut Renderer) -> io::Result<()> {
         let slots = self.idea(rack);
         self.tried += 1;
-        let Ok(film) = audition(renderer, &slots, TRIAL) else {
+        let Ok(film) = audition(renderer, &slots, TRIAL, &|| true) else {
             self.duds += 1;
             return Ok(());
         };

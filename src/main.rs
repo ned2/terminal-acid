@@ -158,7 +158,7 @@ fn main() -> Result<()> {
             let mut panel = Panel::new(panel::load_saved());
             let result = run(&options, effects, &mut panel, &mut rack);
             rack.keep();
-            panel.keep_beat_threshold();
+            panel.keep_rack_settings();
             result
         }
     }
@@ -177,6 +177,7 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
     // Open the GPU before touching the terminal, so errors print normally.
     let mut renderer = Renderer::new(16, 16)?;
     rack.set_beat_threshold(panel.beat_threshold());
+    rack.set_patch_fade(panel.patch_fade());
     let mut shader_error = use_effect(&effects, &mut renderer, panel, true);
     let mut auto = options.auto;
     let mut travelled = 0.0;
@@ -328,9 +329,10 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
         last = now;
 
         capture.latest(&mut samples);
-        // One setting, changed from whichever sidebar is showing.
+        // The settings, changed from whichever sidebar is showing.
         if in_rack {
             panel.set_beat_threshold(rack.beat_threshold());
+            panel.set_patch_fade(rack.patch_fade());
         } else {
             rack.set_beat_threshold(panel.beat_threshold());
         }
@@ -362,7 +364,13 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
             rack.poll(&mut renderer);
             rack.grant(&mut renderer);
             rack.update(&levels, time, dt);
-            renderer.frame_layers(&uniforms, &analyser, &rack.layers(), &mut pixels)?;
+            renderer.frame_rack(
+                &uniforms,
+                &analyser,
+                &rack.layers(),
+                rack.blend(),
+                &mut pixels,
+            )?;
         } else {
             renderer.frame(&uniforms, &analyser, &panel.values(), &mut pixels)?;
         }
@@ -412,7 +420,7 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
         if window >= 1.0 {
             shown_fps = shown as f32 / window;
             (shown, shown_since) = (0, now);
-            panel.keep_beat_threshold();
+            panel.keep_rack_settings();
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
-use super::{Knob, Menu, Rack};
+use super::{Knob, Menu, Rack, THRESHOLD};
 use crate::panel::WIDTH;
 
 // Columns: " > label        ━━━●────────  0.50 treble "
@@ -11,7 +11,7 @@ const TRACK_START: usize = 3 + LABEL;
 const TRACK: usize = 12;
 const TAG_START: usize = TRACK_START + TRACK + 7;
 const TAG: usize = 6;
-/// The beat threshold has a longer name, but no signal to show.
+/// The shared sliders have longer names, but no signal to show.
 const WIDER: usize = 2;
 /// Up to here, a click on a component switches it in or out.
 const SWITCH: i32 = 5;
@@ -168,9 +168,13 @@ impl Rack {
                 };
                 format!("\x1b[38;5;80m ── {:<w$.w$} ", text, w = W - 5)
             }
-            Row::Knob(i) if self.is_threshold(i) => {
-                let light = if self.beat_light { "●" } else { "·" };
-                draw_knob(&self.threshold, i == self.knob, LABEL + WIDER, light)
+            Row::Knob(i) if self.shared_at(i).is_some() => {
+                let tag = match self.shared_at(i) {
+                    Some(THRESHOLD) if self.beat_light => "●",
+                    Some(THRESHOLD) => "·",
+                    _ => "sec",
+                };
+                draw_knob(self.knob_at(i), i == self.knob, LABEL + WIDER, tag)
             }
             Row::Knob(i) => {
                 let k = self.knob_at(i);
@@ -233,7 +237,12 @@ impl Rack {
         }
         let k = self.knob_at(self.knob);
         match &k.link {
-            _ if self.is_threshold(self.knob) => "higher: fewer beats. Shared by everything".into(),
+            _ if self.shared_at(self.knob) == Some(THRESHOLD) => {
+                "higher: fewer beats. Shared by everything".into()
+            }
+            _ if self.shared_at(self.knob).is_some() => {
+                "for g, v, undo and loading. 0: at once".into()
+            }
             Some(l) => format!(
                 "{} follows {} by {:+.1}",
                 k.param.label,
@@ -304,7 +313,12 @@ impl Rack {
     }
 
     fn track_start(&self, i: usize) -> usize {
-        TRACK_START + if self.is_threshold(i) { WIDER } else { 0 }
+        TRACK_START
+            + if self.shared_at(i).is_some() {
+                WIDER
+            } else {
+                0
+            }
     }
 }
 

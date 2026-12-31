@@ -161,11 +161,18 @@ pub struct Panel {
     selected: usize,
     dragging: Option<usize>,
     message: String,
-    /// The rack has changed the beat threshold, and it isn't saved yet.
-    unsaved_threshold: bool,
+    /// How long the rack takes to change patches. It only has a slider there.
+    patch_fade: Param,
+    /// The rack has changed one of its settings here, and it isn't saved yet.
+    unsaved: bool,
 }
 
 /// The slider that the effects and the rack share.
+pub fn patch_fade_slider() -> Param {
+    parse_field("patch_fade: f32, // slider: Patch fade, 0 to 8, step 0.25, default 1")
+        .expect("the patch fade slider is valid")
+}
+
 pub fn beat_threshold_slider() -> Param {
     parse_field(SHARED[0]).expect("shared sliders are valid")
 }
@@ -173,7 +180,8 @@ pub fn beat_threshold_slider() -> Param {
 impl Panel {
     pub fn new(saved: BTreeMap<String, f32>) -> Self {
         let mut shared = SHARED.map(|line| parse_field(line).expect("shared sliders are valid"));
-        for p in &mut shared {
+        let mut patch_fade = patch_fade_slider();
+        for p in shared.iter_mut().chain([&mut patch_fade]) {
             if let Some(v) = saved.get(&p.name) {
                 p.set(*v);
             }
@@ -188,7 +196,8 @@ impl Panel {
             selected: 0,
             dragging: None,
             message: String::new(),
-            unsaved_threshold: false,
+            patch_fade,
+            unsaved: false,
         }
     }
 
@@ -236,15 +245,29 @@ impl Panel {
         let own = self.own();
         if self.params[own].value != value {
             self.params[own].value = value;
-            self.unsaved_threshold = true;
+            self.unsaved = true;
         }
     }
 
-    /// Saves the beat threshold if the rack changed it, and nothing else.
-    pub fn keep_beat_threshold(&mut self) {
-        if std::mem::take(&mut self.unsaved_threshold) {
+    /// Seconds that the rack takes to change patches.
+    pub fn patch_fade(&self) -> f32 {
+        self.patch_fade.value
+    }
+
+    pub fn set_patch_fade(&mut self, value: f32) {
+        if self.patch_fade.value != value {
+            self.patch_fade.value = value;
+            self.unsaved = true;
+        }
+    }
+
+    /// Saves the settings that the rack changed, and nothing else.
+    pub fn keep_rack_settings(&mut self) {
+        if std::mem::take(&mut self.unsaved) {
             let own = self.own();
             save_values(&mut self.saved, "", &self.params[own..]);
+            let fade = std::slice::from_ref(&self.patch_fade);
+            save_values(&mut self.saved, "", fade);
             // Not worth interrupting anyone for; it still works until they quit.
             let _ = self.write_saved();
         }
@@ -439,7 +462,9 @@ impl Panel {
         {
             save_values(&mut self.saved, &prefix, params);
         }
-        self.unsaved_threshold = false;
+        let fade = std::slice::from_ref(&self.patch_fade);
+        save_values(&mut self.saved, "", fade);
+        self.unsaved = false;
         self.write_saved()
     }
 
