@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::beat::BeatDetector;
 use libpulse_binding::{def::BufferAttr, sample, stream::Direction};
 use libpulse_simple_binding::Simple;
-use crate::beat::BeatDetector;
 use realfft::{RealFftPlanner, RealToComplex, num_complex::Complex};
 
 pub const RATE: u32 = 48_000;
@@ -81,7 +81,12 @@ impl Capture {
                 }
             });
         }
-        Self { source, shared, stop, started: Instant::now() }
+        Self {
+            source,
+            shared,
+            stop,
+            started: Instant::now(),
+        }
     }
 
     pub fn error(&self) -> Option<String> {
@@ -113,7 +118,11 @@ impl Drop for Capture {
 }
 
 fn capture_loop(device: &str, shared: &Mutex<Shared>, stop: &AtomicBool) -> Result<(), String> {
-    let spec = sample::Spec { format: sample::Format::FLOAT32NE, channels: 1, rate: RATE };
+    let spec = sample::Spec {
+        format: sample::Format::FLOAT32NE,
+        channels: 1,
+        rate: RATE,
+    };
     let attr = BufferAttr {
         maxlength: u32::MAX,
         tlength: u32::MAX,
@@ -124,13 +133,22 @@ fn capture_loop(device: &str, shared: &Mutex<Shared>, stop: &AtomicBool) -> Resu
     };
     let err = |e: libpulse_binding::error::PAErr| e.to_string().unwrap_or_else(|| format!("{e:?}"));
     let pulse = Simple::new(
-        None, "terminal-acid", Direction::Record, Some(device), "visualiser", &spec, None, Some(&attr),
+        None,
+        "terminal-acid",
+        Direction::Record,
+        Some(device),
+        "visualiser",
+        &spec,
+        None,
+        Some(&attr),
     )
     .map_err(err)?;
 
     let mut chunk = [0f32; CHUNK];
     while !stop.load(Ordering::Relaxed) {
-        pulse.read(bytemuck::cast_slice_mut(&mut chunk)).map_err(err)?;
+        pulse
+            .read(bytemuck::cast_slice_mut(&mut chunk))
+            .map_err(err)?;
         let mut shared = shared.lock().unwrap();
         shared.samples.drain(..CHUNK);
         shared.samples.extend(chunk);
@@ -228,7 +246,11 @@ impl Analyser {
         let samples = &recent[recent.len() - FFT_SIZE..];
         // Remove any DC offset, which cheap microphones often have.
         // Weighted by the window, so the correction itself adds no false bass.
-        let weighted = samples.iter().zip(&self.window).map(|(s, w)| s * w).sum::<f32>();
+        let weighted = samples
+            .iter()
+            .zip(&self.window)
+            .map(|(s, w)| s * w)
+            .sum::<f32>();
         let mean = weighted / self.window.iter().sum::<f32>();
 
         let peak = samples.iter().fold(0f32, |m, s| m.max((s - mean).abs()));
@@ -240,10 +262,15 @@ impl Analyser {
             *w = ((pair / 2.0 - mean) / self.peak * self.gain).clamp(-1.5, 1.5);
         }
 
-        let mut input: Vec<f32> =
-            samples.iter().zip(&self.window).map(|(s, w)| (s - mean) * w).collect();
+        let mut input: Vec<f32> = samples
+            .iter()
+            .zip(&self.window)
+            .map(|(s, w)| (s - mean) * w)
+            .collect();
         let mut spectrum = self.fft.make_output_vec();
-        self.fft.process(&mut input, &mut spectrum).expect("buffers match the FFT plan");
+        self.fft
+            .process(&mut input, &mut spectrum)
+            .expect("buffers match the FFT plan");
 
         let hz_per_bin = RATE as f32 / FFT_SIZE as f32;
         for (band, (lo, hi)) in BANDS.into_iter().enumerate() {
@@ -254,7 +281,11 @@ impl Analyser {
             *avg = (*avg + (level - *avg) * (dt / 3.0).min(1.0)).max(BAND_FLOOR);
             let relative = (level / *avg * self.gain).min(3.0);
             // Rise fast, fall slowly.
-            let speed = if relative > self.smooth[band] { 40.0 } else { 9.0 };
+            let speed = if relative > self.smooth[band] {
+                40.0
+            } else {
+                9.0
+            };
             self.smooth[band] += (relative - self.smooth[band]) * (1.0 - (-dt * speed).exp());
         }
 
@@ -269,7 +300,14 @@ impl Analyser {
         let surge = self.surge_left * (1.0 - (-dt * 12.0).exp());
         self.surge_left -= surge;
         let [bass, mid, treble] = self.smooth;
-        Levels { bass, mid, treble, beat: self.beat, beats: self.count, surge }
+        Levels {
+            bass,
+            mid,
+            treble,
+            beat: self.beat,
+            beats: self.count,
+            surge,
+        }
     }
 
     fn update_spectrum(&mut self, bins: &[Complex<f32>], dt: f32) {
@@ -277,7 +315,8 @@ impl Analyser {
         while self.scroll >= 1.0 {
             self.scroll -= 1.0;
             // Shift history back a row; the front row carries on from there.
-            self.spectrum.copy_within(..SPECTRUM_BANDS * (SPECTRUM_HISTORY - 1), SPECTRUM_BANDS);
+            self.spectrum
+                .copy_within(..SPECTRUM_BANDS * (SPECTRUM_HISTORY - 1), SPECTRUM_BANDS);
         }
 
         // Bands are evenly spaced in pitch, from 40 Hz to 12 kHz.
@@ -297,7 +336,9 @@ impl Analyser {
         };
         let levels: [f32; SPECTRUM_BANDS] = std::array::from_fn(level);
         let peak = levels.iter().fold(0f32, |m, l| m.max(*l));
-        self.spectrum_peak = peak.max(self.spectrum_peak * (-dt / 4.0).exp()).max(PEAK_FLOOR);
+        self.spectrum_peak = peak
+            .max(self.spectrum_peak * (-dt / 4.0).exp())
+            .max(PEAK_FLOOR);
         for (now, level) in self.spectrum.iter_mut().zip(levels) {
             let target = (level / self.spectrum_peak * self.gain).min(1.0).powf(0.7);
             let speed = if target > *now { 45.0 } else { 7.0 };
@@ -311,7 +352,9 @@ mod tests {
     use super::*;
 
     fn tone(hz: f32, amp: f32) -> Vec<f32> {
-        (0..FFT_SIZE).map(|i| amp * (TAU * hz * i as f32 / RATE as f32).sin()).collect()
+        (0..FFT_SIZE)
+            .map(|i| amp * (TAU * hz * i as f32 / RATE as f32).sin())
+            .collect()
     }
 
     fn settle(samples: &[f32]) -> (Analyser, Levels) {
@@ -338,10 +381,15 @@ mod tests {
             let row = |r: usize| a.spectrum[r * SPECTRUM_BANDS..][..SPECTRUM_BANDS].to_vec();
             assert!(a.spectrum.iter().all(|v| (0.0..=1.0).contains(v)));
             assert!(row(2).iter().any(|v| *v > 0.1) && row(20).iter().all(|v| *v == 0.0));
-            (0..SPECTRUM_BANDS).max_by(|x, y| row(0)[*x].total_cmp(&row(0)[*y])).unwrap()
+            (0..SPECTRUM_BANDS)
+                .max_by(|x, y| row(0)[*x].total_cmp(&row(0)[*y]))
+                .unwrap()
         };
         let (low, middle, high) = (loudest(80.0), loudest(800.0), loudest(8_000.0));
-        assert!(low < 12 && (28..40).contains(&middle) && high > 52, "{low} {middle} {high}");
+        assert!(
+            low < 12 && (28..40).contains(&middle) && high > 52,
+            "{low} {middle} {high}"
+        );
     }
 
     #[test]
@@ -350,12 +398,19 @@ mod tests {
         let mut samples = vec![0.0; BUFFER];
         for i in 0..200 {
             // Two seconds of demo, then silence to let the last surge finish.
-            if i < 120 { demo(i as f32 / 60.0, &mut samples) } else { samples.fill(0.0) }
+            if i < 120 {
+                demo(i as f32 / 60.0, &mut samples)
+            } else {
+                samples.fill(0.0)
+            }
             let l = a.update(&samples, 1.0 / 60.0);
             total += l.surge;
             beats = l.beats;
         }
-        assert!(beats >= 4.0 && (total - beats).abs() < 0.01, "{total} for {beats}");
+        assert!(
+            beats >= 4.0 && (total - beats).abs() < 0.01,
+            "{total} for {beats}"
+        );
     }
 
     #[test]

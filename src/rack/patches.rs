@@ -6,8 +6,8 @@
 //! size = 0.70, beat +0.3
 //! ```
 
-use std::path::PathBuf;
 use std::fs;
+use std::path::PathBuf;
 
 use super::{Link, MAX_SLOTS, Menu, Rack, Signal};
 use crate::config::write;
@@ -62,7 +62,10 @@ impl Store {
     }
 
     fn names(&self) -> Vec<String> {
-        let files = fs::read_dir(self.folder.join("patches")).into_iter().flatten().flatten();
+        let files = fs::read_dir(self.folder.join("patches"))
+            .into_iter()
+            .flatten()
+            .flatten();
         let mut names: Vec<String> = files
             .filter_map(|f| Some(f.file_name().to_str()?.strip_suffix(".txt")?.to_owned()))
             .filter(|n| check_name(n).is_ok())
@@ -76,7 +79,10 @@ impl Store {
 pub fn check_name(name: &str) -> Result<(), &'static str> {
     if name.trim().is_empty() {
         Err("it needs a name")
-    } else if name.starts_with('.') || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+    } else if name.starts_with('.')
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
         Err("no slashes, or dots at the start")
     } else {
         Ok(())
@@ -88,7 +94,10 @@ impl Rack {
     pub(super) fn to_text(&self) -> String {
         let mut text = String::new();
         for s in self.slots.iter().filter(|s| !s.leaving) {
-            let (on, locked) = (if s.on { "on" } else { "off" }, if s.locked { " locked" } else { "" });
+            let (on, locked) = (
+                if s.on { "on" } else { "off" },
+                if s.locked { " locked" } else { "" },
+            );
             text += &format!("[{}] {on}{locked}\n", s.component);
             for k in &s.knobs {
                 text += &format!("{} = {:.*}", k.param.name, k.param.decimals, k.param.value);
@@ -134,15 +143,24 @@ impl Rack {
         self.sort();
         let first = self.slots.iter().position(|s| s.on).unwrap_or(0);
         self.select(first, true);
-        self.message = if missing.is_empty() { String::new() } else { format!("missing: {}", missing.join(", ")) };
+        self.message = if missing.is_empty() {
+            String::new()
+        } else {
+            format!("missing: {}", missing.join(", "))
+        };
         Ok(())
     }
 
     /// Sets a slider of the last component. `text` is like "0.70, beat +0.3".
     fn apply_slider(&mut self, name: &str, text: &str) {
         let slot = self.slots.last_mut();
-        let Some(knob) = slot.and_then(|s| s.knobs.iter_mut().find(|k| k.param.name == name)) else { return };
-        let (value, link) = text.split_once(',').map_or((text, None), |(v, l)| (v, Some(l)));
+        let Some(knob) = slot.and_then(|s| s.knobs.iter_mut().find(|k| k.param.name == name))
+        else {
+            return;
+        };
+        let (value, link) = text
+            .split_once(',')
+            .map_or((text, None), |(v, l)| (v, Some(l)));
         if let Some(value) = value.trim().parse().ok().filter(|v: &f32| v.is_finite()) {
             knob.param.set(value);
         }
@@ -151,7 +169,11 @@ impl Rack {
             let signal = Signal::named(signal)?;
             let depth: f32 = depth.trim().parse().ok()?;
             let value = knob.param.value;
-            depth.is_finite().then_some(Link { signal, depth: depth.clamp(-1.0, 1.0), moved: (value, value) })
+            depth.is_finite().then_some(Link {
+                signal,
+                depth: depth.clamp(-1.0, 1.0),
+                moved: (value, value),
+            })
         });
         knob.live = knob.param.value;
     }
@@ -159,7 +181,10 @@ impl Rack {
     /// Adds every component not in the rack yet, switched off.
     fn list_the_rest(&mut self) {
         for name in self.in_order() {
-            if self.slots.len() < MAX_SLOTS && !self.slots.iter().any(|s| s.component == name) && self.push(&name) {
+            if self.slots.len() < MAX_SLOTS
+                && !self.slots.iter().any(|s| s.component == name)
+                && self.push(&name)
+            {
                 self.slots.last_mut().expect("just added").on = false;
             }
         }
@@ -177,10 +202,18 @@ impl Rack {
                 if self.apply(&text).is_err() {
                     self.starter();
                 }
-                self.patch = text.lines().next().and_then(|l| l.strip_prefix("# ")).map(str::to_owned);
+                self.patch = text
+                    .lines()
+                    .next()
+                    .and_then(|l| l.strip_prefix("# "))
+                    .map(str::to_owned);
             }
             Some(what) => {
-                let saved = self.store.as_ref().filter(|_| check_name(what).is_ok()).and_then(|s| read(s.patch(what)));
+                let saved = self
+                    .store
+                    .as_ref()
+                    .filter(|_| check_name(what).is_ok())
+                    .and_then(|s| read(s.patch(what)));
                 match saved {
                     Some(text) => {
                         self.apply(&text)?;
@@ -188,7 +221,11 @@ impl Rack {
                     }
                     None => self.fill(what).map_err(|e| {
                         let names = self.store.as_ref().map(Store::names).unwrap_or_default();
-                        if names.is_empty() { e } else { format!("{e}\nand these patches: {}", names.join(", ")) }
+                        if names.is_empty() {
+                            e
+                        } else {
+                            format!("{e}\nand these patches: {}", names.join(", "))
+                        }
                     })?,
                 }
                 // This rack will soon replace the last one, so keep that.
@@ -198,13 +235,20 @@ impl Rack {
             }
         }
         self.kept = self.with_name();
-        self.saved = self.patch.as_ref().and_then(|p| read(self.store.as_ref()?.patch(p)));
+        self.saved = self
+            .patch
+            .as_ref()
+            .and_then(|p| read(self.store.as_ref()?.patch(p)));
         self.changed = self.is_changed();
         Ok(())
     }
 
     fn with_name(&self) -> String {
-        let name = self.patch.as_ref().map(|p| format!("# {p}\n")).unwrap_or_default();
+        let name = self
+            .patch
+            .as_ref()
+            .map(|p| format!("# {p}\n"))
+            .unwrap_or_default();
         name + &self.to_text()
     }
 
@@ -212,14 +256,23 @@ impl Rack {
         // Components that were only listed after the patch was saved, and are
         // still off, don't count.
         let text = self.to_text();
-        let blocks = |text: &str| text.split("\n\n").map(|b| b.trim().to_owned()).collect::<Vec<_>>();
+        let blocks = |text: &str| {
+            text.split("\n\n")
+                .map(|b| b.trim().to_owned())
+                .collect::<Vec<_>>()
+        };
         let same = |saved: &String| {
             let saved = blocks(saved);
-            let known = |b: &String| saved.contains(b) || !b.lines().next().is_some_and(|l| l.contains("] off"));
+            let known = |b: &String| {
+                saved.contains(b) || !b.lines().next().is_some_and(|l| l.contains("] off"))
+            };
             let name = |b: &String| b.split(']').next().map(str::to_owned);
             // One that was saved and has since changed does count.
             let listed = |b: &String| saved.iter().any(|s| name(s) == name(b));
-            blocks(&text).into_iter().filter(|b| known(b) || listed(b)).eq(saved.iter().cloned())
+            blocks(&text)
+                .into_iter()
+                .filter(|b| known(b) || listed(b))
+                .eq(saved.iter().cloned())
         };
         self.saved.as_ref().is_some_and(|s| !same(s))
     }
@@ -258,12 +311,18 @@ impl Rack {
             Entry::Starter => None,
         };
         let previous = store.previous();
-        let text = path.map(fs::read_to_string).transpose().map_err(|e| format!("could not load: {e}"))?;
+        let text = path
+            .map(fs::read_to_string)
+            .transpose()
+            .map_err(|e| format!("could not load: {e}"))?;
         let before = self.with_name();
         match &text {
             Some(text) => self.apply(text)?,
             None => {
-                let mut fresh = Rack { components: std::mem::take(&mut self.components), ..Rack::new() };
+                let mut fresh = Rack {
+                    components: std::mem::take(&mut self.components),
+                    ..Rack::new()
+                };
                 fresh.starter();
                 self.components = std::mem::take(&mut fresh.components);
                 self.apply(&fresh.to_text())?;
@@ -274,17 +333,24 @@ impl Rack {
         }
         self.patch = match entry {
             Entry::Saved(name) => Some(name.clone()),
-            Entry::Previous => text.as_ref().and_then(|t| t.lines().next()?.strip_prefix("# ")).map(str::to_owned),
+            Entry::Previous => text
+                .as_ref()
+                .and_then(|t| t.lines().next()?.strip_prefix("# "))
+                .map(str::to_owned),
             Entry::Starter => None,
         };
-        self.saved = self.patch.as_ref().and_then(|p| fs::read_to_string(self.store.as_ref()?.patch(p)).ok());
+        self.saved = self
+            .patch
+            .as_ref()
+            .and_then(|p| fs::read_to_string(self.store.as_ref()?.patch(p)).ok());
         self.keep();
         Ok(())
     }
 
     pub(super) fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
         let store = self.store.as_ref().ok_or("no home folder")?;
-        fs::rename(store.patch(from), store.patch(to)).map_err(|e| format!("could not rename: {e}"))?;
+        fs::rename(store.patch(from), store.patch(to))
+            .map_err(|e| format!("could not rename: {e}"))?;
         if self.patch.as_deref() == Some(from) {
             self.patch = Some(to.to_owned());
         }
@@ -304,12 +370,22 @@ impl Rack {
 
     /// Opens the list of patches.
     pub(super) fn list_patches(&mut self, at: usize) {
-        self.entries = self.store.as_ref().map(Store::names).unwrap_or_default().into_iter().map(Entry::Saved).collect();
+        self.entries = self
+            .store
+            .as_ref()
+            .map(Store::names)
+            .unwrap_or_default()
+            .into_iter()
+            .map(Entry::Saved)
+            .collect();
         if self.store.as_ref().is_some_and(|s| s.previous().exists()) {
             self.entries.push(Entry::Previous);
         }
         self.entries.push(Entry::Starter);
-        self.menu = Menu::Patches { at: at.min(self.entries.len() - 1), deleting: false };
+        self.menu = Menu::Patches {
+            at: at.min(self.entries.len() - 1),
+            deleting: false,
+        };
     }
 }
 
@@ -356,11 +432,22 @@ mod tests {
     }
 
     fn playing(r: &Rack) -> Vec<&str> {
-        r.slots.iter().filter(|s| s.on).map(|s| s.component.as_str()).collect()
+        r.slots
+            .iter()
+            .filter(|s| s.on)
+            .map(|s| s.component.as_str())
+            .collect()
     }
 
     fn settle(r: &mut Rack) {
-        let quiet = crate::audio::Levels { bass: 0.0, mid: 0.0, treble: 0.0, beat: 0.0, beats: 0.0, surge: 0.0 };
+        let quiet = crate::audio::Levels {
+            bass: 0.0,
+            mid: 0.0,
+            treble: 0.0,
+            beat: 0.0,
+            beats: 0.0,
+            surge: 0.0,
+        };
         (0..40).for_each(|_| r.update(&quiet, 0.0, 1.0 / 60.0));
     }
 
@@ -379,7 +466,12 @@ mod tests {
         // The rest are listed too, each at the end of its section.
         let all = again.to_text();
         let mut blocks = all.split("\n\n").map(str::trim);
-        assert!(text.split("\n\n").map(str::trim).all(|b| blocks.any(|x| x == b)), "{all}");
+        assert!(
+            text.split("\n\n")
+                .map(str::trim)
+                .all(|b| blocks.any(|x| x == b)),
+            "{all}"
+        );
         assert_eq!(playing(&again), ["cube", "cube"]);
         assert_eq!(again.slots.len(), super::super::BUILT_IN.len() + 1); // the rest are listed too
     }
@@ -390,7 +482,10 @@ mod tests {
         let mut r = folder.rack(Some("cube,twist"));
         press(&mut r, "sshort\n");
         let mut again = folder.rack(Some("short"));
-        assert_eq!((again.slots.len(), again.changed), (super::super::BUILT_IN.len(), false));
+        assert_eq!(
+            (again.slots.len(), again.changed),
+            (super::super::BUILT_IN.len(), false)
+        );
         for keys in ["1", " "] {
             press(&mut again, keys); // the cube goes out, and comes back
             again.keep();
@@ -407,17 +502,34 @@ mod tests {
         let mut r = folder.rack(Some("orb"));
         press(&mut r, "sround\n");
         press(&mut r, "l^\n"); // the last in the list is the starter
-        r.update(&crate::audio::Levels { bass: 0.0, mid: 0.0, treble: 0.0, beat: 0.0, beats: 0.0, surge: 0.0 }, 0.0, 0.1);
+        r.update(
+            &crate::audio::Levels {
+                bass: 0.0,
+                mid: 0.0,
+                treble: 0.0,
+                beat: 0.0,
+                beats: 0.0,
+                surge: 0.0,
+            },
+            0.0,
+            0.1,
+        );
         let mid: Vec<_> = r.layers().iter().map(|l| l.component.to_owned()).collect();
         settle(&mut r);
         assert_eq!(playing(&r), ["hexagons", "cube", "trails"]);
         assert!(r.slots.iter().all(|s| !s.leaving));
         press(&mut r, "l1");
-        assert_eq!((playing(&r), r.patch.as_deref()), (vec!["orb"], Some("round")));
+        assert_eq!(
+            (playing(&r), r.patch.as_deref()),
+            (vec!["orb"], Some("round"))
+        );
         press(&mut r, "l2"); // back to the one before, which swaps them
         assert_eq!(playing(&r), ["hexagons", "cube", "trails"]);
         press(&mut r, "l2");
-        assert_eq!((playing(&r), r.patch.as_deref()), (vec!["orb"], Some("round")));
+        assert_eq!(
+            (playing(&r), r.patch.as_deref()),
+            (vec!["orb"], Some("round"))
+        );
         assert!(mid.len() <= 4 && mid.contains(&"cube".to_owned()));
     }
 
@@ -474,8 +586,14 @@ mod tests {
         settle(&mut r);
         assert!(r.message.contains("gone"));
         let cube = &r.slots[0];
-        assert_eq!((cube.component.as_str(), cube.knobs[1].param.value), ("cube", 2.0));
-        assert!(cube.knobs[1].link.is_none() && cube.knobs[2].param.value == cube.knobs[2].param.default);
+        assert_eq!(
+            (cube.component.as_str(), cube.knobs[1].param.value),
+            ("cube", 2.0)
+        );
+        assert!(
+            cube.knobs[1].link.is_none()
+                && cube.knobs[2].param.value == cube.knobs[2].param.default
+        );
         assert_eq!(cube.knobs[2].link.as_ref().unwrap().depth, 1.0);
         r.apply(&"[cube] on\n".repeat(200)).unwrap();
         settle(&mut r);

@@ -78,8 +78,14 @@ impl Param {
 /// `name: f32, // slider: Label, 0 to 5, step 0.1, default 1`.
 pub fn parse(source: &str) -> Result<Vec<Param>, String> {
     let mut params: Vec<Param> = Vec::new();
-    let body = source.lines().enumerate().skip_while(|(_, l)| !l.trim_start().starts_with("struct Params"));
-    for (i, line) in body.skip(1).take_while(|(_, l)| !l.trim_start().starts_with('}')) {
+    let body = source
+        .lines()
+        .enumerate()
+        .skip_while(|(_, l)| !l.trim_start().starts_with("struct Params"));
+    for (i, line) in body
+        .skip(1)
+        .take_while(|(_, l)| !l.trim_start().starts_with('}'))
+    {
         let line = line.trim();
         if line.is_empty() || line.starts_with("//") {
             continue;
@@ -90,7 +96,10 @@ pub fn parse(source: &str) -> Result<Vec<Param>, String> {
         params.push(param);
     }
     if params.len() > MAX_PARAMS {
-        return Err(format!("Params has {} sliders; the most is {MAX_PARAMS}", params.len()));
+        return Err(format!(
+            "Params has {} sliders; the most is {MAX_PARAMS}",
+            params.len()
+        ));
     }
     Ok(params)
 }
@@ -105,20 +114,36 @@ pub fn parse_field(line: &str) -> Option<Param> {
     let label = parts.next()?.to_owned();
     let (min, max) = parts.next()?.split_once(" to ")?;
     let step = parts.next()?.strip_prefix("step ")?.trim();
-    let default = parts.next()?.strip_prefix("default ")?.trim().parse().ok()?;
+    let default = parts
+        .next()?
+        .strip_prefix("default ")?
+        .trim()
+        .parse()
+        .ok()?;
     let (min, max): (f32, f32) = (min.trim().parse().ok()?, max.trim().parse().ok()?);
     let decimals = step.split_once('.').map_or(0, |(_, d)| d.len());
     let step: f32 = step.parse().ok()?;
     let follows = match parts.next() {
         Some(text) => {
             let (signal, depth) = text.strip_prefix("follows ")?.split_once(' ')?;
-            Some((signal.to_owned(), depth.trim().parse().ok().filter(|d: &f32| d.abs() <= 1.0)?))
+            Some((
+                signal.to_owned(),
+                depth.trim().parse().ok().filter(|d: &f32| d.abs() <= 1.0)?,
+            ))
         }
         None => None,
     };
     let valid = min < max && step > 0.0 && (min..=max).contains(&default) && max.is_finite();
     valid.then(|| Param {
-        name: name.trim().to_owned(), label, min, max, step, decimals, default, value: default, follows,
+        name: name.trim().to_owned(),
+        label,
+        min,
+        max,
+        step,
+        decimals,
+        default,
+        value: default,
+        follows,
     })
 }
 
@@ -174,7 +199,8 @@ impl Panel {
         let shared = self.params.split_off(self.own());
         if effect != self.effect {
             let old = std::mem::take(&mut self.params);
-            self.others.insert(std::mem::replace(&mut self.effect, effect.to_owned()), old);
+            self.others
+                .insert(std::mem::replace(&mut self.effect, effect.to_owned()), old);
             self.params = self.others.remove(effect).unwrap_or_default();
             self.selected = 0;
         }
@@ -231,17 +257,30 @@ impl Panel {
 
     /// The current value of a slider, if the effect has it.
     pub fn value(&self, name: &str) -> Option<f32> {
-        self.params[..self.own()].iter().find(|p| p.name == name).map(|p| p.value)
+        self.params[..self.own()]
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.value)
     }
 
     /// Handles a key while the panel is open. Returns false if it isn't ours.
     pub fn key(&mut self, key: KeyEvent) -> bool {
         self.message.clear();
         let last = self.params.len().saturating_sub(1);
-        let faster = if key.modifiers.contains(KeyModifiers::SHIFT) { 5.0 } else { 1.0 };
+        let faster = if key.modifiers.contains(KeyModifiers::SHIFT) {
+            5.0
+        } else {
+            1.0
+        };
         match key.code {
             KeyCode::Up => self.selected = self.selected.checked_sub(1).unwrap_or(last),
-            KeyCode::Down => self.selected = if self.selected >= last { 0 } else { self.selected + 1 },
+            KeyCode::Down => {
+                self.selected = if self.selected >= last {
+                    0
+                } else {
+                    self.selected + 1
+                }
+            }
             KeyCode::Left => self.nudge(self.selected, -faster),
             KeyCode::Right => self.nudge(self.selected, faster),
             KeyCode::Char('0') | KeyCode::Backspace => self.reset(self.selected),
@@ -262,13 +301,19 @@ impl Panel {
     pub fn mouse(&mut self, event: MouseEvent, x: i32, rows: u16) -> Option<isize> {
         if event.row == 0 && x >= 0 {
             return match event.kind {
-                MouseEventKind::Down(MouseButton::Left) => Some(if x < WIDTH as i32 / 2 { -1 } else { 1 }),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    Some(if x < WIDTH as i32 / 2 { -1 } else { 1 })
+                }
                 MouseEventKind::ScrollUp => Some(-1),
                 MouseEventKind::ScrollDown => Some(1),
                 _ => None,
             };
         }
-        let hit = if x >= 0 { self.param_at(event.row as usize, rows) } else { None };
+        let hit = if x >= 0 {
+            self.param_at(event.row as usize, rows)
+        } else {
+            None
+        };
         match (event.kind, hit) {
             (MouseEventKind::Down(MouseButton::Left), Some(i)) => {
                 self.selected = i;
@@ -338,11 +383,19 @@ impl Panel {
         for row in 0..rows as usize {
             let footer = (row + FOOTER.len()).checked_sub(rows as usize);
             let text = if row == 0 {
-                format!("\x1b[1;38;5;231;48;5;238m ‹ {:^inner$.inner$} › ", self.title, inner = width - 6)
+                format!(
+                    "\x1b[1;38;5;231;48;5;238m ‹ {:^inner$.inner$} › ",
+                    self.title,
+                    inner = width - 6
+                )
             } else if let Some(i) = self.param_at(row, rows) {
                 self.draw_param(i, BASE)
             } else if let Some(f) = footer.filter(|_| row >= HEADER) {
-                let text = if f == 0 { format!(" {}", self.message) } else { FOOTER[f].to_owned() };
+                let text = if f == 0 {
+                    format!(" {}", self.message)
+                } else {
+                    FOOTER[f].to_owned()
+                };
                 format!("\x1b[38;5;244m{:<width$.width$}", text)
             } else {
                 " ".repeat(width)
@@ -356,13 +409,19 @@ impl Panel {
         let p = &self.params[i];
         let selected = i == self.selected;
         let knob = (p.fraction() * (TRACK_WIDTH - 1) as f32).round() as usize;
-        let (marker, style) = if selected { (">", "\x1b[1;38;5;231m") } else { (" ", "") };
+        let (marker, style) = if selected {
+            (">", "\x1b[1;38;5;231m")
+        } else {
+            (" ", "")
+        };
         // Values you have changed stand out from the defaults.
         let value_style = if p.changed() { "\x1b[1;38;5;215m" } else { "" };
         let value = format!("{:.*}", p.decimals, p.value);
         format!(
             "{style} {marker} {:<LABEL_WIDTH$.LABEL_WIDTH$}{base}\x1b[38;5;80m{}\x1b[1;38;5;231m●{base}\x1b[38;5;240m{}{base}{value_style}{value:>7.7} ",
-            p.label, "━".repeat(knob), "─".repeat(TRACK_WIDTH - 1 - knob),
+            p.label,
+            "━".repeat(knob),
+            "─".repeat(TRACK_WIDTH - 1 - knob),
         )
     }
 
@@ -371,8 +430,13 @@ impl Panel {
     fn save(&mut self) -> io::Result<()> {
         // Start from what was saved, as it may cover effects not opened today.
         let (own, shared) = self.params.split_at(self.own());
-        let others = self.others.iter().map(|(effect, params)| (format!("{effect}."), params.as_slice()));
-        for (prefix, params) in others.chain([(format!("{}.", self.effect), own), (String::new(), shared)]) {
+        let others = self
+            .others
+            .iter()
+            .map(|(effect, params)| (format!("{effect}."), params.as_slice()));
+        for (prefix, params) in
+            others.chain([(format!("{}.", self.effect), own), (String::new(), shared)])
+        {
             save_values(&mut self.saved, &prefix, params);
         }
         self.unsaved_threshold = false;
@@ -381,7 +445,11 @@ impl Panel {
 
     fn write_saved(&self) -> io::Result<()> {
         let path = settings_path().ok_or_else(|| io::Error::other("no home folder"))?;
-        let text: String = self.saved.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+        let text: String = self
+            .saved
+            .iter()
+            .map(|(k, v)| format!("{k} = {v}\n"))
+            .collect();
         config::write(&path, &text)
     }
 }
@@ -404,7 +472,9 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 pub fn load_saved() -> BTreeMap<String, f32> {
-    let text = settings_path().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    let text = settings_path()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .unwrap_or_default();
     text.lines()
         .filter_map(|l| {
             let (name, value) = l.split_once('=')?;
@@ -432,19 +502,41 @@ struct Params {
     }
 
     fn click(p: &mut Panel, kind: MouseEventKind, x: i32, row: u16) {
-        p.mouse(MouseEvent { kind, column: 0, row, modifiers: KeyModifiers::NONE }, x, 30);
+        p.mouse(
+            MouseEvent {
+                kind,
+                column: 0,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            x,
+            30,
+        );
     }
 
     /// Width on screen, ignoring colour codes.
     fn width(line: &str) -> usize {
-        line.split('\x1b').enumerate()
-            .map(|(i, s)| if i == 0 { s } else { s.split_once('m').unwrap().1 })
-            .map(|s| s.chars().count()).sum()
+        line.split('\x1b')
+            .enumerate()
+            .map(|(i, s)| {
+                if i == 0 {
+                    s
+                } else {
+                    s.split_once('m').unwrap().1
+                }
+            })
+            .map(|s| s.chars().count())
+            .sum()
     }
 
     #[test]
     fn built_in_shader_has_sliders() {
-        assert!(parse(&crate::effects::Effects::built_in().source()).unwrap().len() > 5);
+        assert!(
+            parse(&crate::effects::Effects::built_in().source())
+                .unwrap()
+                .len()
+                > 5
+        );
     }
 
     #[test]
@@ -480,8 +572,16 @@ struct Params {
         click(&mut p, MouseEventKind::Up(left), 500, 9);
         click(&mut p, MouseEventKind::Drag(left), 0, 2);
         assert_eq!(p.values()[0], 2.0);
-        let header = MouseEvent { kind: MouseEventKind::Down(left), column: 0, row: 0, modifiers: KeyModifiers::NONE };
-        assert_eq!((p.mouse(header, 1, 30), p.mouse(header, 40, 30)), (Some(-1), Some(1)));
+        let header = MouseEvent {
+            kind: MouseEventKind::Down(left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            (p.mouse(header, 1, 30), p.mouse(header, 40, 30)),
+            (Some(-1), Some(1))
+        );
         click(&mut p, MouseEventKind::ScrollDown, 5, 2);
         assert!((p.values()[0] - 1.9).abs() < 1e-5);
         click(&mut p, MouseEventKind::Down(MouseButton::Right), 5, 2);
@@ -491,7 +591,9 @@ struct Params {
     #[test]
     fn reload_keeps_moved_sliders_and_follows_new_defaults() {
         let mut p = panel();
-        let edited = SHADER.replace("default 1", "default 1.5").replace("default 0.5", "default 0.6");
+        let edited = SHADER
+            .replace("default 1", "default 1.5")
+            .replace("default 0.5", "default 0.6");
         p.show("x", "X".into(), parse(&edited).unwrap());
         assert_eq!(p.values(), [1.5, 2.0]);
     }
@@ -526,7 +628,10 @@ struct Params {
                 p.selected = selected;
                 let lines = p.draw(rows);
                 assert_eq!(lines.len(), rows as usize);
-                assert!(lines.iter().all(|l| width(l) == WIDTH as usize), "{lines:?}");
+                assert!(
+                    lines.iter().all(|l| width(l) == WIDTH as usize),
+                    "{lines:?}"
+                );
             }
         }
     }

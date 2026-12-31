@@ -59,28 +59,45 @@ impl Rack {
         let (items, at, help): (Vec<Row>, _, &[&'static str]) = match self.menu {
             Menu::Closed => ((0..self.knobs()).map(Row::Knob).collect(), self.knob, &HELP),
             Menu::Add(at) => {
-                let list = sections((0..self.components.len()).map(|i| (self.components[i].is_source, Row::Pick(i))));
+                let list = sections(
+                    (0..self.components.len())
+                        .map(|i| (self.components[i].is_source, Row::Pick(i))),
+                );
                 let at = list.iter().position(|r| *r == Row::Pick(at)).unwrap_or(0);
                 (list, at, &PICK_HELP)
             }
-            Menu::Patches { at, .. } => ((0..self.entries.len()).map(Row::Patch).collect(), at, &PATCH_HELP),
+            Menu::Patches { at, .. } => (
+                (0..self.entries.len()).map(Row::Patch).collect(),
+                at,
+                &PATCH_HELP,
+            ),
             Menu::Name { .. } => (vec![Row::Name], 0, &NAME_HELP),
         };
         // Leave space for the title, heading and message, and for a few items.
         let space = rows.saturating_sub(3 + items.len().min(4)).max(1);
         let staying = (0..self.slots.len()).filter(|i| !self.slots[*i].leaving);
         let staying = sections(staying.map(|i| (self.slots[i].is_source, Row::Slot(i))));
-        let at_slot = staying.iter().position(|r| *r == Row::Slot(self.selected)).unwrap_or(0);
+        let at_slot = staying
+            .iter()
+            .position(|r| *r == Row::Slot(self.selected))
+            .unwrap_or(0);
         let from = (at_slot + 1).saturating_sub(space);
         lines.extend(staying.into_iter().skip(from).take(space));
         lines.push(Row::Heading);
         // The help goes first when space is short, then the lists scroll.
         let room = rows.saturating_sub(lines.len() + 1);
-        let help = if items.len() + help.len() <= room { help } else { &[] };
+        let help = if items.len() + help.len() <= room {
+            help
+        } else {
+            &[]
+        };
         let visible = room - help.len();
         let first = (at + 1).saturating_sub(visible);
         lines.extend(items.into_iter().skip(first).take(visible));
-        lines.resize(rows.saturating_sub(1 + help.len()).max(lines.len()), Row::Blank);
+        lines.resize(
+            rows.saturating_sub(1 + help.len()).max(lines.len()),
+            Row::Blank,
+        );
         lines.push(Row::Info);
         lines.extend(help.iter().map(|h| Row::Help(h)));
         lines.truncate(rows);
@@ -97,27 +114,54 @@ impl Rack {
                 let count = format!("{playing} of {staying}");
                 // A star means there are changes to save.
                 let star = if self.changed { "*" } else { "" };
-                let name = self.patch.as_ref().map_or("Rack".to_owned(), |p| format!("{p}{star}"));
+                let name = self
+                    .patch
+                    .as_ref()
+                    .map_or("Rack".to_owned(), |p| format!("{p}{star}"));
                 let w = W - 2 - count.len();
                 format!("{BRIGHT}\x1b[48;5;238m {name:<w$.w$}{count} ")
             }
             Row::Section(is_source) => {
-                format!("\x1b[38;5;80m {:<w$}", if is_source { "Sources" } else { "Operators" }, w = W - 1)
+                format!(
+                    "\x1b[38;5;80m {:<w$}",
+                    if is_source { "Sources" } else { "Operators" },
+                    w = W - 1
+                )
             }
             Row::Slot(i) => {
                 let s = &self.slots[i];
-                let back = if i == self.selected { "\x1b[48;5;238m" } else { "" };
-                let light = if s.on { "\x1b[38;5;120m●" } else { "\x1b[38;5;240m○" };
+                let back = if i == self.selected {
+                    "\x1b[48;5;238m"
+                } else {
+                    ""
+                };
+                let light = if s.on {
+                    "\x1b[38;5;120m●"
+                } else {
+                    "\x1b[38;5;240m○"
+                };
                 let name = if s.on { BRIGHT } else { DIM };
                 let tag = if s.locked { "locked" } else { "" };
-                let number = if i < 9 { char::from(b'1' + i as u8) } else { ' ' };
-                format!("{back} {number} {light}{name} {:<25.25}{BASE}{back}\x1b[38;5;215m{tag:>11} ", s.title)
+                let number = if i < 9 {
+                    char::from(b'1' + i as u8)
+                } else {
+                    ' '
+                };
+                format!(
+                    "{back} {number} {light}{name} {:<25.25}{BASE}{back}\x1b[38;5;215m{tag:>11} ",
+                    s.title
+                )
             }
             Row::Heading => {
                 let text = match (&self.menu, self.slots.get(self.selected)) {
                     (Menu::Add(_), _) => "Add:",
                     (Menu::Patches { .. }, _) => "Patches",
-                    (Menu::Name { renaming: Some(_), .. }, _) => "New name:",
+                    (
+                        Menu::Name {
+                            renaming: Some(_), ..
+                        },
+                        _,
+                    ) => "New name:",
                     (Menu::Name { .. }, _) => "Save this rack as:",
                     (_, Some(s)) => &s.title,
                     _ => "Empty. Press a to add something.",
@@ -130,29 +174,57 @@ impl Rack {
             }
             Row::Knob(i) => {
                 let k = self.knob_at(i);
-                draw_knob(k, i == self.knob, LABEL, k.link.as_ref().map_or("", |l| l.signal.name()))
+                draw_knob(
+                    k,
+                    i == self.knob,
+                    LABEL,
+                    k.link.as_ref().map_or("", |l| l.signal.name()),
+                )
             }
             Row::Pick(i) => {
                 let c = &self.components[i];
-                let (mark, style) = if matches!(self.menu, Menu::Add(at) if at == i) { (">", BRIGHT) } else { (" ", "") };
-                let number = if i < 9 { char::from(b'1' + i as u8) } else { ' ' };
+                let (mark, style) = if matches!(self.menu, Menu::Add(at) if at == i) {
+                    (">", BRIGHT)
+                } else {
+                    (" ", "")
+                };
+                let number = if i < 9 {
+                    char::from(b'1' + i as u8)
+                } else {
+                    ' '
+                };
                 format!("{style} {mark} {number} {:<w$.w$}", c.title, w = W - 5)
             }
             Row::Patch(i) => {
                 let chosen = matches!(self.menu, Menu::Patches { at, .. } if at == i);
                 let (mark, style) = if chosen { (">", BRIGHT) } else { (" ", "") };
-                let number = if i < 9 { char::from(b'1' + i as u8) } else { ' ' };
-                format!("{style} {mark} {number} {:<w$.w$}", self.entries[i].title(), w = W - 5)
+                let number = if i < 9 {
+                    char::from(b'1' + i as u8)
+                } else {
+                    ' '
+                };
+                format!(
+                    "{style} {mark} {number} {:<w$.w$}",
+                    self.entries[i].title(),
+                    w = W - 5
+                )
             }
             Row::Name => {
-                let text = if let Menu::Name { text, .. } = &self.menu { text.as_str() } else { "" };
+                let text = if let Menu::Name { text, .. } = &self.menu {
+                    text.as_str()
+                } else {
+                    ""
+                };
                 format!("{BRIGHT}   {:<w$.w$}", format!("{text}█"), w = W - 3)
             }
             Row::Info => format!("\x1b[38;5;215m {:<w$.w$}", self.info(), w = W - 1),
             Row::Help(text) => format!("{DIM}{text:<W$.W$}"),
             Row::Blank => " ".repeat(W),
         };
-        self.rows(rows).into_iter().map(|r| format!("{BASE}{}\x1b[0m", line(r))).collect()
+        self.rows(rows)
+            .into_iter()
+            .map(|r| format!("{BASE}{}\x1b[0m", line(r)))
+            .collect()
     }
 
     fn info(&self) -> String {
@@ -162,7 +234,12 @@ impl Rack {
         let k = self.knob_at(self.knob);
         match &k.link {
             _ if self.is_threshold(self.knob) => "higher: fewer beats. Shared by everything".into(),
-            Some(l) => format!("{} follows {} by {:+.1}", k.param.label, l.signal.name(), l.depth),
+            Some(l) => format!(
+                "{} follows {} by {:+.1}",
+                k.param.label,
+                l.signal.name(),
+                l.depth
+            ),
             None => String::new(),
         }
     }
@@ -183,7 +260,9 @@ impl Rack {
             _ => {}
         }
         let row = self.rows(rows).get(event.row as usize).copied();
-        let Some(row) = row.filter(|_| x >= 0) else { return };
+        let Some(row) = row.filter(|_| x >= 0) else {
+            return;
+        };
         let left = event.kind == MouseEventKind::Down(MouseButton::Left);
         match row {
             Row::Slot(i) if left && x < SWITCH => self.toggle(i),
@@ -220,7 +299,8 @@ impl Rack {
     fn slide(&mut self, i: usize, x: i32) {
         let fraction = (x - self.track_start(i) as i32) as f32 / (TRACK - 1) as f32;
         let k = self.knob_at_mut(i);
-        k.param.set(k.param.min + fraction.clamp(0.0, 1.0) * (k.param.max - k.param.min));
+        k.param
+            .set(k.param.min + fraction.clamp(0.0, 1.0) * (k.param.max - k.param.min));
     }
 
     fn track_start(&self, i: usize) -> usize {
@@ -246,10 +326,19 @@ fn sections(rows: impl Iterator<Item = (bool, Row)>) -> Vec<Row> {
 /// `tag` goes at the end.
 fn draw_knob(k: &Knob, selected: bool, label: usize, tag: &str) -> String {
     let p = &k.param;
-    let column = |value: f32| ((value - p.min) / (p.max - p.min) * (TRACK - 1) as f32).round() as usize;
+    let column =
+        |value: f32| ((value - p.min) / (p.max - p.min) * (TRACK - 1) as f32).round() as usize;
     let (set, live) = (column(p.value), column(k.live));
-    let (from, to) = if k.link.is_some() { (set.min(live), set.max(live)) } else { (0, set) };
-    let line_colour = if k.link.is_some() { "\x1b[38;5;215m" } else { "\x1b[38;5;80m" };
+    let (from, to) = if k.link.is_some() {
+        (set.min(live), set.max(live))
+    } else {
+        (0, set)
+    };
+    let line_colour = if k.link.is_some() {
+        "\x1b[38;5;215m"
+    } else {
+        "\x1b[38;5;80m"
+    };
     let track: String = (0..TRACK)
         .map(|i| match i {
             _ if i == set => format!("{BRIGHT}●{BASE}"),
@@ -281,20 +370,43 @@ mod tests {
     }
 
     fn mouse(r: &mut Rack, kind: MouseEventKind, x: i32, row: u16) {
-        r.mouse(MouseEvent { kind, column: 0, row, modifiers: KeyModifiers::NONE }, x, 40);
+        r.mouse(
+            MouseEvent {
+                kind,
+                column: 0,
+                row,
+                modifiers: KeyModifiers::NONE,
+            },
+            x,
+            40,
+        );
     }
 
     /// Width on screen, ignoring colour codes.
     fn width(line: &str) -> usize {
-        line.split('\x1b').enumerate()
-            .map(|(i, s)| if i == 0 { s } else { s.split_once('m').unwrap().1 })
-            .map(|s| s.chars().count()).sum()
+        line.split('\x1b')
+            .enumerate()
+            .map(|(i, s)| {
+                if i == 0 {
+                    s
+                } else {
+                    s.split_once('m').unwrap().1
+                }
+            })
+            .map(|s| s.chars().count())
+            .sum()
     }
 
     #[test]
     fn every_line_fits_at_any_height() {
         let mut r = rack();
-        assert!(HELP.iter().chain(&PICK_HELP).chain(&PATCH_HELP).chain(&NAME_HELP).all(|h| h.chars().count() <= WIDTH as usize));
+        assert!(
+            HELP.iter()
+                .chain(&PICK_HELP)
+                .chain(&PATCH_HELP)
+                .chain(&NAME_HELP)
+                .all(|h| h.chars().count() <= WIDTH as usize)
+        );
         let long = "\u{e9}".repeat(60);
         for (menu, full) in (0..8).map(|i| (i % 4, i >= 4)) {
             r.patch = (menu == 1).then(|| long.clone());
@@ -302,8 +414,15 @@ mod tests {
             r.menu = match menu {
                 0 => Menu::Closed,
                 1 => Menu::Add(15),
-                2 => Menu::Patches { at: 20, deleting: false },
-                _ => Menu::Name { text: long.clone(), renaming: None, sure: false },
+                2 => Menu::Patches {
+                    at: 20,
+                    deleting: false,
+                },
+                _ => Menu::Name {
+                    text: long.clone(),
+                    renaming: None,
+                    sure: false,
+                },
             };
             if full && r.slots.len() < 16 {
                 r.slots.clear();
@@ -316,10 +435,16 @@ mod tests {
                     r.knob = knob;
                     let lines = r.draw(rows);
                     assert_eq!(lines.len(), rows as usize);
-                    assert!(lines.iter().all(|l| width(l) == WIDTH as usize), "{lines:?}");
+                    assert!(
+                        lines.iter().all(|l| width(l) == WIDTH as usize),
+                        "{lines:?}"
+                    );
                     if rows >= 9 && menu == 0 {
                         let shown = r.rows(rows);
-                        assert!(shown.contains(&Row::Knob(knob)) && shown.contains(&Row::Slot(r.selected)));
+                        assert!(
+                            shown.contains(&Row::Knob(knob))
+                                && shown.contains(&Row::Slot(r.selected))
+                        );
                     }
                 }
             }
@@ -348,7 +473,10 @@ mod tests {
         r.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
         let row = r.rows(40).iter().position(|x| *x == Row::Pick(0)).unwrap() as u16;
         mouse(&mut r, left, 8, row);
-        assert_eq!((r.slots.len(), r.slots[2].component.as_str()), (5, "waveform"));
+        assert_eq!(
+            (r.slots.len(), r.slots[2].component.as_str()),
+            (5, "waveform")
+        );
         mouse(&mut r, left, -4, 1); // outside
         // The waveform has seven sliders, and then there is the shared one.
         let row = r.rows(40).iter().position(|x| *x == Row::Knob(7)).unwrap() as u16;

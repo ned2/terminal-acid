@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use audio::{Analyser, BUFFER, Capture, Levels, Source};
@@ -130,11 +132,15 @@ fn main() -> Result<()> {
     let mut effects = Effects::load();
     if let Some(name) = &options.effect {
         if !effects.select_name(name) {
-            bail!("no effect called {name}; there are: {}", effects.names().collect::<Vec<_>>().join(", "));
+            bail!(
+                "no effect called {name}; there are: {}",
+                effects.names().collect::<Vec<_>>().join(", ")
+            );
         }
     }
     let mut rack = Rack::load();
-    rack.start(options.rack.as_deref()).map_err(anyhow::Error::msg)?;
+    rack.start(options.rack.as_deref())
+        .map_err(anyhow::Error::msg)?;
     match &options.snapshot {
         Some(path) => snapshot(path, &effects, options.rack.is_some().then_some(rack)),
         None => {
@@ -172,7 +178,11 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
     }
 
     // Blocks cost far more bytes per frame than Kitty graphics.
-    let fps = if options.graphics == Graphics::Kitty { 60.0 } else { 30.0 };
+    let fps = if options.graphics == Graphics::Kitty {
+        60.0
+    } else {
+        30.0
+    };
     let interval = Duration::from_secs_f64(1.0 / fps);
     let start = Instant::now();
     let mut last = start;
@@ -198,7 +208,9 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
             }
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => quit = true,
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        quit = true
+                    }
                     _ if in_rack && rack.taste_key(key) => {}
                     // Before anything else, or typing a "q" would quit.
                     _ if in_rack && panel.open && rack.typing() => {
@@ -241,7 +253,11 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
                         changed_at = Instant::now();
                     }
                     KeyCode::Char('m') => {
-                        let source = if capture.source == Source::Mic { Source::System } else { Source::Mic };
+                        let source = if capture.source == Source::Mic {
+                            Source::System
+                        } else {
+                            Source::Mic
+                        };
                         capture = Capture::start(source);
                         // The two sources differ hugely in level, so start afresh.
                         let gain = analyser.gain;
@@ -336,18 +352,36 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
         }
 
         let (name, keys, error) = if in_rack {
-            ("rack", "1-9 in/out  g surprise  v vary  u undo  r presets", rack.error())
+            (
+                "rack",
+                "1-9 in/out  g surprise  v vary  u undo  r presets",
+                rack.error(),
+            )
         } else {
-            (effects.name(), "n/p effect  a auto  r rack", shader_error.as_deref())
+            (
+                effects.name(),
+                "n/p effect  a auto  r rack",
+                shader_error.as_deref(),
+            )
         };
         let status = match (show_status, capture.error()) {
             _ if let Some(e) = error => Some(format!(" shader error: {e}")),
             _ if in_rack && rack.tasting() => rack.taste_status(),
-            (_, Some(e)) => Some(format!(" {}: {e}  (m to switch source, q to quit)", capture.source.label())),
+            (_, Some(e)) => Some(format!(
+                " {}: {e}  (m to switch source, q to quit)",
+                capture.source.label()
+            )),
             (false, None) => None,
             (true, None) => Some(format!(
                 " {}{} | {} | bass {} mid {} treble {} beat {} | gain {:.2} | {shown_fps:.0} fps | {keys}  m source  +/- gain  q quit",
-                name, if auto && !in_rack { " (auto)" } else { "" }, capture.source.label(), meter(levels.bass), meter(levels.mid), meter(levels.treble), if levels.beat > 0.4 { '●' } else { '·' }, analyser.gain,
+                name,
+                if auto && !in_rack { " (auto)" } else { "" },
+                capture.source.label(),
+                meter(levels.bass),
+                meter(levels.mid),
+                meter(levels.treble),
+                if levels.beat > 0.4 { '●' } else { '·' },
+                analyser.gain,
             )),
         };
         let sidebar = match (panel.open, in_rack) {
@@ -369,7 +403,12 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
 
 /// Switches to the current effect. If it doesn't compile, the last one that did
 /// stays on screen and the error is returned.
-fn use_effect(effects: &Effects, renderer: &mut Renderer, panel: &mut Panel, fresh: bool) -> Option<String> {
+fn use_effect(
+    effects: &Effects,
+    renderer: &mut Renderer,
+    panel: &mut Panel,
+    fresh: bool,
+) -> Option<String> {
     let source = effects.source();
     let params = panel::parse(&source).and_then(|p| renderer.reload(&source, fresh).map(|()| p));
     match params {
@@ -434,10 +473,14 @@ fn snapshot(path: &str, effects: &Effects, mut rack: Option<Rack>) -> Result<()>
     }
     let ms = begun.elapsed().as_secs_f32() * 1000.0 / FRAMES as f32;
 
-    let file = std::io::BufWriter::new(std::fs::File::create(path).context("could not create the PNG")?);
+    let file =
+        std::io::BufWriter::new(std::fs::File::create(path).context("could not create the PNG")?);
     let mut encoder = png::Encoder::new(file, size.0, size.1);
     encoder.set_color(png::ColorType::Rgba);
     encoder.write_header()?.write_image_data(&pixels)?;
-    println!("Saved {path}: {ms:.1} ms per frame on {}", renderer.gpu_name);
+    println!(
+        "Saved {path}: {ms:.1} ms per frame on {}",
+        renderer.gpu_name
+    );
     Ok(())
 }

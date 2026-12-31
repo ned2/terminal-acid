@@ -18,7 +18,16 @@ use crate::render::Renderer;
 pub const ROUND: usize = 40;
 /// Some questions come back later with the sides swapped, to see how often you
 /// agree with yourself: (when, which one). Both count from 0 within the round.
-const REPEATS: [(usize, usize); 8] = [(12, 1), (16, 3), (20, 6), (24, 9), (28, 13), (32, 17), (36, 21), (39, 26)];
+const REPEATS: [(usize, usize); 8] = [
+    (12, 1),
+    (16, 3),
+    (20, 6),
+    (24, 9),
+    (28, 13),
+    (32, 17),
+    (36, 21),
+    (39, 26),
+];
 
 const HEADER: &str = "# time\tleft\tright\tbetter\tseconds\n";
 const SAME: &str = "same";
@@ -36,7 +45,9 @@ struct Answer {
 impl Answer {
     fn parse(line: &str) -> Option<Self> {
         let parts: Vec<&str> = line.split('\t').collect();
-        let [time, left, right, better, seconds] = parts[..] else { return None };
+        let [time, left, right, better, seconds] = parts[..] else {
+            return None;
+        };
         Some(Self {
             time: time.parse().ok()?,
             names: [left.into(), right.into()],
@@ -47,7 +58,10 @@ impl Answer {
 
     fn line(&self) -> String {
         let [left, right] = &self.names;
-        format!("{}\t{left}\t{right}\t{}\t{:.1}\n", self.time, self.better, self.seconds)
+        format!(
+            "{}\t{left}\t{right}\t{}\t{:.1}\n",
+            self.time, self.better, self.seconds
+        )
     }
 }
 
@@ -94,8 +108,14 @@ impl Taste {
     pub fn status(&self) -> String {
         let side = ["A", "B"][self.showing];
         let question = self.answers.len() % ROUND + 1;
-        let note = if self.note.is_empty() { String::new() } else { format!("{} | ", self.note) };
-        format!(" {question}/{ROUND} | showing {side} | {note}space other one  enter this is better  s same  u back  esc stop")
+        let note = if self.note.is_empty() {
+            String::new()
+        } else {
+            format!("{} | ", self.note)
+        };
+        format!(
+            " {question}/{ROUND} | showing {side} | {note}space other one  enter this is better  s same  u back  esc stop"
+        )
     }
 
     fn save(&self) -> Result<(), String> {
@@ -110,9 +130,15 @@ impl Taste {
             return;
         }
         self.answers.push(Answer {
-            time: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            time: SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
             names: pair.names.clone(),
-            better: if same { SAME.into() } else { pair.names[self.showing].clone() },
+            better: if same {
+                SAME.into()
+            } else {
+                pair.names[self.showing].clone()
+            },
             seconds: self.since.elapsed().as_secs_f32(),
         });
         match self.save() {
@@ -141,7 +167,11 @@ impl Taste {
         let agreed = REPEATS.iter().filter(|(again, first)| {
             matches!((round.get(*again), round.get(*first)), (Some(a), Some(b)) if a.better == b.better)
         });
-        format!("done! same answer {} times out of {}", agreed.count(), REPEATS.len())
+        format!(
+            "done! same answer {} times out of {}",
+            agreed.count(),
+            REPEATS.len()
+        )
     }
 }
 
@@ -163,7 +193,9 @@ impl Rack {
 
     /// The keys during a taste test. Quitting and the sound keys still work.
     pub fn taste_key(&mut self, key: KeyEvent) -> bool {
-        let Some(t) = &mut self.taste else { return false };
+        let Some(t) = &mut self.taste else {
+            return false;
+        };
         match key.code {
             KeyCode::Char('q' | 'm' | '+' | '-' | '=') => return false,
             KeyCode::Esc => {
@@ -171,7 +203,9 @@ impl Rack {
                 self.message = format!("{left} to go; t carries on");
                 self.taste = None;
             }
-            KeyCode::Char(' ') | KeyCode::Tab | KeyCode::Left | KeyCode::Right if t.pair.is_some() => {
+            KeyCode::Char(' ') | KeyCode::Tab | KeyCode::Left | KeyCode::Right
+                if t.pair.is_some() =>
+            {
                 t.showing = 1 - t.showing;
                 t.seen_both = true;
                 t.note.clear();
@@ -206,12 +240,20 @@ impl Rack {
 
     /// Shows a pair from its files.
     fn show_again(&mut self, names: [String; 2]) -> bool {
-        let Some(folder) = self.taste.as_ref().map(|t| t.folder.clone()) else { return false };
+        let Some(folder) = self.taste.as_ref().map(|t| t.folder.clone()) else {
+            return false;
+        };
         let read = |name: &String| fs::read_to_string(folder.join(format!("{name}.txt"))).ok();
-        let (Some(a), Some(b)) = (read(&names[0]), read(&names[1])) else { return false };
-        let slots = [a, b].map(|text| self.aside(|r| r.apply(&text).map(|()| std::mem::take(&mut r.slots))));
+        let (Some(a), Some(b)) = (read(&names[0]), read(&names[1])) else {
+            return false;
+        };
+        let slots = [a, b]
+            .map(|text| self.aside(|r| r.apply(&text).map(|()| std::mem::take(&mut r.slots))));
         let [Ok(a), Ok(b)] = slots else { return false };
-        let pair = Pair { names, slots: [self.ready(a), self.ready(b)] };
+        let pair = Pair {
+            names,
+            slots: [self.ready(a), self.ready(b)],
+        };
         if let Some(t) = &mut self.taste {
             t.show(pair);
         }
@@ -220,7 +262,9 @@ impl Rack {
 
     /// Finds the next two patches, if it is time for them.
     pub(super) fn next_pair(&mut self, renderer: &mut Renderer) {
-        let Some(t) = self.taste.as_ref().filter(|t| t.pair.is_none()) else { return };
+        let Some(t) = self.taste.as_ref().filter(|t| t.pair.is_none()) else {
+            return;
+        };
         let count = t.answers.len();
         let folder = t.folder.clone();
         let round = count - count % ROUND;
@@ -258,7 +302,11 @@ impl Rack {
         playing
             .map(|s| {
                 self.next_id += 1;
-                Slot { id: self.next_id - 1, fade: 1.0, ..s }
+                Slot {
+                    id: self.next_id - 1,
+                    fade: 1.0,
+                    ..s
+                }
             })
             .collect()
     }
@@ -266,7 +314,12 @@ impl Rack {
     /// Does something with the same components in an empty rack.
     fn aside<T>(&mut self, run: impl FnOnce(&mut Rack) -> T) -> T {
         let components = std::mem::take(&mut self.components);
-        let mut other = Rack { components, next_id: self.next_id, rng: self.rng.split(), ..Rack::new() };
+        let mut other = Rack {
+            components,
+            next_id: self.next_id,
+            rng: self.rng.split(),
+            ..Rack::new()
+        };
         let result = run(&mut other);
         self.components = other.components;
         self.next_id = other.next_id;
@@ -292,7 +345,8 @@ mod tests {
 
     #[test]
     fn a_whole_round() {
-        let folder = std::env::temp_dir().join(format!("terminal-acid-taste-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("terminal-acid-taste-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         let mut renderer = Renderer::new(64, 36).unwrap();
         let mut r = Rack::new();
@@ -304,14 +358,26 @@ mod tests {
         r.grant(&mut renderer);
 
         press(&mut r, &mut renderer, KeyCode::Enter); // not before seeing both
-        assert_eq!((showing(&r).as_str(), r.taste.as_ref().unwrap().answers.len()), ("0001-a", 0));
+        assert_eq!(
+            (
+                showing(&r).as_str(),
+                r.taste.as_ref().unwrap().answers.len()
+            ),
+            ("0001-a", 0)
+        );
         let left: Vec<u64> = r.layers().iter().map(|l| l.id).collect();
         press(&mut r, &mut renderer, KeyCode::Char(' '));
         assert!(!left.is_empty() && r.layers().iter().all(|l| !left.contains(&l.id)));
         press(&mut r, &mut renderer, KeyCode::Enter);
         assert_eq!(showing(&r), "0002-a");
         press(&mut r, &mut renderer, KeyCode::Char('u'));
-        assert_eq!((showing(&r).as_str(), r.taste.as_ref().unwrap().answers.len()), ("0001-a", 0));
+        assert_eq!(
+            (
+                showing(&r).as_str(),
+                r.taste.as_ref().unwrap().answers.len()
+            ),
+            ("0001-a", 0)
+        );
         assert!(!r.layers().is_empty());
 
         // Always prefers "a", and stops half way.
@@ -330,11 +396,19 @@ mod tests {
             }
             press(&mut r, &mut renderer, KeyCode::Enter);
         }
-        assert!(!r.tasting() && r.message.contains("8 times out of 8"), "{}", r.message);
+        assert!(
+            !r.tasting() && r.message.contains("8 times out of 8"),
+            "{}",
+            r.message
+        );
         assert_eq!(r.to_text(), mine); // your own rack is as it was
         let text = fs::read_to_string(folder.join("taste/answers.tsv")).unwrap();
         assert_eq!(text.lines().count(), ROUND + 1);
-        assert!(text.lines().skip(1).all(|l| l.split('\t').nth(3).unwrap().ends_with("-a")));
+        assert!(
+            text.lines()
+                .skip(1)
+                .all(|l| l.split('\t').nth(3).unwrap().ends_with("-a"))
+        );
         fs::remove_dir_all(&folder).unwrap();
     }
 }

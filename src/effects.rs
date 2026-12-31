@@ -13,7 +13,10 @@ pub const COMMON: &str = include_str!("shaders/common.wgsl");
 const BUILT_IN: [(&str, &str); 7] = [
     ("ring", include_str!("shaders/effects/ring.wgsl")),
     ("tunnel", include_str!("shaders/effects/tunnel.wgsl")),
-    ("kaleidoscope", include_str!("shaders/effects/kaleidoscope.wgsl")),
+    (
+        "kaleidoscope",
+        include_str!("shaders/effects/kaleidoscope.wgsl"),
+    ),
     ("fractal", include_str!("shaders/effects/fractal.wgsl")),
     ("coral", include_str!("shaders/effects/coral.wgsl")),
     ("horizon", include_str!("shaders/effects/horizon.wgsl")),
@@ -36,25 +39,42 @@ pub struct Effects {
 /// Some editors replace the file or empty it before writing, so a missing or
 /// blank file just means "look again shortly".
 pub fn read(path: &Path) -> Option<String> {
-    fs::read_to_string(path).ok().filter(|s| !s.trim().is_empty())
+    fs::read_to_string(path)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
 }
 
 /// The names and contents of all the shaders in a folder, in order.
 pub fn read_all(folder: &Path) -> Vec<(String, String)> {
-    let mut paths: Vec<_> = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let mut paths: Vec<_> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     paths.sort();
     let named = paths.iter().filter_map(|path| {
         let name = path.file_name()?.to_str()?.strip_suffix(".wgsl")?;
         // Names like ".#ring.wgsl" are an editor's temporary files.
         (!name.is_empty() && !name.starts_with('.')).then_some((name, path))
     });
-    named.filter_map(|(name, path)| Some((name.to_owned(), read(path)?))).collect()
+    named
+        .filter_map(|(name, path)| Some((name.to_owned(), read(path)?)))
+        .collect()
 }
 
 impl Effects {
     pub fn built_in() -> Self {
-        let list = BUILT_IN.map(|(name, source)| Effect { name: name.into(), source: source.into() });
-        Self { common: COMMON.into(), list: list.into(), current: 0, checked: None }
+        let list = BUILT_IN.map(|(name, source)| Effect {
+            name: name.into(),
+            source: source.into(),
+        });
+        Self {
+            common: COMMON.into(),
+            list: list.into(),
+            current: 0,
+            checked: None,
+        }
     }
 
     /// The built-in effects, updated from the files on disk.
@@ -89,14 +109,19 @@ impl Effects {
 
     /// The whole shader. The effect comes first, to keep its line numbers.
     pub fn source(&self) -> String {
-        format!("{}\n{}", self.list[self.current].source.trim_end(), self.common)
+        format!(
+            "{}\n{}",
+            self.list[self.current].source.trim_end(),
+            self.common
+        )
     }
 
     /// Turns "line 90: ..." in `source()` into the right file and line.
     pub fn locate(&self, error: &str) -> String {
         let name = self.name();
         let parsed = error.strip_prefix("line ").and_then(|e| e.split_once(": "));
-        let Some((line, message)) = parsed.and_then(|(n, m)| Some((n.parse::<usize>().ok()?, m))) else {
+        let Some((line, message)) = parsed.and_then(|(n, m)| Some((n.parse::<usize>().ok()?, m)))
+        else {
             return format!("{name}.wgsl: {error}");
         };
         let own = self.list[self.current].source.trim_end().lines().count();
@@ -119,8 +144,16 @@ impl Effects {
     pub fn title(&self) -> String {
         let name = self.name().replace('_', " ");
         let mut letters = name.chars();
-        let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-        format!("{first}{}  {}/{}", letters.as_str(), self.current + 1, self.list.len())
+        let first = letters
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default();
+        format!(
+            "{first}{}  {}/{}",
+            letters.as_str(),
+            self.current + 1,
+            self.list.len()
+        )
     }
 
     /// Moves along the list, wrapping round at the ends.
@@ -138,7 +171,10 @@ impl Effects {
     }
 
     pub fn select_name(&mut self, name: &str) -> bool {
-        self.list.iter().position(|e| e.name == name).is_some_and(|i| self.select(i))
+        self.list
+            .iter()
+            .position(|e| e.name == name)
+            .is_some_and(|i| self.select(i))
     }
 }
 
@@ -151,14 +187,18 @@ mod tests {
         let e = Effects::built_in();
         let own = BUILT_IN[0].1.trim_end().lines().count();
         assert_eq!(e.locate("line 3: oops"), "ring.wgsl line 3: oops");
-        assert_eq!(e.locate(&format!("line {}: oops", own + 2)), "common.wgsl line 2: oops");
+        assert_eq!(
+            e.locate(&format!("line {}: oops", own + 2)),
+            "common.wgsl line 2: oops"
+        );
         assert_eq!(e.locate("oops"), "ring.wgsl: oops");
         assert_eq!(e.source().lines().nth(own), COMMON.lines().next());
     }
 
     #[test]
     fn files_are_picked_up_and_blank_ones_ignored() {
-        let folder = std::env::temp_dir().join(format!("terminal-acid-test-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("terminal-acid-test-{}", std::process::id()));
         fs::create_dir_all(folder.join("effects")).unwrap();
         fs::write(folder.join("effects/ring.wgsl"), "").unwrap();
         fs::write(folder.join("effects/my_own.wgsl"), "// new").unwrap();

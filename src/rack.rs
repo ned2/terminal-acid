@@ -23,18 +23,30 @@ use taste::Taste;
 const GLUE: &str = include_str!("shaders/component.wgsl");
 const BUILT_IN: [(&str, &str); 16] = [
     ("waveform", include_str!("shaders/components/waveform.wgsl")),
-    ("equaliser", include_str!("shaders/components/equaliser.wgsl")),
+    (
+        "equaliser",
+        include_str!("shaders/components/equaliser.wgsl"),
+    ),
     ("cube", include_str!("shaders/components/cube.wgsl")),
     ("hexagons", include_str!("shaders/components/hexagons.wgsl")),
-    ("starfield", include_str!("shaders/components/starfield.wgsl")),
-    ("shockwave", include_str!("shaders/components/shockwave.wgsl")),
+    (
+        "starfield",
+        include_str!("shaders/components/starfield.wgsl"),
+    ),
+    (
+        "shockwave",
+        include_str!("shaders/components/shockwave.wgsl"),
+    ),
     ("terrain", include_str!("shaders/components/terrain.wgsl")),
     ("orb", include_str!("shaders/components/orb.wgsl")),
     // Each operator works on what the ones before it made: tiles folded by the
     // kaleidoscope look better than a tiled kaleidoscope, for example.
     ("tile", include_str!("shaders/components/tile.wgsl")),
     ("glitch", include_str!("shaders/components/glitch.wgsl")),
-    ("kaleidoscope", include_str!("shaders/components/kaleidoscope.wgsl")),
+    (
+        "kaleidoscope",
+        include_str!("shaders/components/kaleidoscope.wgsl"),
+    ),
     ("twist", include_str!("shaders/components/twist.wgsl")),
     ("trails", include_str!("shaders/components/trails.wgsl")),
     ("colour", include_str!("shaders/components/colour.wgsl")),
@@ -117,7 +129,13 @@ struct Knob {
 
 impl Knob {
     fn new(param: Param) -> Self {
-        let mut knob = Self { live: param.value, param, link: None, glide_from: None, behind: 0.0 };
+        let mut knob = Self {
+            live: param.value,
+            param,
+            link: None,
+            glide_from: None,
+            behind: 0.0,
+        };
         knob.link = knob.first_link();
         knob
     }
@@ -126,12 +144,19 @@ impl Knob {
     fn first_link(&self) -> Option<Link> {
         let (signal, depth) = self.param.follows.as_ref()?;
         let value = self.param.default;
-        Some(Link { signal: Signal::named(signal)?, depth: *depth, moved: (value, value) })
+        Some(Link {
+            signal: Signal::named(signal)?,
+            depth: *depth,
+            moved: (value, value),
+        })
     }
 
     fn update(&mut self, levels: &Levels, time: f32, dt: f32) {
         let p = &self.param;
-        let push = self.link.as_ref().map_or(0.0, |l| l.depth * l.signal.value(levels, time));
+        let push = self
+            .link
+            .as_ref()
+            .map_or(0.0, |l| l.depth * l.signal.value(levels, time));
         let target = (p.value + push * (p.max - p.min)).clamp(p.min, p.max);
         if let Some(from) = self.glide_from.take() {
             self.behind = from - target;
@@ -151,8 +176,13 @@ impl Knob {
             (None, Some(signal)) => {
                 let from = self.param.value;
                 let depth = 0.5;
-                self.param.set(from.min(self.param.max - depth * (self.param.max - self.param.min)));
-                self.link = Some(Link { signal, depth, moved: (from, self.param.value) });
+                self.param
+                    .set(from.min(self.param.max - depth * (self.param.max - self.param.min)));
+                self.link = Some(Link {
+                    signal,
+                    depth,
+                    moved: (from, self.param.value),
+                });
             }
             (_, None) => {
                 if let Some(link) = self.link.take() {
@@ -190,8 +220,14 @@ struct Component {
 impl Component {
     fn new(name: String, source: String) -> Self {
         let mut c = Self {
-            title: name.clone(), name, source: String::new(), is_source: false, params: Vec::new(),
-            tried: String::new(), ready: false, error: None,
+            title: name.clone(),
+            name,
+            source: String::new(),
+            is_source: false,
+            params: Vec::new(),
+            tried: String::new(),
+            ready: false,
+            error: None,
         };
         c.set_source(source);
         // Known now, so that patches can be set up before compiling.
@@ -201,7 +237,11 @@ impl Component {
 
     fn set_source(&mut self, source: String) {
         // The first line is like "// Cube (source): a spinning cube."
-        let first = source.lines().next().unwrap_or_default().trim_start_matches(['/', ' ']);
+        let first = source
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches(['/', ' ']);
         if let Some((title, kind)) = first.split_once(" (") {
             self.title = title.to_owned();
             self.is_source = kind.starts_with("source");
@@ -212,7 +252,8 @@ impl Component {
     /// Turns "line 90: ..." in the whole shader into the right file and line.
     fn locate(&self, error: &str, glue: &str) -> String {
         let parsed = error.strip_prefix("line ").and_then(|e| e.split_once(": "));
-        let Some((line, message)) = parsed.and_then(|(n, m)| Some((n.parse::<usize>().ok()?, m))) else {
+        let Some((line, message)) = parsed.and_then(|(n, m)| Some((n.parse::<usize>().ok()?, m)))
+        else {
             return format!("{}.wgsl: {error}", self.name);
         };
         let own = self.source.trim_end().lines().count();
@@ -274,15 +315,26 @@ enum Menu {
     /// Choosing a component to add; this one is highlighted.
     Add(usize),
     /// Choosing a patch. `deleting` waits for a second press.
-    Patches { at: usize, deleting: bool },
+    Patches {
+        at: usize,
+        deleting: bool,
+    },
     /// Typing a name. `sure` means another enter replaces an existing patch.
-    Name { text: String, renaming: Option<String>, sure: bool },
+    Name {
+        text: String,
+        renaming: Option<String>,
+        sure: bool,
+    },
 }
 
 fn advance(slots: &mut [Slot], levels: &Levels, time: f32, dt: f32) {
     for slot in slots {
         let step = dt / FADE;
-        slot.fade = if slot.on { (slot.fade + step).min(1.0) } else { (slot.fade - step).max(0.0) };
+        slot.fade = if slot.on {
+            (slot.fade + step).min(1.0)
+        } else {
+            (slot.fade - step).max(0.0)
+        };
         for knob in &mut slot.knobs {
             knob.update(levels, time, dt);
         }
@@ -356,7 +408,9 @@ impl Rack {
         Self {
             common: COMMON.into(),
             glue: GLUE.into(),
-            components: BUILT_IN.map(|(name, source)| Component::new(name.into(), source.into())).into(),
+            components: BUILT_IN
+                .map(|(name, source)| Component::new(name.into(), source.into()))
+                .into(),
             slots: Vec::new(),
             threshold: Knob::new(panel::beat_threshold_slider()),
             beat_light: false,
@@ -386,10 +440,26 @@ impl Rack {
     fn in_order(&self) -> Vec<String> {
         // Backdrops and solid things go first, or they would hide the others.
         // Components of your own follow the sources or operators here.
-        const ORDER: [&str; 8] =
-            ["starfield", "terrain", "orb", "hexagons", "cube", "waveform", "equaliser", "shockwave"];
+        const ORDER: [&str; 8] = [
+            "starfield",
+            "terrain",
+            "orb",
+            "hexagons",
+            "cube",
+            "waveform",
+            "equaliser",
+            "shockwave",
+        ];
         let mut all: Vec<_> = self.components.iter().collect();
-        all.sort_by_key(|c| (!c.is_source, ORDER.iter().position(|o| *o == c.name).unwrap_or(ORDER.len())));
+        all.sort_by_key(|c| {
+            (
+                !c.is_source,
+                ORDER
+                    .iter()
+                    .position(|o| *o == c.name)
+                    .unwrap_or(ORDER.len()),
+            )
+        });
         all.iter().map(|c| c.name.clone()).collect()
     }
 
@@ -411,7 +481,11 @@ impl Rack {
             }
             slot.on = ["hexagons", "cube", "trails"].contains(&slot.component.as_str());
         }
-        self.selected = self.slots.iter().position(|s| s.component == "cube").unwrap_or(0);
+        self.selected = self
+            .slots
+            .iter()
+            .position(|s| s.component == "cube")
+            .unwrap_or(0);
     }
 
     /// Starts with these components instead. Fails on an unknown name.
@@ -419,7 +493,10 @@ impl Rack {
         for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
             if self.slots.len() < MAX_SLOTS && !self.push(name) {
                 let known: Vec<_> = self.components.iter().map(|c| c.name.as_str()).collect();
-                return Err(format!("no component called {name}; there are: {}", known.join(", ")));
+                return Err(format!(
+                    "no component called {name}; there are: {}",
+                    known.join(", ")
+                ));
             }
         }
         self.sort();
@@ -466,10 +543,17 @@ impl Rack {
                 continue;
             }
             let known = |params: Vec<Param>| {
-                let wrong = params.iter().filter_map(|p| p.follows.as_ref()).find(|(s, _)| Signal::named(s).is_none());
-                wrong.map_or(Ok(params.clone()), |(s, _)| Err(format!("there is no signal called {s}")))
+                let wrong = params
+                    .iter()
+                    .filter_map(|p| p.follows.as_ref())
+                    .find(|(s, _)| Signal::named(s).is_none());
+                wrong.map_or(Ok(params.clone()), |(s, _)| {
+                    Err(format!("there is no signal called {s}"))
+                })
             };
-            let result = panel::parse(&whole).and_then(known).and_then(|p| renderer.load_component(&c.name, &whole).map(|()| p));
+            let result = panel::parse(&whole)
+                .and_then(known)
+                .and_then(|p| renderer.load_component(&c.name, &whole).map(|()| p));
             c.tried = whole;
             c.error = match result {
                 Ok(params) => {
@@ -478,7 +562,10 @@ impl Rack {
                     // Its sliders may have changed, so old states no longer fit.
                     self.undo.clear();
                     self.redo.clear();
-                    self.slots.iter_mut().filter(|s| s.component == c.name).for_each(|s| s.adopt(c));
+                    self.slots
+                        .iter_mut()
+                        .filter(|s| s.component == c.name)
+                        .for_each(|s| s.adopt(c));
                     None
                 }
                 Err(e) => Some(c.locate(&e, &self.glue)),
@@ -508,7 +595,9 @@ impl Rack {
         self.beat_light = levels.beat > 0.4;
         self.threshold.update(levels, time, dt);
         if let Some(taste) = &mut self.taste {
-            taste.both().for_each(|slots| advance(slots, levels, time, dt));
+            taste
+                .both()
+                .for_each(|slots| advance(slots, levels, time, dt));
             return;
         }
         advance(&mut self.slots, levels, time, dt);
@@ -546,8 +635,16 @@ impl Rack {
     fn make(&mut self, name: &str) -> Option<Slot> {
         let c = self.components.iter().find(|c| c.name == name)?;
         let mut slot = Slot {
-            id: self.next_id, component: name.to_owned(), title: String::new(), is_source: false, on: true,
-            locked: false, fade: 0.0, leaving: false, phase: 0.0, knobs: Vec::new(),
+            id: self.next_id,
+            component: name.to_owned(),
+            title: String::new(),
+            is_source: false,
+            on: true,
+            locked: false,
+            fade: 0.0,
+            leaving: false,
+            phase: 0.0,
+            knobs: Vec::new(),
         };
         slot.adopt(c);
         self.next_id += 1;
@@ -557,7 +654,9 @@ impl Rack {
     /// Adds a component below the selected one, or at the end of its section.
     fn add(&mut self, component: usize) {
         self.menu = Menu::Closed;
-        let Some(c) = self.components.get(component) else { return };
+        let Some(c) = self.components.get(component) else {
+            return;
+        };
         if self.slots.iter().filter(|s| !s.leaving).count() >= MAX_SLOTS {
             self.message = format!("full: {MAX_SLOTS} is the most");
             return;
@@ -567,8 +666,15 @@ impl Rack {
         let slot = self.slots.pop().expect("just added");
         let same = |i: &usize| self.slots[*i].is_source == slot.is_source;
         let sources = self.slots.iter().filter(|s| s.is_source).count();
-        let end = if slot.is_source { sources } else { self.slots.len() };
-        let at = Some(self.selected).filter(|i| *i < self.slots.len()).filter(same).map_or(end, |i| i + 1);
+        let end = if slot.is_source {
+            sources
+        } else {
+            self.slots.len()
+        };
+        let at = Some(self.selected)
+            .filter(|i| *i < self.slots.len())
+            .filter(same)
+            .map_or(end, |i| i + 1);
         self.slots.insert(at, slot);
         self.select(at, true);
     }
@@ -625,11 +731,17 @@ impl Rack {
     }
 
     fn knob_at(&self, i: usize) -> &Knob {
-        self.slots.get(self.selected).and_then(|s| s.knobs.get(i)).unwrap_or(&self.threshold)
+        self.slots
+            .get(self.selected)
+            .and_then(|s| s.knobs.get(i))
+            .unwrap_or(&self.threshold)
     }
 
     fn knob_at_mut(&mut self, i: usize) -> &mut Knob {
-        self.slots.get_mut(self.selected).and_then(|s| s.knobs.get_mut(i)).unwrap_or(&mut self.threshold)
+        self.slots
+            .get_mut(self.selected)
+            .and_then(|s| s.knobs.get_mut(i))
+            .unwrap_or(&mut self.threshold)
     }
 
     /// Whether this is the shared slider, which can't follow the music: it
@@ -702,16 +814,26 @@ impl Rack {
             }
         }
         let (slots, knobs) = (self.slots.len(), self.knobs());
-        let faster = if key.modifiers.contains(KeyModifiers::SHIFT) { 5.0 } else { 1.0 };
+        let faster = if key.modifiers.contains(KeyModifiers::SHIFT) {
+            5.0
+        } else {
+            1.0
+        };
         match key.code {
             KeyCode::Char('a') => self.menu = Menu::Add(0),
             KeyCode::Char('s') => {
                 let text = self.patch.clone().unwrap_or_default();
-                self.menu = Menu::Name { text, renaming: None, sure: false };
+                self.menu = Menu::Name {
+                    text,
+                    renaming: None,
+                    sure: false,
+                };
             }
             KeyCode::Char('l') => self.list_patches(0),
             KeyCode::Tab if slots > 0 => self.select((self.selected + 1) % slots, false),
-            KeyCode::BackTab if slots > 0 => self.select((self.selected + slots - 1) % slots, false),
+            KeyCode::BackTab if slots > 0 => {
+                self.select((self.selected + slots - 1) % slots, false)
+            }
             KeyCode::Up if knobs > 0 => self.knob = (self.knob + knobs - 1) % knobs,
             KeyCode::Down if knobs > 0 => self.knob = (self.knob + 1) % knobs,
             KeyCode::Left => self.nudge(-faster),
@@ -737,7 +859,12 @@ impl Rack {
             KeyCode::Enter | KeyCode::Char(' ') => self.add(at),
             KeyCode::Tab | KeyCode::BackTab => {
                 let kind = self.components[at].is_source;
-                self.menu = Menu::Add(self.components.iter().position(|c| c.is_source != kind).unwrap_or(at));
+                self.menu = Menu::Add(
+                    self.components
+                        .iter()
+                        .position(|c| c.is_source != kind)
+                        .unwrap_or(at),
+                );
             }
             KeyCode::Char(c @ '1'..='9') => {
                 let i = c as usize - '1' as usize;
@@ -753,7 +880,10 @@ impl Rack {
 
     fn patches_key(&mut self, code: KeyCode, at: usize, deleting: bool) -> bool {
         let count = self.entries.len();
-        let go = |at| Menu::Patches { at, deleting: false };
+        let go = |at| Menu::Patches {
+            at,
+            deleting: false,
+        };
         self.menu = go(at);
         let saved = match &self.entries[at] {
             Entry::Saved(name) => Some(name.clone()),
@@ -765,7 +895,11 @@ impl Rack {
             (KeyCode::Enter | KeyCode::Char(' '), _) => self.choose(at),
             (KeyCode::Char(c @ '1'..='9'), _) => self.choose(c as usize - '1' as usize),
             (KeyCode::Char('n'), Some(name)) => {
-                self.menu = Menu::Name { text: name.clone(), renaming: Some(name), sure: false };
+                self.menu = Menu::Name {
+                    text: name.clone(),
+                    renaming: Some(name),
+                    sure: false,
+                };
             }
             (KeyCode::Char('x') | KeyCode::Delete, Some(name)) if deleting => {
                 let result = self.delete(&name);
@@ -776,7 +910,9 @@ impl Rack {
                 self.menu = Menu::Patches { at, deleting: true };
                 self.message = "press x again to delete it".into();
             }
-            (KeyCode::Char('n' | 'x') | KeyCode::Delete, None) => self.message = "that one is built in".into(),
+            (KeyCode::Char('n' | 'x') | KeyCode::Delete, None) => {
+                self.message = "that one is built in".into()
+            }
             (KeyCode::Esc | KeyCode::Char('l'), _) => self.menu = Menu::Closed,
             _ => return false,
         }
@@ -785,7 +921,9 @@ impl Rack {
 
     /// Loads something from the list of patches.
     fn choose(&mut self, at: usize) {
-        let Some(entry) = self.entries.get(at).cloned() else { return };
+        let Some(entry) = self.entries.get(at).cloned() else {
+            return;
+        };
         self.remember();
         match self.load_entry(&entry) {
             Ok(()) => {
@@ -803,11 +941,22 @@ impl Rack {
 
     /// Typing a name, to save under or to rename a patch to.
     fn name_key(&mut self, key: KeyEvent) {
-        let Menu::Name { text, renaming, sure } = &mut self.menu else { return };
+        let Menu::Name {
+            text,
+            renaming,
+            sure,
+        } = &mut self.menu
+        else {
+            return;
+        };
         let was_sure = std::mem::take(sure);
         match key.code {
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
-            KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 if text.chars().count() < patches::MAX_NAME {
                     text.push(c);
                 }
@@ -840,8 +989,14 @@ impl Rack {
             }
             let result = self.rename(&from, name);
             self.list_patches(0);
-            let at = self.entries.iter().position(|e| *e == Entry::Saved(name.to_owned()));
-            self.menu = Menu::Patches { at: at.unwrap_or(0), deleting: false };
+            let at = self
+                .entries
+                .iter()
+                .position(|e| *e == Entry::Saved(name.to_owned()));
+            self.menu = Menu::Patches {
+                at: at.unwrap_or(0),
+                deleting: false,
+            };
             self.message = result.err().unwrap_or_default();
         } else if exists && self.patch.as_deref() != Some(name) && !sure {
             self.message = "already exists: enter again to replace".into();
@@ -882,7 +1037,14 @@ mod tests {
     }
 
     fn levels(beat: f32) -> Levels {
-        Levels { bass: 1.0, mid: 1.0, treble: 1.0, beat, beats: 0.0, surge: 0.0 }
+        Levels {
+            bass: 1.0,
+            mid: 1.0,
+            treble: 1.0,
+            beat,
+            beats: 0.0,
+            surge: 0.0,
+        }
     }
 
     fn settle(r: &mut Rack) {
@@ -905,7 +1067,10 @@ mod tests {
         r.update(&levels(0.0), 0.0, 0.1);
         assert!((0.6..0.8).contains(&r.layers()[1].amount)); // fading, not cut
         settle(&mut r);
-        assert_eq!(r.layers().iter().map(|l| l.component).collect::<Vec<_>>(), ["cube", "trails"]);
+        assert_eq!(
+            r.layers().iter().map(|l| l.component).collect::<Vec<_>>(),
+            ["cube", "trails"]
+        );
         press(&mut r, KeyCode::Char('2'));
         settle(&mut r);
         assert_eq!(r.layers().len(), 3);
@@ -917,7 +1082,10 @@ mod tests {
         r.starter();
         assert_eq!(r.slots.len(), BUILT_IN.len());
         settle(&mut r);
-        assert_eq!(r.layers().iter().map(|l| l.component).collect::<Vec<_>>(), ["hexagons", "cube", "trails"]);
+        assert_eq!(
+            r.layers().iter().map(|l| l.component).collect::<Vec<_>>(),
+            ["hexagons", "cube", "trails"]
+        );
         assert!(r.slots.is_sorted_by_key(|s| !s.is_source));
     }
 
@@ -931,11 +1099,20 @@ mod tests {
         press(&mut r, KeyCode::Down);
         press(&mut r, KeyCode::Enter);
         // An operator goes to the end of the operators, as a source is selected.
-        assert_eq!((stack(&r), r.selected), (vec!["cube", "trails", "glitch"], 2));
+        assert_eq!(
+            (stack(&r), r.selected),
+            (vec!["cube", "trails", "glitch"], 2)
+        );
         press(&mut r, KeyCode::Char('['));
-        assert_eq!((stack(&r), r.selected), (vec!["cube", "glitch", "trails"], 1));
+        assert_eq!(
+            (stack(&r), r.selected),
+            (vec!["cube", "glitch", "trails"], 1)
+        );
         press(&mut r, KeyCode::Char('[')); // it can't leave its section
-        assert_eq!((stack(&r), r.selected), (vec!["cube", "glitch", "trails"], 1));
+        assert_eq!(
+            (stack(&r), r.selected),
+            (vec!["cube", "glitch", "trails"], 1)
+        );
         press(&mut r, KeyCode::BackTab);
         // Quick presses take out different ones.
         press(&mut r, KeyCode::Char('x'));
@@ -945,7 +1122,13 @@ mod tests {
         press(&mut r, KeyCode::Char('x'));
         settle(&mut r);
         assert!(r.slots.is_empty());
-        for code in [KeyCode::Char('x'), KeyCode::Char('c'), KeyCode::Left, KeyCode::Char('1'), KeyCode::Char('0')] {
+        for code in [
+            KeyCode::Char('x'),
+            KeyCode::Char('c'),
+            KeyCode::Left,
+            KeyCode::Char('1'),
+            KeyCode::Char('0'),
+        ] {
             press(&mut r, code);
         }
         for _ in 0..MAX_SLOTS + 3 {
@@ -973,7 +1156,10 @@ mod tests {
         assert!((amount(&mut r, 1.0) - 0.9).abs() < 1e-5);
         press(&mut r, KeyCode::Char('c')); // wave
         press(&mut r, KeyCode::Char('c')); // nothing
-        assert_eq!((amount(&mut r, 1.0), r.slots[0].knobs[0].link.is_none()), (1.0, true));
+        assert_eq!(
+            (amount(&mut r, 1.0), r.slots[0].knobs[0].link.is_none()),
+            (1.0, true)
+        );
     }
 
     #[test]
@@ -981,7 +1167,11 @@ mod tests {
         let mut r = Rack::new();
         for c in r.components.iter().filter(|c| !c.is_source) {
             let follows: Vec<_> = c.params.iter().filter_map(|p| p.follows.as_ref()).collect();
-            assert!(!follows.is_empty() && follows.iter().all(|(s, _)| Signal::named(s).is_some()), "{}", c.name);
+            assert!(
+                !follows.is_empty() && follows.iter().all(|(s, _)| Signal::named(s).is_some()),
+                "{}",
+                c.name
+            );
         }
         r.fill("glitch").unwrap();
         press(&mut r, KeyCode::Down);
@@ -1016,7 +1206,9 @@ mod tests {
             press(&mut r, KeyCode::Right);
             press(&mut r, KeyCode::Char('c'));
             press(&mut r, KeyCode::Char('.'));
-            assert!((r.beat_threshold() - before - 0.02).abs() < 1e-5 && r.threshold.link.is_none());
+            assert!(
+                (r.beat_threshold() - before - 0.02).abs() < 1e-5 && r.threshold.link.is_none()
+            );
         }
         press(&mut r, KeyCode::Char('0'));
         assert_eq!(r.beat_threshold(), 0.12);
@@ -1030,7 +1222,14 @@ mod tests {
         r.fill("kaleidoscope").unwrap();
         press(&mut r, KeyCode::Down);
         press(&mut r, KeyCode::Char('c'));
-        r.update(&Levels { bass: 0.7, ..levels(0.0) }, 0.0, 0.0);
+        r.update(
+            &Levels {
+                bass: 0.7,
+                ..levels(0.0)
+            },
+            0.0,
+            0.0,
+        );
         let slices = r.slots[0].knobs[1].live;
         assert!(slices > 6.0 && slices.fract() == 0.0, "{slices}");
     }
@@ -1042,9 +1241,18 @@ mod tests {
         let own = c.source.trim_end().lines().count();
         let glue = GLUE.trim_end().lines().count();
         assert_eq!(c.locate("line 3: oops", GLUE), "cube.wgsl line 3: oops");
-        assert_eq!(c.locate(&format!("line {}: oops", own + 2), GLUE), "component.wgsl line 2: oops");
-        assert_eq!(c.locate(&format!("line {}: oops", own + glue + 1), GLUE), "common.wgsl line 1: oops");
-        assert_eq!(complete(&c.source).lines().nth(own + glue), COMMON.lines().next());
+        assert_eq!(
+            c.locate(&format!("line {}: oops", own + 2), GLUE),
+            "component.wgsl line 2: oops"
+        );
+        assert_eq!(
+            c.locate(&format!("line {}: oops", own + glue + 1), GLUE),
+            "common.wgsl line 1: oops"
+        );
+        assert_eq!(
+            complete(&c.source).lines().nth(own + glue),
+            COMMON.lines().next()
+        );
     }
 
     /// Needs a GPU, or a software Vulkan driver.
@@ -1064,7 +1272,13 @@ mod tests {
         r.components[2].set_source(good.replace("default 0.02", "default 0.05"));
         r.compile(&mut renderer);
         assert_eq!(r.error(), None);
-        assert_eq!((r.slots[0].knobs[1].param.value, r.slots[0].knobs[3].param.value), (size, 0.05));
+        assert_eq!(
+            (
+                r.slots[0].knobs[1].param.value,
+                r.slots[0].knobs[3].param.value
+            ),
+            (size, 0.05)
+        );
     }
 
     /// Every component works at any setting: sources light up a black screen,
@@ -1085,13 +1299,19 @@ mod tests {
                 let levels = analyser.update(&samples, dt);
                 r.update(&levels, time, dt);
                 let u = crate::uniforms((160, 90), time, dt, levels, time, analyser.scroll);
-                renderer.frame_layers(&u, &analyser, &r.layers(), &mut pixels).unwrap();
+                renderer
+                    .frame_layers(&u, &analyser, &r.layers(), &mut pixels)
+                    .unwrap();
             }
             pixels
         };
         let black = render(&mut r);
         assert!(black.chunks(4).all(|p| p == [0, 0, 0, 255]));
-        let names: Vec<_> = r.components.iter().map(|c| (c.name.clone(), c.is_source)).collect();
+        let names: Vec<_> = r
+            .components
+            .iter()
+            .map(|c| (c.name.clone(), c.is_source))
+            .collect();
         for (name, is_source) in names {
             r.slots.clear();
             if !is_source {
@@ -1099,12 +1319,18 @@ mod tests {
             }
             let without = render(&mut r);
             r.fill(&name).unwrap();
-            for (setting, pick) in [Param::default_value, Param::lowest, Param::highest].into_iter().enumerate() {
+            for (setting, pick) in [Param::default_value, Param::lowest, Param::highest]
+                .into_iter()
+                .enumerate()
+            {
                 for knob in &mut r.slots.last_mut().unwrap().knobs[1..] {
                     knob.param.value = pick(&knob.param);
                 }
                 let pixels = render(&mut r);
-                let lit = pixels.chunks(4).filter(|p| p[..3].iter().any(|c| *c > 24)).count();
+                let lit = pixels
+                    .chunks(4)
+                    .filter(|p| p[..3].iter().any(|c| *c > 24))
+                    .count();
                 println!("{name}: {lit} lit");
                 if setting == 0 {
                     assert!(lit > 100 && pixels != without, "{name} does nothing");

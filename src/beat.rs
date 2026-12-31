@@ -14,8 +14,9 @@ const HALF: usize = 1024;
 const HOP: usize = 512;
 const STEP: f32 = HOP as f32 / RATE as f32;
 /// Edges of the pitch bands, in FFT bins of about 47 Hz.
-const EDGES: [usize; 21] =
-    [1, 2, 3, 4, 5, 6, 8, 10, 13, 16, 20, 26, 33, 42, 54, 68, 87, 110, 140, 178, 226];
+const EDGES: [usize; 21] = [
+    1, 2, 3, 4, 5, 6, 8, 10, 13, 16, 20, 26, 33, 42, 54, 68, 87, 110, 140, 178, 226,
+];
 /// Bands from here up (above 4 kHz) count for less, so hi-hats don't drown out drums.
 const HIGH_BAND: usize = 16;
 
@@ -47,7 +48,9 @@ impl BeatDetector {
     pub fn new() -> Self {
         Self {
             fft: RealFftPlanner::new().plan_fft_forward(HALF),
-            window: (0..HALF).map(|i| 0.5 - 0.5 * (TAU * i as f32 / HALF as f32).cos()).collect(),
+            window: (0..HALF)
+                .map(|i| 0.5 - 0.5 * (TAU * i as f32 / HALF as f32).cos())
+                .collect(),
             margin: 0.12,
             pending: 0.0,
             flicker: [0.0; EDGES.len() - 1],
@@ -103,11 +106,20 @@ impl BeatDetector {
 
     /// Loudness of each band on a roughly logarithmic scale, as we hear it.
     fn loudness(&self, samples: &[f32], peak: f32) -> [f32; EDGES.len() - 1] {
-        let mut input: Vec<f32> = samples.iter().zip(&self.window).map(|(s, w)| s * w / peak).collect();
+        let mut input: Vec<f32> = samples
+            .iter()
+            .zip(&self.window)
+            .map(|(s, w)| s * w / peak)
+            .collect();
         let mut bins = self.fft.make_output_vec();
-        self.fft.process(&mut input, &mut bins).expect("buffers match the FFT plan");
+        self.fft
+            .process(&mut input, &mut bins)
+            .expect("buffers match the FFT plan");
         std::array::from_fn(|band| {
-            let power: f32 = bins[EDGES[band]..EDGES[band + 1]].iter().map(|c| c.norm_sqr()).sum();
+            let power: f32 = bins[EDGES[band]..EDGES[band + 1]]
+                .iter()
+                .map(|c| c.norm_sqr())
+                .sum();
             (1.0 + 60.0 * power.sqrt() * 4.0 / HALF as f32).ln()
         })
     }
@@ -130,7 +142,11 @@ mod tests {
 
     /// A sound that starts at `at` and dies away; silent before.
     fn hit(t: f32, at: f32, decay: f32) -> f32 {
-        if t < at { 0.0 } else { (-(t - at) * decay).exp() }
+        if t < at {
+            0.0
+        } else {
+            (-(t - at) * decay).exp()
+        }
     }
 
     fn kick(t: f32, at: f32) -> f32 {
@@ -161,13 +177,22 @@ mod tests {
             let found = beats(fps, 6.0, &sound);
             println!("  {name} @ {fps}: {found:.2?}");
             let matched = found.len() == expected.len()
-                && found.iter().zip(expected).all(|(f, e)| (0.0..0.05).contains(&(f - e)));
-            assert!(matched, "{name} at {fps} fps: expected {expected:?}, found {found:?}");
+                && found
+                    .iter()
+                    .zip(expected)
+                    .all(|(f, e)| (0.0..0.05).contains(&(f - e)));
+            assert!(
+                matched,
+                "{name} at {fps} fps: expected {expected:?}, found {found:?}"
+            );
         }
     }
 
     fn every(step: f32) -> Vec<f32> {
-        (0..).map(|i| 0.5 + i as f32 * step).take_while(|t| *t < 5.9).collect()
+        (0..)
+            .map(|i| 0.5 + i as f32 * step)
+            .take_while(|t| *t < 5.9)
+            .collect()
     }
 
     fn sum_hits(t: f32, step: f32, f: impl Fn(f32) -> f32) -> f32 {
@@ -177,22 +202,32 @@ mod tests {
     #[test]
     fn kicks_at_any_volume() {
         for volume in [0.8, 0.05] {
-            check("kicks", &every(0.5), |t| volume * sum_hits(t, 0.5, |at| kick(t, at)));
+            check("kicks", &every(0.5), |t| {
+                volume * sum_hits(t, 0.5, |at| kick(t, at))
+            });
         }
     }
 
     #[test]
     fn long_bass_notes_count_once() {
         check("long bass", &[0.5, 3.0], |t| {
-            0.6 * if t < 0.5 { 0.0 } else if t < 3.0 { sine(55.0, t) } else { sine(82.0, t) }
+            0.6 * if t < 0.5 {
+                0.0
+            } else if t < 3.0 {
+                sine(55.0, t)
+            } else {
+                sine(82.0, t)
+            }
         });
     }
 
     #[test]
     fn kicks_over_a_steady_bassline() {
-        check("kicks over bass", &[&[0.0], &every(0.5)[..]].concat(), |t| {
-            0.25 * sine(65.0, t) + 0.6 * sum_hits(t, 0.5, |at| kick(t, at))
-        });
+        check(
+            "kicks over bass",
+            &[&[0.0], &every(0.5)[..]].concat(),
+            |t| 0.25 * sine(65.0, t) + 0.6 * sum_hits(t, 0.5, |at| kick(t, at)),
+        );
     }
 
     #[test]
@@ -200,14 +235,19 @@ mod tests {
         check("plucks", &every(0.4), |t| {
             0.4 * sum_hits(t, 0.4, |at| {
                 let hz = 330.0 + 110.0 * ((at * 2.5) as i32 % 3) as f32;
-                (1..6).map(|h| sine(hz * h as f32, t - at) / h as f32).sum::<f32>() * hit(t, at, 6.0)
+                (1..6)
+                    .map(|h| sine(hz * h as f32, t - at) / h as f32)
+                    .sum::<f32>()
+                    * hit(t, at, 6.0)
             })
         });
     }
 
     #[test]
     fn snares() {
-        check("snares", &every(0.5), |t| sum_hits(t, 0.5, |at| 0.5 * noise(t) * hit(t, at, 18.0)));
+        check("snares", &every(0.5), |t| {
+            sum_hits(t, 0.5, |at| 0.5 * noise(t) * hit(t, at, 18.0))
+        });
     }
 
     #[test]
@@ -238,7 +278,8 @@ mod tests {
         // High-passed noise between the kicks.
         check("hats", &every(0.5), |t| {
             let hat = noise(t) - noise(t - 1.0 / RATE as f32);
-            0.7 * sum_hits(t, 0.5, |at| kick(t, at)) + 0.06 * hat * sum_hits(t, 0.5, |at| hit(t, at + 0.25, 50.0))
+            0.7 * sum_hits(t, 0.5, |at| kick(t, at))
+                + 0.06 * hat * sum_hits(t, 0.5, |at| hit(t, at + 0.25, 50.0))
         });
     }
 }

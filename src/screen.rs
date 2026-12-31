@@ -25,8 +25,14 @@ impl Graphics {
         // tmux keeps the outer terminal's variables but blocks its graphics.
         let multiplexed = !var("TMUX").is_empty() || !var("STY").is_empty();
         let known = ["kitty", "ghostty", "wezterm"];
-        let supported = known.iter().any(|k| var("TERM").contains(k) || var("TERM_PROGRAM").contains(k));
-        if supported && !multiplexed { Graphics::Kitty } else { Graphics::Blocks }
+        let supported = known
+            .iter()
+            .any(|k| var("TERM").contains(k) || var("TERM_PROGRAM").contains(k));
+        if supported && !multiplexed {
+            Graphics::Kitty
+        } else {
+            Graphics::Blocks
+        }
     }
 }
 
@@ -55,9 +61,20 @@ impl Screen {
         terminal::enable_raw_mode()?;
         // From here on, dropping this puts the terminal back, even on an error.
         let mut screen = Self {
-            graphics, cols: 0, rows: 0, sidebar: 0, clear: false, frame: 0, pending: VecDeque::new(),
+            graphics,
+            cols: 0,
+            rows: 0,
+            sidebar: 0,
+            clear: false,
+            frame: 0,
+            pending: VecDeque::new(),
         };
-        execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide, EnableMouseCapture)?;
+        execute!(
+            io::stdout(),
+            terminal::EnterAlternateScreen,
+            cursor::Hide,
+            EnableMouseCapture
+        )?;
         // Leave the alternate screen first, or a panic message is lost with it.
         let default_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -99,9 +116,10 @@ impl Screen {
             return (cols, rows * 2);
         }
         let (cell_w, cell_h) = match terminal::window_size() {
-            Ok(w) if w.width > 0 && w.height > 0 => {
-                (w.width as f32 / w.columns as f32, w.height as f32 / w.rows as f32)
-            }
+            Ok(w) if w.width > 0 && w.height > 0 => (
+                w.width as f32 / w.columns as f32,
+                w.height as f32 / w.rows as f32,
+            ),
             _ => (8.0, 16.0),
         };
         let (w, h) = (cols as f32 * cell_w, rows as f32 * cell_h);
@@ -110,7 +128,14 @@ impl Screen {
     }
 
     /// Shows a frame. Returns false if the terminal is behind and it was dropped.
-    pub fn show(&mut self, pixels: &[u8], width: u32, height: u32, sidebar: &[String], status: Option<&str>) -> io::Result<bool> {
+    pub fn show(
+        &mut self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        sidebar: &[String],
+        status: Option<&str>,
+    ) -> io::Result<bool> {
         let mut out = Vec::new();
         // Synchronized update: the terminal applies it all at once.
         out.extend(b"\x1b[?2026h\x1b[H");
@@ -144,19 +169,33 @@ impl Screen {
         Ok(true)
     }
 
-    fn kitty(&mut self, out: &mut Vec<u8>, pixels: &[u8], width: u32, height: u32) -> io::Result<()> {
+    fn kitty(
+        &mut self,
+        out: &mut Vec<u8>,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+    ) -> io::Result<()> {
         self.frame += 1;
         // The protocol only lets terminals delete files with this name part.
         let path = PathBuf::from(format!(
-            "/dev/shm/tty-graphics-protocol-terminal-acid-{}-{}", std::process::id(), self.frame
+            "/dev/shm/tty-graphics-protocol-terminal-acid-{}-{}",
+            std::process::id(),
+            self.frame
         ));
-        OpenOptions::new().write(true).create_new(true).open(&path)?.write_all(pixels)?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?
+            .write_all(pixels)?;
         // Two image ids take turns, so the old frame stays until the new one is up.
         let (id, old) = (1 + self.frame % 2, 1 + (self.frame + 1) % 2);
         write!(
             out,
             "\x1b_Ga=T,q=2,f=32,t=t,s={width},v={height},i={id},c={},r={},C=1;{}\x1b\\\x1b_Ga=d,d=I,i={old},q=2\x1b\\",
-            self.picture_cols(), self.picture_rows(), base64(path.to_str().unwrap().as_bytes()),
+            self.picture_cols(),
+            self.picture_rows(),
+            base64(path.to_str().unwrap().as_bytes()),
         )?;
         self.pending.push_back(path);
         Ok(())
@@ -188,10 +227,17 @@ pub enum Wait {
 pub fn wait(timeout: Duration) -> io::Result<Wait> {
     let stdin = io::stdin();
     if !stdin.is_terminal() {
-        return Ok(if event::poll(timeout)? { Wait::Input } else { Wait::Nothing });
+        return Ok(if event::poll(timeout)? {
+            Wait::Input
+        } else {
+            Wait::Nothing
+        });
     }
     let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
-    let time = Timespec { tv_sec: timeout.as_secs() as _, tv_nsec: timeout.subsec_nanos() as _ };
+    let time = Timespec {
+        tv_sec: timeout.as_secs() as _,
+        tv_nsec: timeout.subsec_nanos() as _,
+    };
     match poll(&mut fds, Some(&time)) {
         // A signal, such as the one for a resize, which crossterm looks into.
         Ok(_) | Err(Errno::INTR) => {}
@@ -200,11 +246,20 @@ pub fn wait(timeout: Duration) -> io::Result<Wait> {
     if fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR) {
         return Ok(Wait::Closed);
     }
-    Ok(if event::poll(Duration::ZERO)? { Wait::Input } else { Wait::Nothing })
+    Ok(if event::poll(Duration::ZERO)? {
+        Wait::Input
+    } else {
+        Wait::Nothing
+    })
 }
 
 fn restore() {
-    let _ = execute!(io::stdout(), DisableMouseCapture, cursor::Show, terminal::LeaveAlternateScreen);
+    let _ = execute!(
+        io::stdout(),
+        DisableMouseCapture,
+        cursor::Show,
+        terminal::LeaveAlternateScreen
+    );
     let _ = terminal::disable_raw_mode();
 }
 
@@ -219,7 +274,9 @@ fn blocks(out: &mut Vec<u8>, pixels: &[u8], width: usize) {
             // Only send colours when they change: far less for tmux to parse.
             if last != Some((t, b)) {
                 let _ = write!(
-                    out, "\x1b[38;2;{};{};{};48;2;{};{};{}m", t[0], t[1], t[2], b[0], b[1], b[2]
+                    out,
+                    "\x1b[38;2;{};{};{};48;2;{};{};{}m",
+                    t[0], t[1], t[2], b[0], b[1], b[2]
                 );
                 last = Some((t, b));
             }
@@ -249,7 +306,12 @@ fn base64(bytes: &[u8]) -> String {
 mod tests {
     #[test]
     fn base64_matches_rfc_4648() {
-        for (raw, want) in [("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+        for (raw, want) in [
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(super::base64(raw.as_bytes()), want);
         }
     }

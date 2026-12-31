@@ -37,7 +37,11 @@ pub struct Rng(u64);
 
 impl Rng {
     pub fn new() -> Self {
-        Self(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64))
+        Self(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(1, |d| d.as_nanos() as u64),
+        )
     }
 
     fn next(&mut self) -> u64 {
@@ -195,7 +199,9 @@ impl Rack {
 
     /// A random patch that isn't a dud.
     pub(super) fn good_surprise(&mut self, renderer: &mut Renderer) -> Option<Vec<Slot>> {
-        (0..TRIES).map(|_| self.surprise()).find(|slots| judge(renderer, slots).is_none())
+        (0..TRIES)
+            .map(|_| self.surprise())
+            .find(|slots| judge(renderer, slots).is_none())
     }
 
     /// A random patch around whatever is locked. Everything keeps its place in
@@ -216,7 +222,10 @@ impl Rack {
         let mood = rng.unit(); // one colour to build the others around
         let mut chosen = Vec::new();
         for is_source in [true, false] {
-            let kept = slots.iter().filter(|s| s.on && s.is_source == is_source).count();
+            let kept = slots
+                .iter()
+                .filter(|s| s.on && s.is_source == is_source)
+                .count();
             // Always something new, even when a lot is locked.
             let target = [1, 2, 2, 2, 3, 3][rng.below(6)].max(kept + 1);
             for _ in kept..target {
@@ -225,12 +234,19 @@ impl Rack {
                 let able: Vec<usize> = (0..slots.len())
                     .filter(|i| {
                         let s = &slots[*i];
-                        s.is_source == is_source && !s.locked && !on(&s.component) && ready(&s.component)
+                        s.is_source == is_source
+                            && !s.locked
+                            && !on(&s.component)
+                            && ready(&s.component)
                     })
                     .collect();
                 let full = slots.iter().filter(|s| s.on).count() >= BUSY;
-                let Some(i) = rng.pick(&able).filter(|_| !full) else { break };
-                let Some(mut fresh) = self.make(&slots[i].component) else { break };
+                let Some(i) = rng.pick(&able).filter(|_| !full) else {
+                    break;
+                };
+                let Some(mut fresh) = self.make(&slots[i].component) else {
+                    break;
+                };
                 fresh.id = slots[i].id;
                 fresh.shake(&mut rng, mood);
                 slots[i] = fresh;
@@ -253,7 +269,9 @@ impl Rack {
         let mut slots: Vec<Slot> = self.slots.iter().filter(|s| !s.leaving).cloned().collect();
         let mut done: Vec<String> = Vec::new();
         for _ in 0..2 + rng.below(3) {
-            let playing: Vec<usize> = (0..slots.len()).filter(|i| slots[*i].on && !slots[*i].locked).collect();
+            let playing: Vec<usize> = (0..slots.len())
+                .filter(|i| slots[*i].on && !slots[*i].locked)
+                .collect();
             let what = match rng.unit() {
                 x if x < 0.55 => rng.pick(&playing).and_then(|i| slots[i].nudge_some(rng)),
                 x if x < 0.80 => rng.pick(&playing).and_then(|i| slots[i].rewire(rng)),
@@ -289,7 +307,11 @@ fn switch(slots: &mut [Slot], rng: &mut Rng) -> Option<String> {
     };
     let i = rng.pick(&(0..slots.len()).filter(able).collect::<Vec<_>>())?;
     slots[i].on = bring_in;
-    Some(format!("{} {}", slots[i].title, if bring_in { "in" } else { "out" }))
+    Some(format!(
+        "{} {}",
+        slots[i].title,
+        if bring_in { "in" } else { "out" }
+    ))
 }
 
 impl Slot {
@@ -298,7 +320,12 @@ impl Slot {
         self.phase = now.phase;
         for knob in &mut self.knobs {
             // Nothing to see while it is out, so it can jump.
-            knob.glide_from = now.knobs.iter().find(|k| k.param.name == knob.param.name).map(|k| k.live).filter(|_| now.fade > 0.0);
+            knob.glide_from = now
+                .knobs
+                .iter()
+                .find(|k| k.param.name == knob.param.name)
+                .map(|k| k.live)
+                .filter(|_| now.fade > 0.0);
         }
     }
 
@@ -316,7 +343,9 @@ impl Slot {
         }
         if !self.is_source && rng.chance(0.35) {
             // Let some of the picture through as it was.
-            self.knobs[0].param.set(FAINTEST + rng.unit() * (0.9 - FAINTEST));
+            self.knobs[0]
+                .param
+                .set(FAINTEST + rng.unit() * (0.9 - FAINTEST));
         }
         if rng.chance(0.4) {
             self.rewire(rng);
@@ -325,7 +354,9 @@ impl Slot {
 
     /// Puts one slider anywhere in its range.
     fn go_wild(&mut self, rng: &mut Rng) {
-        let able: Vec<usize> = (1..self.knobs.len()).filter(|i| self.knobs[*i].param.name != "hue").collect();
+        let able: Vec<usize> = (1..self.knobs.len())
+            .filter(|i| self.knobs[*i].param.name != "hue")
+            .collect();
         if let Some(i) = rng.pick(&able) {
             let p = &mut self.knobs[i].param;
             p.set(p.min + rng.unit() * (p.max - p.min));
@@ -343,7 +374,10 @@ impl Slot {
             let before = p.value;
             let push = rng.bell();
             // At least a step, or nothing would happen.
-            let by = (push * 0.35 * (p.max - p.min)).abs().max(p.step).copysign(push);
+            let by = (push * 0.35 * (p.max - p.min))
+                .abs()
+                .max(p.step)
+                .copysign(push);
             p.set(before + by);
             if p.value == before {
                 p.set(before - by); // it was at the end
@@ -355,14 +389,26 @@ impl Slot {
                 names.push(p.label.clone());
             }
         }
-        Some(format!("{}: {}", self.title, names.join(" & ").to_lowercase()))
+        Some(format!(
+            "{}: {}",
+            self.title,
+            names.join(" & ").to_lowercase()
+        ))
     }
 
     /// Changes what a slider follows, or how strongly.
     fn rewire(&mut self, rng: &mut Rng) -> Option<String> {
         let able: Vec<usize> = (1..self.knobs.len()).collect();
-        let linked: Vec<usize> = able.iter().copied().filter(|i| self.knobs[*i].link.is_some()).collect();
-        let i = if rng.chance(0.6) { rng.pick(&linked).or(rng.pick(&able)) } else { rng.pick(&able) }?;
+        let linked: Vec<usize> = able
+            .iter()
+            .copied()
+            .filter(|i| self.knobs[*i].link.is_some())
+            .collect();
+        let i = if rng.chance(0.6) {
+            rng.pick(&linked).or(rng.pick(&able))
+        } else {
+            rng.pick(&able)
+        }?;
         // Never leave a component with no connection at all.
         let spare = linked.len() > 1;
         let knob = &mut self.knobs[i];
@@ -377,11 +423,19 @@ impl Slot {
             None => {
                 let value = knob.param.value;
                 let signal = rng.pick(&Signal::ALL).unwrap();
-                knob.link = Some(Link { signal, depth: depth(rng), moved: (value, value) });
+                knob.link = Some(Link {
+                    signal,
+                    depth: depth(rng),
+                    moved: (value, value),
+                });
             }
         }
         let now = knob.link.as_ref().map_or("nothing", |l| l.signal.name());
-        Some(format!("{} {} ← {now}", self.title, knob.param.label.to_lowercase()))
+        Some(format!(
+            "{} {} ← {now}",
+            self.title,
+            knob.param.label.to_lowercase()
+        ))
     }
 }
 
@@ -393,8 +447,16 @@ const HATS: f32 = 0.03;
 /// Plays a patch on a tiny picture for a second and a half, and returns the
 /// frames. The start is left out, while trails build up.
 fn film(renderer: &mut Renderer, slots: &[Slot], sound: bool, fps: usize) -> Option<Vec<Vec<u8>>> {
-    let mut slots: Vec<Slot> = slots.iter().filter(|s| s.on).cloned().map(|s| Slot { fade: 1.0, ..s }).collect();
-    slots.iter_mut().flat_map(|s| &mut s.knobs).for_each(|k| k.glide_from = None);
+    let mut slots: Vec<Slot> = slots
+        .iter()
+        .filter(|s| s.on)
+        .cloned()
+        .map(|s| Slot { fade: 1.0, ..s })
+        .collect();
+    slots
+        .iter_mut()
+        .flat_map(|s| &mut s.knobs)
+        .for_each(|k| k.glide_from = None);
     renderer.at_size(SMALL, |renderer| {
         let mut analyser = Analyser::new();
         let mut samples = vec![0.0; BUFFER];
@@ -409,7 +471,9 @@ fn film(renderer: &mut Renderer, slots: &[Slot], sound: bool, fps: usize) -> Opt
             advance(&mut slots, &levels, time, dt);
             let u = crate::uniforms(SMALL, time, dt, levels, time, analyser.scroll);
             let mut pixels = Vec::new();
-            renderer.frame_layers(&u, &analyser, &layers(&slots), &mut pixels).ok()?;
+            renderer
+                .frame_layers(&u, &analyser, &layers(&slots), &mut pixels)
+                .ok()?;
             if i >= fps * 2 / 5 {
                 film.push(pixels);
             }
@@ -425,11 +489,18 @@ fn judge(renderer: &mut Renderer, slots: &[Slot]) -> Option<Dud> {
     let loud: Vec<&Vec<u8>> = film60.iter().step_by(2).collect();
 
     let difference = |a: &[u8], b: &[u8]| {
-        a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as f32).sum::<f32>() / (a.len() as f32 * 0.75)
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| a.abs_diff(*b) as f32)
+            .sum::<f32>()
+            / (a.len() as f32 * 0.75)
     };
     // The share of pixels for which something holds, over the whole film.
     let share = |test: &dyn Fn(&[u8]) -> bool| {
-        let hits: usize = loud.iter().map(|f| f.chunks(4).filter(|p| test(&p[..3])).count()).sum();
+        let hits: usize = loud
+            .iter()
+            .map(|f| f.chunks(4).filter(|p| test(&p[..3])).count())
+            .sum();
         hits as f32 / (loud.len() as u32 * SMALL.0 * SMALL.1) as f32
     };
     let average = |pairs: &mut dyn Iterator<Item = f32>| pairs.sum::<f32>() / loud.len() as f32;
@@ -468,7 +539,13 @@ fn flashes(film: &[Vec<u8>], fps: usize) -> bool {
 
     let linear: Vec<f32> = (0..256)
         .map(|c| c as f32 / 255.0)
-        .map(|c| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) })
+        .map(|c| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
         .collect();
     // For each cell, how its brightness and its strong red go over time.
     let mut light = vec![Vec::new(); WIDE * HIGH];
@@ -490,27 +567,35 @@ fn flashes(film: &[Vec<u8>], fps: usize) -> bool {
             red[i].push(r / pixels);
         }
     }
-    [(light, 0.1), (red, 20.0 / 320.0)].iter().any(|(cells, step)| {
-        let turns: Vec<Vec<i8>> = cells.iter().map(|c| turns(c, *step)).collect();
-        (0..=HIGH - AREA.1).any(|y| {
-            (0..=WIDE - AREA.0).any(|x| {
-                let spots: Vec<&Vec<i8>> =
-                    (0..AREA.1).flat_map(|j| (0..AREA.0).map(move |i| (y + j) * WIDE + x + i)).map(|i| &turns[i]).collect();
-                // Only spots that change in the same frame make a flash. Things
-                // that move past change one spot after another.
-                let together = |t: usize, way: i8| spots.iter().filter(|s| s[t] == way).count() >= SPOTS;
-                let mut found: Vec<usize> = Vec::new();
-                let mut last = 0;
-                for t in 0..film.len() {
-                    if let Some(way) = [1, -1].into_iter().find(|way| *way != last && together(t, *way)) {
-                        found.push(t);
-                        last = way;
+    [(light, 0.1), (red, 20.0 / 320.0)]
+        .iter()
+        .any(|(cells, step)| {
+            let turns: Vec<Vec<i8>> = cells.iter().map(|c| turns(c, *step)).collect();
+            (0..=HIGH - AREA.1).any(|y| {
+                (0..=WIDE - AREA.0).any(|x| {
+                    let spots: Vec<&Vec<i8>> = (0..AREA.1)
+                        .flat_map(|j| (0..AREA.0).map(move |i| (y + j) * WIDE + x + i))
+                        .map(|i| &turns[i])
+                        .collect();
+                    // Only spots that change in the same frame make a flash. Things
+                    // that move past change one spot after another.
+                    let together =
+                        |t: usize, way: i8| spots.iter().filter(|s| s[t] == way).count() >= SPOTS;
+                    let mut found: Vec<usize> = Vec::new();
+                    let mut last = 0;
+                    for t in 0..film.len() {
+                        if let Some(way) = [1, -1]
+                            .into_iter()
+                            .find(|way| *way != last && together(t, *way))
+                        {
+                            found.push(t);
+                            last = way;
+                        }
                     }
-                }
-                found.windows(CHANGES).any(|w| w[CHANGES - 1] - w[0] < fps)
+                    found.windows(CHANGES).any(|w| w[CHANGES - 1] - w[0] < fps)
+                })
             })
         })
-    })
 }
 
 /// For each frame, 1 if the value has turned and risen by at least `step`, -1
@@ -530,8 +615,16 @@ fn turns(values: &[f32], step: f32) -> Vec<i8> {
         if turned != 0 {
             way = turned;
         }
-        low = if way == 1 || turned != 0 { v } else { low.min(v) };
-        high = if way == -1 || turned != 0 { v } else { high.max(v) };
+        low = if way == 1 || turned != 0 {
+            v
+        } else {
+            low.min(v)
+        };
+        high = if way == -1 || turned != 0 {
+            v
+        } else {
+            high.max(v)
+        };
         turned
     };
     values.iter().copied().map(turn).collect()
@@ -553,7 +646,14 @@ mod tests {
     }
 
     fn settle(r: &mut Rack) {
-        let quiet = Levels { bass: 0.0, mid: 0.0, treble: 0.0, beat: 0.0, beats: 0.0, surge: 0.0 };
+        let quiet = Levels {
+            bass: 0.0,
+            mid: 0.0,
+            treble: 0.0,
+            beat: 0.0,
+            beats: 0.0,
+            surge: 0.0,
+        };
         (0..60).for_each(|_| r.update(&quiet, 0.0, 1.0 / 60.0));
     }
 
@@ -597,7 +697,17 @@ mod tests {
         // Paints a second of film: is this pixel lit in this frame?
         let paint = |lit: &dyn Fn(usize, usize, usize) -> bool, colour: [u8; 4]| -> Vec<Vec<u8>> {
             let (w, h) = (SMALL.0 as usize, SMALL.1 as usize);
-            let frame = |t| (0..w * h).flat_map(|i| if lit(t, i % w, i / w) { colour } else { [0, 0, 0, 255] }).collect();
+            let frame = |t| {
+                (0..w * h)
+                    .flat_map(|i| {
+                        if lit(t, i % w, i / w) {
+                            colour
+                        } else {
+                            [0, 0, 0, 255]
+                        }
+                    })
+                    .collect()
+            };
             (0..72).map(frame).collect()
         };
         let white = [255; 4];
@@ -605,10 +715,22 @@ mod tests {
         assert!(flashes(&paint(&|t, _, _| blink(t, 5), white), 60));
         assert!(!flashes(&paint(&|t, _, _| blink(t, 2), white), 60));
         // The two halves take turns, so the average never changes.
-        assert!(flashes(&paint(&|t, x, _| blink(t, 5) == (x < 32), white), 60));
-        assert!(!flashes(&paint(&|t, x, y| blink(t, 10) && x < 4 && y < 8, white), 60)); // too small
-        assert!(!flashes(&paint(&|t, _, _| blink(t, 5), [60, 60, 60, 255]), 60)); // too faint
-        assert!(flashes(&paint(&|t, _, _| blink(t, 5), [140, 0, 0, 255]), 60)); // but not if it's red
+        assert!(flashes(
+            &paint(&|t, x, _| blink(t, 5) == (x < 32), white),
+            60
+        ));
+        assert!(!flashes(
+            &paint(&|t, x, y| blink(t, 10) && x < 4 && y < 8, white),
+            60
+        )); // too small
+        assert!(!flashes(
+            &paint(&|t, _, _| blink(t, 5), [60, 60, 60, 255]),
+            60
+        )); // too faint
+        assert!(flashes(
+            &paint(&|t, _, _| blink(t, 5), [140, 0, 0, 255]),
+            60
+        )); // but not if it's red
         assert!(!flashes(&paint(&|_, x, _| x < 32, white), 60));
     }
 
@@ -620,7 +742,12 @@ mod tests {
         press(&mut r, &mut renderer, 'k');
         let cube = r.to_text().split("\n\n").next().unwrap().to_owned();
         press(&mut r, &mut renderer, 'g'); // lists everything
-        let list = |r: &Rack| r.slots.iter().map(|s| (s.id, s.component.clone())).collect::<Vec<_>>();
+        let list = |r: &Rack| {
+            r.slots
+                .iter()
+                .map(|s| (s.id, s.component.clone()))
+                .collect::<Vec<_>>()
+        };
         let (order, selected) = (list(&r), r.selected);
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..12 {
@@ -632,7 +759,11 @@ mod tests {
             assert!(seen.insert(text), "the same twice");
             let on: Vec<_> = r.slots.iter().filter(|s| s.on).collect();
             assert!(on.len() <= BUSY && on[0].is_source, "nothing to operate on");
-            assert!(r.components.iter().all(|c| r.slots.iter().any(|s| s.component == c.name)));
+            assert!(
+                r.components
+                    .iter()
+                    .all(|c| r.slots.iter().any(|s| s.component == c.name))
+            );
         }
     }
 
@@ -684,7 +815,14 @@ mod tests {
     #[test]
     fn changes_glide() {
         let (mut r, _) = rack("cube");
-        let quiet = Levels { bass: 0.0, mid: 0.0, treble: 0.0, beat: 0.0, beats: 0.0, surge: 0.0 };
+        let quiet = Levels {
+            bass: 0.0,
+            mid: 0.0,
+            treble: 0.0,
+            beat: 0.0,
+            beats: 0.0,
+            surge: 0.0,
+        };
         let mut slots = r.slots.clone();
         slots[0].knobs[1].param.set(2.0);
         r.install(slots);
@@ -712,10 +850,19 @@ mod tests {
         for _ in 0..200 {
             for s in r.surprise().iter().filter(|s| s.on) {
                 let amount = s.knobs[0].param.value;
-                assert!(if s.is_source { amount == 1.0 } else { amount >= FAINTEST });
+                assert!(if s.is_source {
+                    amount == 1.0
+                } else {
+                    amount >= FAINTEST
+                });
                 mixed += usize::from(amount < 1.0);
-                let away = |k: &super::super::Knob| (k.param.value - k.param.default).abs() / (k.param.max - k.param.min);
-                far += s.knobs[1..].iter().filter(|k| k.param.name != "hue" && away(k) > 0.46).count();
+                let away = |k: &super::super::Knob| {
+                    (k.param.value - k.param.default).abs() / (k.param.max - k.param.min)
+                };
+                far += s.knobs[1..]
+                    .iter()
+                    .filter(|k| k.param.name != "hue" && away(k) > 0.46)
+                    .count();
             }
         }
         assert!(far > 20 && mixed > 60, "{far} {mixed}");
@@ -739,8 +886,13 @@ mod tests {
             *counts.entry(judge(&mut renderer, &slots)).or_insert(0) += 1;
         }
         let slots = r.surprise();
-        assert!(slots.iter().any(|s| s.on && s.is_source) && slots.iter().any(|s| s.on && !s.is_source));
-        println!("ideas: {counts:?}, {:.1} ms each", begun.elapsed().as_secs_f32() * 1000.0 / N as f32);
+        assert!(
+            slots.iter().any(|s| s.on && s.is_source) && slots.iter().any(|s| s.on && !s.is_source)
+        );
+        println!(
+            "ideas: {counts:?}, {:.1} ms each",
+            begun.elapsed().as_secs_f32() * 1000.0 / N as f32
+        );
         assert!(counts[&None] > N / 3);
     }
 }

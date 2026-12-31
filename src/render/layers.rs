@@ -52,7 +52,8 @@ pub struct Layers {
 impl Layers {
     fn new(r: &Renderer) -> Result<Self> {
         let layout = super::make_layout(&r.device, true);
-        let nothing = "struct Params { unused: f32 };\nfn part(p: vec2f) -> vec3f { return under(p); }\n";
+        let nothing =
+            "struct Params { unused: f32 };\nfn part(p: vec2f) -> vec3f { return under(p); }\n";
         let source = crate::rack::complete(nothing);
         let finish = Pipelines::new(&r.device, &layout, &source).map_err(anyhow::Error::msg)?;
         Ok(Self {
@@ -62,8 +63,14 @@ impl Layers {
             size: (0, 0),
             finish,
             finish_me: r.uniform_buffer(size_of::<Me>()),
-            black: picture(&r.device, 1, 1, FEEDBACK_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING)
-                .create_view(&Default::default()),
+            black: picture(
+                &r.device,
+                1,
+                1,
+                FEEDBACK_FORMAT,
+                wgpu::TextureUsages::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default()),
         })
     }
 }
@@ -101,7 +108,11 @@ impl Renderer {
     /// Draws one frame of the rack, first layer first, and writes it into
     /// `pixels` as tightly packed RGBA. Load the components before this.
     pub fn frame_layers(
-        &mut self, uniforms: &Uniforms, audio: &Analyser, stack: &[Layer], pixels: &mut Vec<u8>,
+        &mut self,
+        uniforms: &Uniforms,
+        audio: &Analyser,
+        stack: &[Layer],
+        pixels: &mut Vec<u8>,
     ) -> Result<()> {
         self.upload(uniforms, audio);
         let mut layers = match self.layers.take() {
@@ -112,23 +123,46 @@ impl Renderer {
             layers.slots.clear();
             layers.size = self.size();
         }
-        layers.slots.retain(|id, _| stack.iter().any(|l| l.id == *id));
+        layers
+            .slots
+            .retain(|id, _| stack.iter().any(|l| l.id == *id));
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut below = layers.black.clone();
         for layer in stack {
-            let Some(pipelines) = layers.components.get(layer.component) else { continue };
-            let slot = layers.slots.entry(layer.id).or_insert_with(|| self.new_slot());
-            let me = Me { amount: layer.amount, phase: layer.phase, unused: [0.0; 2] };
-            self.queue.write_buffer(&slot.me, 0, bytemuck::bytes_of(&me));
-            self.queue.write_buffer(&slot.params, 0, bytemuck::cast_slice(&layer.params));
-            let bind = self.bind(&layers.layout, &slot.views[slot.current], &slot.params, (&below, &slot.me));
+            let Some(pipelines) = layers.components.get(layer.component) else {
+                continue;
+            };
+            let slot = layers
+                .slots
+                .entry(layer.id)
+                .or_insert_with(|| self.new_slot());
+            let me = Me {
+                amount: layer.amount,
+                phase: layer.phase,
+                unused: [0.0; 2],
+            };
+            self.queue
+                .write_buffer(&slot.me, 0, bytemuck::bytes_of(&me));
+            self.queue
+                .write_buffer(&slot.params, 0, bytemuck::cast_slice(&layer.params));
+            let bind = self.bind(
+                &layers.layout,
+                &slot.views[slot.current],
+                &slot.params,
+                (&below, &slot.me),
+            );
             slot.current = 1 - slot.current;
             let view = &slot.views[slot.current];
             super::draw(&mut encoder, &pipelines.feedback, &bind, view);
             below = view.clone();
         }
-        let bind = self.bind(&layers.layout, &below, &self.params, (&layers.black, &layers.finish_me));
+        let bind = self.bind(
+            &layers.layout,
+            &below,
+            &self.params,
+            (&layers.black, &layers.finish_me),
+        );
         let output = self.targets.output.create_view(&Default::default());
         super::draw(&mut encoder, &layers.finish.display, &bind, &output);
         self.layers = Some(layers);
@@ -140,7 +174,8 @@ impl Renderer {
         let usage = wgpu::TextureUsages::TEXTURE_BINDING;
         Slot {
             views: [(); 2].map(|_| {
-                picture(&self.device, width, height, FEEDBACK_FORMAT, usage).create_view(&Default::default())
+                picture(&self.device, width, height, FEEDBACK_FORMAT, usage)
+                    .create_view(&Default::default())
             }),
             current: 0,
             me: self.uniform_buffer(size_of::<Me>()),
@@ -149,11 +184,21 @@ impl Renderer {
     }
 
     fn bind(
-        &self, layout: &wgpu::BindGroupLayout, previous: &wgpu::TextureView, params: &wgpu::Buffer,
+        &self,
+        layout: &wgpu::BindGroupLayout,
+        previous: &wgpu::TextureView,
+        params: &wgpu::Buffer,
         rack: (&wgpu::TextureView, &wgpu::Buffer),
     ) -> wgpu::BindGroup {
         let buffers = [&self.uniforms, &self.wave, params, &self.spectrum];
-        super::bind_group(&self.device, layout, buffers, &self.sampler, previous, Some(rack))
+        super::bind_group(
+            &self.device,
+            layout,
+            buffers,
+            &self.sampler,
+            previous,
+            Some(rack),
+        )
     }
 
     fn uniform_buffer(&self, size: usize) -> wgpu::Buffer {
