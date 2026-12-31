@@ -169,7 +169,7 @@ pub struct Panel {
 
 /// The slider that the effects and the rack share.
 pub fn patch_fade_slider() -> Param {
-    parse_field("patch_fade: f32, // slider: Patch fade, 0 to 8, step 0.25, default 1")
+    parse_field("patch_fade: f32, // slider: Patch fade, 0 to 8, step 0.25, default 3")
         .expect("the patch fade slider is valid")
 }
 
