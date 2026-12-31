@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 
-use super::{FEEDBACK_FORMAT, Pipelines, Renderer, Uniforms, picture};
+use super::{FEEDBACK_FORMAT, OUTPUT_FORMAT, Renderer, Targets, Uniforms, compile, picture};
 use crate::audio::Analyser;
-use crate::panel::MAX_PARAMS;
+use crate::slider::MAX_PARAMS;
 
 /// One component in the stack, ready to draw.
 pub struct Layer<'a> {
@@ -35,7 +35,7 @@ pub struct Blend<'a> {
     pub left: f32,
 }
 
-/// Must match `Me` in component.wgsl.
+/// Must match `Me` in common.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Me {
@@ -55,7 +55,7 @@ struct Slot {
 
 pub struct Layers {
     layout: wgpu::BindGroupLayout,
-    components: HashMap<String, Pipelines>,
+    components: HashMap<String, wgpu::RenderPipeline>,
     slots: HashMap<u64, Slot>,
     /// Used before, or made in advance. Getting memory during a fade would make
     /// the picture stutter.
@@ -64,26 +64,29 @@ pub struct Layers {
     mix: Option<[wgpu::TextureView; 2]>,
     size: (u32, u32),
     /// Copies the last layer to the screen.
-    finish: Pipelines,
+    finish: wgpu::RenderPipeline,
     finish_me: wgpu::Buffer,
     /// Puts one picture over another.
-    mixer: Pipelines,
+    mixer: wgpu::RenderPipeline,
     mixer_me: [wgpu::Buffer; MAX_FADES],
+    /// For those two, which have no sliders.
+    no_params: wgpu::Buffer,
     /// What the first component sees underneath.
     black: wgpu::TextureView,
 }
 
 impl Layers {
     fn new(r: &Renderer) -> Result<Self> {
-        let layout = super::make_layout(&r.device, true);
-        let nothing =
-            "struct Params { unused: f32 };\nfn part(p: vec2f) -> vec3f { return under(p); }\n";
-        let source = crate::rack::complete(nothing);
-        let finish = Pipelines::new(&r.device, &layout, &source).map_err(anyhow::Error::msg)?;
-        let over =
-            "struct Params { unused: f32 };\nfn part(p: vec2f) -> vec3f { return before(p); }\n";
-        let source = crate::rack::complete(over);
-        let mixer = Pipelines::new(&r.device, &layout, &source).map_err(anyhow::Error::msg)?;
+        let layout = super::make_layout(&r.device);
+        let compile = |part: &str, pass, format| {
+            let source = format!(
+                "struct Params {{ unused: f32 }};\nfn part(p: vec2f) -> vec3f {{ return {part}; }}\n"
+            );
+            let source = crate::rack::complete(&source);
+            compile(&r.device, &layout, &source, pass, format).map_err(anyhow::Error::msg)
+        };
+        let finish = compile("under(p)", "display", OUTPUT_FORMAT)?;
+        let mixer = compile("before(p)", "feedback", FEEDBACK_FORMAT)?;
         Ok(Self {
             layout,
             components: HashMap::new(),
@@ -95,6 +98,7 @@ impl Layers {
             finish_me: r.uniform_buffer(size_of::<Me>()),
             mixer,
             mixer_me: std::array::from_fn(|_| r.uniform_buffer(size_of::<Me>())),
+            no_params: r.uniform_buffer(size_of::<f32>()),
             black: picture(
                 &r.device,
                 1,
@@ -115,8 +119,9 @@ impl Renderer {
             self.layers = Some(Layers::new(self).map_err(|e| e.to_string())?);
         }
         let layers = self.layers.as_mut().unwrap();
-        let pipelines = Pipelines::new(&self.device, &layers.layout, source)?;
-        layers.components.insert(name.to_owned(), pipelines);
+        let format = FEEDBACK_FORMAT;
+        let pipeline = compile(&self.device, &layers.layout, source, "feedback", format)?;
+        layers.components.insert(name.to_owned(), pipeline);
         // A bad value (NaN) left behind by a broken edit would feed back for ever.
         layers.slots.clear();
         layers.mix = None;
@@ -126,7 +131,7 @@ impl Renderer {
     /// Runs something with a picture of another size, then puts everything back
     /// as it was. For trying things out unseen.
     pub fn at_size<T>(&mut self, size: (u32, u32), run: impl FnOnce(&mut Self) -> T) -> T {
-        let targets = self.new_targets(size.0, size.1);
+        let targets = Targets::new(&self.device, size.0, size.1);
         let targets = std::mem::replace(&mut self.targets, targets);
         let mine = self.layers.as_mut().map(|l| {
             let spare = std::mem::take(&mut l.spare);
@@ -224,11 +229,11 @@ impl Renderer {
         let bind = self.bind(
             &layers.layout,
             &picture,
-            &self.params,
+            &layers.no_params,
             (&layers.black, &layers.finish_me),
         );
         let output = self.targets.output.create_view(&Default::default());
-        super::draw(&mut encoder, &layers.finish.display, &bind, &output);
+        super::draw(&mut encoder, &layers.finish, &bind, &output);
         self.layers = Some(layers);
         self.read_back(encoder, pixels)
     }
@@ -257,8 +262,8 @@ impl Renderer {
             .get_or_insert_with(|| [(); 2].map(|_| self.new_picture()));
         let into = &pictures[*fades % 2]; // `old` may be the other
         *fades += 1;
-        let bind = self.bind(&layers.layout, &old, &self.params, (&new, me));
-        super::draw(encoder, &layers.mixer.feedback, &bind, into);
+        let bind = self.bind(&layers.layout, &old, &layers.no_params, (&new, me));
+        super::draw(encoder, &layers.mixer, &bind, into);
         into.clone()
     }
 
@@ -271,7 +276,7 @@ impl Renderer {
     ) -> wgpu::TextureView {
         let mut below = layers.black.clone();
         for layer in stack {
-            let Some(pipelines) = layers.components.get(layer.component) else {
+            let Some(pipeline) = layers.components.get(layer.component) else {
                 continue;
             };
             let slot = layers.slots.entry(layer.id).or_insert_with(|| {
@@ -301,7 +306,7 @@ impl Renderer {
             );
             slot.current = 1 - slot.current;
             let view = &slot.views[slot.current];
-            super::draw(encoder, &pipelines.feedback, &bind, view);
+            super::draw(encoder, pipeline, &bind, view);
             below = view.clone();
         }
         below
@@ -323,22 +328,34 @@ impl Renderer {
         }
     }
 
+    /// Gives a shader its inputs, in the order of the bindings in common.wgsl.
     fn bind(
         &self,
         layout: &wgpu::BindGroupLayout,
         previous: &wgpu::TextureView,
         params: &wgpu::Buffer,
-        rack: (&wgpu::TextureView, &wgpu::Buffer),
+        (under, me): (&wgpu::TextureView, &wgpu::Buffer),
     ) -> wgpu::BindGroup {
-        let buffers = [&self.uniforms, &self.wave, params, &self.spectrum];
-        super::bind_group(
-            &self.device,
+        let inputs = [
+            self.uniforms.as_entire_binding(),
+            self.wave.as_entire_binding(),
+            wgpu::BindingResource::TextureView(previous),
+            wgpu::BindingResource::Sampler(&self.sampler),
+            params.as_entire_binding(),
+            self.spectrum.as_entire_binding(),
+            wgpu::BindingResource::TextureView(under),
+            me.as_entire_binding(),
+            wgpu::BindingResource::TextureView(&self.glyphs),
+        ];
+        let entries: Vec<_> = (0..)
+            .zip(inputs)
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
             layout,
-            buffers,
-            &self.fixed,
-            previous,
-            Some(rack),
-        )
+            entries: &entries,
+        })
     }
 
     fn uniform_buffer(&self, size: usize) -> wgpu::Buffer {

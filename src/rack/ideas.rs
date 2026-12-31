@@ -423,7 +423,7 @@ mod tests {
     fn waiting_ends_one_way_or_another() {
         // Undo while waiting means that the wish is off.
         let (mut r, mut renderer) = rack("cube,twist");
-        press(&mut r, '2');
+        r.toggle(1);
         r.remember();
         press(&mut r, 'v');
         r.grant(&mut renderer);

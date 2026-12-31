@@ -427,7 +427,7 @@ fn film(
             }
             let levels: Levels = analyser.update(&samples, dt);
             advance(&mut slots, &levels, time, dt);
-            let u = crate::render::Uniforms::new(SMALL, time, dt, levels, time, analyser.scroll);
+            let u = crate::render::Uniforms::new(SMALL, time, dt, levels, analyser.scroll);
             let mut pixels = Vec::new();
             renderer
                 .frame_layers(&u, &analyser, &layers(&slots), &mut pixels)
@@ -628,7 +628,6 @@ mod tests {
             treble: 0.0,
             beat: 0.0,
             beats: 0.0,
-            surge: 0.0,
         };
         (0..60).for_each(|_| r.update(&quiet, 0.0, 1.0 / 60.0));
     }
@@ -732,7 +731,8 @@ mod tests {
     #[test]
     fn surprises_keep_what_is_locked() {
         let (mut r, mut renderer) = rack("cube,twist,orb");
-        press(&mut r, &mut renderer, '2'); // the orb goes out
+        r.select(1, true);
+        press(&mut r, &mut renderer, ' '); // the orb goes out
         r.select(0, true);
         press(&mut r, &mut renderer, 'k');
         let cube = r.to_text().split("\n\n").next().unwrap().to_owned();

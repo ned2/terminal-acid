@@ -1,20 +1,29 @@
-// Shared by every effect. Each file in effects/ is one effect and provides:
+// Shared by all the components. Each file in components/ is one component. Its
+// first line gives its name and kind:
 //
-//   struct Params { ... }                       its sliders (see below)
-//   fn draw(uv: vec2f, p: vec2f) -> vec3f       the next frame; read the last
-//                                               one with before()
-//   fn look(uv: vec2f, p: vec2f) -> vec3f       how that is shown on screen,
-//                                               without feeding back
+//   // Cube (source): what it does
+//   // Twist (operator): what it does
 //
-// `uv` runs from 0 to 1. `p` has 0 in the middle, y from -1 (top) to 1 (bottom),
-// and x in the same scale.
+// and it provides:
+//
+//   struct Params { ... }              its sliders
+//   fn part(p: vec2f) -> vec3f         the picture after this component
+//
+// `p` has 0 in the middle, y from -1 (top) to 1 (bottom), and x in the same scale.
+//
+// A source returns under(p) plus some light of its own. An operator returns
+// under() at some other point, or in other colours. Fading in and out is done
+// here. before(p) is this component's own last frame, for trails.
 //
 // Sliders look like this, and appear in the sidebar as soon as you save:
 //   glow: f32, // slider: Glow, 0 to 5, step 0.1, default 1
-// Three names are special, and set how `u.travel` moves on:
-//   speed   scales all of it
-//   drift   how fast it moves steadily (1 if there is no such slider)
-//   surge   how far each beat throws it forward (0 if there isn't)
+//
+// One can start out connected to the music, by up to the given part of its
+// range. The signals are bass, mid, treble, beat and wave:
+//   zoom: f32, // slider: Zoom, 0 to 3, step 0.1, default 1, follows bass +0.2
+//
+// A slider called `speed` is special: `me.phase` moves on by that much each
+// second, so it stays smooth while the music moves the slider.
 
 const WAVE: i32 = 512;     // must match WAVE_POINTS in audio.rs
 const BANDS: i32 = 64;     // must match SPECTRUM_BANDS
@@ -30,10 +39,15 @@ struct Uniforms {
     mid: f32,
     treble: f32,
     beat: f32,   // 1 on a beat, then decays
-    travel: f32, // distance travelled, steered by the sliders named above
     scroll: f32, // 0 to 1: how far the spectrum history is to its next row
     beats: f32,  // how many beats so far
-    unused: f32,
+};
+
+struct Me {
+    amount: f32,
+    phase: f32,
+    unused1: f32,
+    unused2: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -42,6 +56,8 @@ struct Uniforms {
 @group(0) @binding(3) var smp: sampler;
 @group(0) @binding(4) var<uniform> params: Params;
 @group(0) @binding(5) var<storage, read> bands: array<f32, BANDS * HISTORY>;
+@group(0) @binding(6) var underneath: texture_2d<f32>;
+@group(0) @binding(7) var<uniform> me: Me;
 @group(0) @binding(8) var glyph_sheet: texture_2d<f32>;
 
 struct Varying {
@@ -55,15 +71,18 @@ fn fullscreen(@builtin(vertex_index) i: u32) -> Varying {
     return Varying(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
 }
 
+// Draws the component.
 @fragment
 fn feedback(in: Varying) -> @location(0) vec4f {
     let p = (in.uv * 2.0 - 1.0) * aspect();
-    return vec4f(clamp(draw(in.uv, p), vec3f(0.0), vec3f(8.0)), 1.0);
+    let c = mix(under(p), part(p), me.amount);
+    return vec4f(clamp(c, vec3f(0.0), vec3f(8.0)), 1.0);
 }
 
+// Makes the finished picture ready for the screen.
 @fragment
 fn display(in: Varying) -> @location(0) vec4f {
-    let c = max(look(in.uv, (in.uv * 2.0 - 1.0) * aspect()), vec3f(0.0));
+    let c = before((in.uv * 2.0 - 1.0) * aspect());
     let edge = length(in.uv - 0.5);
     let vignette = 1.0 - 0.6 * edge * edge;
     return vec4f((1.0 - exp(-1.7 * c)) * vignette, 1.0);
@@ -73,9 +92,22 @@ fn aspect() -> vec2f {
     return vec2f(u.resolution.x / u.resolution.y, 1.0);
 }
 
-// The previous frame at a point.
+// The picture so far, from the components above this one in the list. Sources
+// come before all the operators.
+fn under(p: vec2f) -> vec3f {
+    return textureSampleLevel(underneath, smp, p / aspect() * 0.5 + 0.5, 0.0).rgb;
+}
+
+// This component's last frame at a point.
 fn before(p: vec2f) -> vec3f {
     return textureSampleLevel(previous, smp, p / aspect() * 0.5 + 0.5, 0.0).rgb;
+}
+
+// How lit a line is at distance `d` from its middle; never thinner than a pixel.
+fn stroke(d: f32, width: f32) -> f32 {
+    let pixel = 2.0 / u.resolution.y;
+    let half = max(width * 0.5, pixel * 0.6);
+    return 1.0 - smoothstep(half - pixel * 0.5, half + pixel, d);
 }
 
 // Multiply by this each frame to halve something every `seconds`.

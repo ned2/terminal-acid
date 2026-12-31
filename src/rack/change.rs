@@ -385,7 +385,7 @@ mod tests {
                 r.change(to, false);
             }
             r.update(&Levels::default(), 0.0, DT);
-            let u = Uniforms::new(SMALL, 0.0, DT, Levels::default(), 0.0, 0.0);
+            let u = Uniforms::new(SMALL, 0.0, DT, Levels::default(), 0.0);
             let mut pixels = Vec::new();
             renderer
                 .frame_rack(&u, &analyser, &r.layers(), r.blend(), &mut pixels)
@@ -428,7 +428,7 @@ mod tests {
                 r.compile(&mut renderer);
                 for _ in 0..frames {
                     r.update(&Levels::default(), 0.0, DT);
-                    let u = Uniforms::new(SMALL, 0.0, DT, Levels::default(), 0.0, 0.0);
+                    let u = Uniforms::new(SMALL, 0.0, DT, Levels::default(), 0.0);
                     renderer
                         .frame_rack(&u, &analyser, &r.layers(), r.blend(), &mut pixels)
                         .unwrap();
@@ -476,7 +476,7 @@ mod tests {
                 }
                 let levels = analyser.update(&samples, dt);
                 r.update(&levels, time, dt);
-                let u = Uniforms::new(SMALL, time, dt, levels, time, 0.0);
+                let u = Uniforms::new(SMALL, time, dt, levels, 0.0);
                 let mut pixels = Vec::new();
                 renderer
                     .frame_rack(&u, &analyser, &r.layers(), r.blend(), &mut pixels)

@@ -3,7 +3,8 @@
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 use super::{Knob, Menu, Rack, THRESHOLD};
-use crate::panel::WIDTH;
+
+pub const WIDTH: u16 = 42;
 
 // Columns: " > label        ━━━●────────  0.50 treble "
 const LABEL: usize = 13;
@@ -13,19 +14,21 @@ const TAG_START: usize = TRACK_START + TRACK + 7;
 const TAG: usize = 6;
 /// The shared sliders have longer names, but no signal to show.
 const WIDER: usize = 2;
-/// Up to here, a click on a component switches it in or out.
-const SWITCH: i32 = 5;
+/// Sources are on the left, operators on the right.
+const HALF: usize = WIDTH as usize / 2;
+/// Up to here in its column, a click on a component switches it in or out.
+const SWITCH: i32 = 3;
 
 const HELP: [&str; 7] = [
-    " 1-9 in or out   space this one in or out",
-    " a add   x remove   tab next   [ ] move",
-    " ↑↓ pick   ←→ change   0 reset",
-    " c connect to the music   , . how much",
+    " shift ↑↓←→ or tab pick   space in or out",
+    " a add   x remove   [ ] move",
+    " ↑↓ slider   ←→ change   ctrl ←→ faster",
+    " 0 reset   c connect to music  , . amount",
     " g surprise me   v vary it   k lock this",
     " u undo  U redo  s save  l load  e hide",
-    " b gallery   t taste test   r presets",
+    " b gallery   t taste test",
 ];
-const PICK_HELP: [&str; 1] = [" ↑↓ enter/1-9 add   tab kind   esc cancel"];
+const PICK_HELP: [&str; 1] = [" ↑↓ ←→   enter/1-9 add   esc cancel"];
 const PATCH_HELP: [&str; 2] = [" ↑↓ enter/1-9 load   esc cancel", " n rename   x delete"];
 const NAME_HELP: [&str; 1] = [" enter when done   esc cancel"];
 
@@ -37,15 +40,15 @@ const DIM: &str = "\x1b[38;5;244m";
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Row {
     Title,
-    /// The start of the sources, or else of the operators.
-    Section(bool),
-    Slot(usize),
+    /// The names of the two columns.
+    Kinds,
+    Slots([Option<usize>; 2]),
     /// The name of whatever is listed below it.
     Heading,
     /// The start of the sliders that don't belong to a component.
     Global,
     Knob(usize),
-    Pick(usize),
+    Picks([Option<usize>; 2]),
     Patch(usize),
     /// The name being typed.
     Name,
@@ -66,11 +69,9 @@ impl Rack {
                 (list, self.knob + usize::from(self.knob >= own), &HELP)
             }
             Menu::Add(at) => {
-                let list = sections(
-                    (0..self.components.len())
-                        .map(|i| (self.components[i].is_source, Row::Pick(i))),
-                );
-                let at = list.iter().position(|r| *r == Row::Pick(at)).unwrap_or(0);
+                let list = columns(self.choices(true), self.choices(false), Row::Picks);
+                let here = |r: &Row| matches!(r, Row::Picks(two) if two.contains(&Some(at)));
+                let at = list.iter().position(here).unwrap_or(0);
                 (list, at, &PICK_HELP)
             }
             Menu::Patches { at, .. } => (
@@ -82,14 +83,11 @@ impl Rack {
         };
         // Leave space for the title, heading and message, and for a few items.
         let space = rows.saturating_sub(3 + items.len().min(4)).max(1);
-        let staying = (0..self.slots.len()).filter(|i| !self.slots[*i].leaving);
-        let staying = sections(staying.map(|i| (self.slots[i].is_source, Row::Slot(i))));
-        let at_slot = staying
-            .iter()
-            .position(|r| *r == Row::Slot(self.selected))
-            .unwrap_or(0);
+        let slots = columns(self.column(true), self.column(false), Row::Slots);
+        let here = |r: &Row| matches!(r, Row::Slots(two) if two.contains(&Some(self.selected)));
+        let at_slot = slots.iter().position(here).unwrap_or(0);
         let from = (at_slot + 1).saturating_sub(space);
-        lines.extend(staying.into_iter().skip(from).take(space));
+        lines.extend(slots.into_iter().skip(from).take(space));
         lines.push(Row::Heading);
         // The help goes first when space is short, then the lists scroll.
         let room = rows.saturating_sub(lines.len() + 1);
@@ -129,37 +127,22 @@ impl Rack {
                 let w = W - 2 - count.len();
                 format!("{BRIGHT}\x1b[48;5;238m {name:<w$.w$}{count} ")
             }
-            Row::Section(is_source) => {
-                format!(
-                    "\x1b[38;5;80m {:<w$}",
-                    if is_source { "Sources" } else { "Operators" },
-                    w = W - 1
-                )
+            Row::Kinds => {
+                let sources = match self.menu {
+                    Menu::Add(at) => self.components[at].is_source,
+                    _ => self.in_sources(),
+                };
+                let name = |text, here| {
+                    let style = if here {
+                        "\x1b[1;38;5;80m"
+                    } else {
+                        "\x1b[38;5;66m"
+                    };
+                    format!("{style} {text:<w$}{BASE}", w = HALF - 1)
+                };
+                name("Sources", sources) + &name("Operators", !sources)
             }
-            Row::Slot(i) => {
-                let s = &self.slots[i];
-                let back = if i == self.selected {
-                    "\x1b[48;5;238m"
-                } else {
-                    ""
-                };
-                let light = if s.on {
-                    "\x1b[38;5;120m●"
-                } else {
-                    "\x1b[38;5;240m○"
-                };
-                let name = if s.on { BRIGHT } else { DIM };
-                let tag = if s.locked { "locked" } else { "" };
-                let number = if i < 9 {
-                    char::from(b'1' + i as u8)
-                } else {
-                    ' '
-                };
-                format!(
-                    "{back} {number} {light}{name} {:<25.25}{BASE}{back}\x1b[38;5;215m{tag:>11} ",
-                    s.title
-                )
-            }
+            Row::Slots(two) => self.pair(two, |i| self.draw_slot(i)),
             Row::Heading => {
                 let text = match (&self.menu, self.slots.get(self.selected)) {
                     (Menu::Add(_), _) => "Add:",
@@ -194,28 +177,11 @@ impl Rack {
                     k.link.as_ref().map_or("", |l| l.signal.name()),
                 )
             }
-            Row::Pick(i) => {
-                let c = &self.components[i];
-                let (mark, style) = if matches!(self.menu, Menu::Add(at) if at == i) {
-                    (">", BRIGHT)
-                } else {
-                    (" ", "")
-                };
-                let number = if i < 9 {
-                    char::from(b'1' + i as u8)
-                } else {
-                    ' '
-                };
-                format!("{style} {mark} {number} {:<w$.w$}", c.title, w = W - 5)
-            }
+            Row::Picks(two) => self.pair(two, |i| self.draw_pick(i)),
             Row::Patch(i) => {
                 let chosen = matches!(self.menu, Menu::Patches { at, .. } if at == i);
                 let (mark, style) = if chosen { (">", BRIGHT) } else { (" ", "") };
-                let number = if i < 9 {
-                    char::from(b'1' + i as u8)
-                } else {
-                    ' '
-                };
+                let number = digit(Some(i));
                 format!(
                     "{style} {mark} {number} {:<w$.w$}",
                     self.entries[i].title(),
@@ -240,6 +206,39 @@ impl Rack {
             .collect()
     }
 
+    /// Two cells side by side, each `HALF` columns wide.
+    fn pair(&self, two: [Option<usize>; 2], draw: impl Fn(usize) -> String) -> String {
+        two.map(|i| i.map_or(" ".repeat(HALF), &draw)).concat()
+    }
+
+    fn draw_slot(&self, i: usize) -> String {
+        let s = &self.slots[i];
+        let chosen = i == self.selected;
+        let back = if chosen { "\x1b[48;5;238m" } else { "" };
+        let light = match (s.locked, s.on) {
+            (false, true) => "\x1b[38;5;120m●",
+            (false, false) => "\x1b[38;5;240m○",
+            (true, true) => "\x1b[38;5;215m◆",
+            (true, false) => "\x1b[38;5;215m◇",
+        };
+        let name = if s.on { BRIGHT } else { DIM };
+        let w = HALF - 3;
+        format!("{back} {light}{name} {:<w$.w$}{BASE}", s.title)
+    }
+
+    fn draw_pick(&self, i: usize) -> String {
+        let Menu::Add(at) = self.menu else {
+            return " ".repeat(HALF);
+        };
+        let c = &self.components[i];
+        let (mark, style) = if at == i { (">", BRIGHT) } else { (" ", "") };
+        let here = c.is_source == self.components[at].is_source;
+        let row = self.choices(c.is_source).iter().position(|j| *j == i);
+        let number = digit(row.filter(|_| here));
+        let w = HALF - 5;
+        format!("{style} {mark} {number} {:<w$.w$}{BASE}", c.title)
+    }
+
     fn info(&self) -> String {
         if !self.message.is_empty() || self.choosing() {
             return self.message.clone();
@@ -258,6 +257,9 @@ impl Rack {
                 l.signal.name(),
                 l.depth
             ),
+            None if self.slots.get(self.selected).is_some_and(|s| s.locked) => {
+                "locked: g and v leave this one alone".into()
+            }
             None => String::new(),
         }
     }
@@ -282,14 +284,24 @@ impl Rack {
             return;
         };
         let left = event.kind == MouseEventKind::Down(MouseButton::Left);
+        // The column, and where in it.
+        let (side, inner) = (x as usize / HALF, x % HALF as i32);
+        let one = |two: [Option<usize>; 2]| two.get(side).copied().flatten();
         match row {
-            Row::Slot(i) if left && x < SWITCH => self.toggle(i),
-            Row::Slot(i) if left => {
-                self.close_menu();
-                self.select(i, false);
+            Row::Slots(two) => match one(two) {
+                Some(i) if left && inner < SWITCH => self.toggle(i),
+                Some(i) if left => {
+                    self.close_menu();
+                    self.select(i, false);
+                }
+                Some(i) if event.kind == MouseEventKind::Down(MouseButton::Right) => self.lock(i),
+                _ => {}
+            },
+            Row::Picks(two) if left => {
+                if let Some(i) = one(two) {
+                    self.add(i);
+                }
             }
-            Row::Slot(i) if event.kind == MouseEventKind::Down(MouseButton::Right) => self.lock(i),
-            Row::Pick(i) if left => self.add(i),
             Row::Patch(i) if left => self.choose(i),
             Row::Knob(i) => {
                 let start = self.track_start(i) as i32;
@@ -331,17 +343,18 @@ impl Rack {
     }
 }
 
-/// Puts a heading before the sources and before the operators.
-fn sections(rows: impl Iterator<Item = (bool, Row)>) -> Vec<Row> {
-    let mut lines = Vec::new();
-    let mut last = None;
-    for (is_source, row) in rows {
-        if last.replace(is_source) != Some(is_source) {
-            lines.push(Row::Section(is_source));
-        }
-        lines.push(row);
-    }
-    lines
+/// Lists the sources beside the operators, under a heading.
+fn columns(left: Vec<usize>, right: Vec<usize>, row: fn([Option<usize>; 2]) -> Row) -> Vec<Row> {
+    let rows = left.len().max(right.len());
+    let heading = (rows > 0).then_some(Row::Kinds);
+    let pairs = (0..rows).map(|i| row([left.get(i).copied(), right.get(i).copied()]));
+    heading.into_iter().chain(pairs).collect()
+}
+
+/// The number key for a row, for as many as there are.
+fn digit(row: Option<usize>) -> char {
+    row.filter(|r| *r < 9)
+        .map_or(' ', |r| char::from(b'1' + r as u8))
 }
 
 /// The dot is where you set the slider. When it follows a signal, the bright
@@ -466,7 +479,7 @@ mod tests {
                         let shown = r.rows(rows);
                         assert!(
                             shown.contains(&Row::Knob(knob))
-                                && shown.contains(&Row::Slot(r.selected))
+                                && shown.iter().any(|row| matches!(row, Row::Slots(two) if two.contains(&Some(r.selected))))
                         );
                     }
                 }
@@ -480,21 +493,29 @@ mod tests {
     fn mouse_switches_drags_and_connects() {
         let mut r = rack();
         let left = MouseEventKind::Down(MouseButton::Left);
-        mouse(&mut r, left, 3, 5); // the kaleidoscope's light
+        let right = MouseEventKind::Down(MouseButton::Right);
+        let other = HALF as i32;
+        mouse(&mut r, left, other + 1, 2); // the kaleidoscope's light
         assert!(r.slots[2].on && r.selected == 2);
+        mouse(&mut r, right, other + 9, 3); // the trails
+        assert!(r.slots[3].locked && r.selected == 2);
         mouse(&mut r, left, 12, 3); // the cube's name
         assert!(r.slots[1].on && r.selected == 1);
-        // Title, four components in two sections, heading, amount, then the cube's own sliders.
-        mouse(&mut r, left, TRACK_START as i32, 9);
+        // Title, column names, two rows, heading, amount, then the cube's own sliders.
+        mouse(&mut r, left, TRACK_START as i32, 6);
         mouse(&mut r, MouseEventKind::Drag(MouseButton::Left), 500, 20);
         assert_eq!(r.slots[1].knobs[1].param.value, 2.0);
         mouse(&mut r, MouseEventKind::Up(MouseButton::Left), 500, 20);
-        mouse(&mut r, left, TAG_START as i32 + 1, 10);
+        mouse(&mut r, left, TAG_START as i32 + 1, 7);
         assert!(r.slots[1].knobs[2].link.is_some());
-        mouse(&mut r, MouseEventKind::Down(MouseButton::Right), 5, 10);
+        mouse(&mut r, right, 5, 7);
         assert!(r.slots[1].knobs[2].link.is_none());
         r.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
-        let row = r.rows(40).iter().position(|x| *x == Row::Pick(0)).unwrap() as u16;
+        let row = r
+            .rows(40)
+            .iter()
+            .position(|x| matches!(x, Row::Picks([Some(0), _])))
+            .unwrap() as u16;
         mouse(&mut r, left, 8, row);
         assert_eq!(
             (r.slots.len(), r.slots[2].component.as_str()),

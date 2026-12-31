@@ -1,4 +1,5 @@
-//! Offscreen wgpu renderer: a feedback pass, a display pass, then readback.
+//! Offscreen wgpu renderer. The rack is drawn in layers.rs; this has the GPU, the
+//! inputs that every shader reads, and the way back to memory.
 
 mod layers;
 
@@ -6,7 +7,6 @@ use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 
 use crate::audio::{Analyser, Levels, SPECTRUM_BANDS, SPECTRUM_HISTORY, WAVE_POINTS};
-use crate::panel::MAX_PARAMS;
 pub use layers::{Blend, Layer, MAX_FADES};
 
 const FEEDBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -23,15 +23,12 @@ pub struct Uniforms {
     pub mid: f32,
     pub treble: f32,
     pub beat: f32,
-    pub travel: f32,
     pub scroll: f32,
     pub beats: f32,
-    /// Keeps the size a multiple of 8 bytes, as WGSL requires.
-    pub unused: f32,
 }
 
 impl Uniforms {
-    pub fn new(size: (u32, u32), time: f32, dt: f32, l: Levels, travel: f32, scroll: f32) -> Self {
+    pub fn new(size: (u32, u32), time: f32, dt: f32, l: Levels, scroll: f32) -> Self {
         Self {
             resolution: [size.0 as f32, size.1 as f32],
             time,
@@ -40,58 +37,36 @@ impl Uniforms {
             mid: l.mid,
             treble: l.treble,
             beat: l.beat,
-            travel,
             scroll,
             beats: l.beats,
-            unused: 0.0,
         }
     }
-}
-
-/// What every shader can read, and never changes.
-struct Fixed {
-    sampler: wgpu::Sampler,
-    glyphs: wgpu::TextureView,
 }
 
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pub gpu_name: String,
-    layout: wgpu::BindGroupLayout,
-    pipelines: Pipelines,
     uniforms: wgpu::Buffer,
     wave: wgpu::Buffer,
-    params: wgpu::Buffer,
     spectrum: wgpu::Buffer,
-    fixed: Fixed,
+    sampler: wgpu::Sampler,
+    glyphs: wgpu::TextureView,
     targets: Targets,
     /// Set up when the rack is first used.
     layers: Option<layers::Layers>,
-}
-
-/// Everything that depends on the shader source.
-struct Pipelines {
-    feedback: wgpu::RenderPipeline,
-    display: wgpu::RenderPipeline,
 }
 
 /// Everything that depends on the picture size.
 struct Targets {
     width: u32,
     height: u32,
-    /// Two feedback textures: each frame reads one and writes the other.
-    views: [wgpu::TextureView; 2],
-    /// `binds[i]` reads from `views[i]`.
-    binds: [wgpu::BindGroup; 2],
-    current: usize,
     output: wgpu::Texture,
     readback: wgpu::Buffer,
     padded_row: u32,
 }
 
 impl Renderer {
-    /// Starts with the first built-in effect.
     pub fn new(width: u32, height: u32) -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
@@ -105,18 +80,9 @@ impl Renderer {
         let (device, queue) = pollster::block_on(adapter.request_device(&options))
             .context("could not open the GPU")?;
 
-        let layout = make_layout(&device, false);
-        let pipelines = Pipelines::new(
-            &device,
-            &layout,
-            &crate::effects::Effects::built_in().source(),
-        )
-        .map_err(anyhow::Error::msg)?;
-
         let make_buffer = |size, usage| make_buffer(&device, size, usage);
         let uniforms = make_buffer(size_of::<Uniforms>(), wgpu::BufferUsages::UNIFORM);
         let wave = make_buffer(WAVE_POINTS * 4, wgpu::BufferUsages::STORAGE);
-        let params = make_buffer(MAX_PARAMS * 4, wgpu::BufferUsages::UNIFORM);
         let spectrum = make_buffer(
             SPECTRUM_BANDS * SPECTRUM_HISTORY * 4,
             wgpu::BufferUsages::STORAGE,
@@ -130,42 +96,20 @@ impl Renderer {
         });
 
         let glyphs = load_glyphs(&device, &queue)?;
-        let fixed = Fixed { sampler, glyphs };
-
-        let targets = Targets::new(
-            &device,
-            &layout,
-            [&uniforms, &wave, &params, &spectrum],
-            &fixed,
-            width,
-            height,
-        );
+        let targets = Targets::new(&device, width, height);
         let gpu_name = adapter.get_info().name;
         Ok(Self {
             device,
             queue,
             gpu_name,
-            layout,
-            pipelines,
             uniforms,
             wave,
-            params,
             spectrum,
-            fixed,
+            sampler,
+            glyphs,
             targets,
             layers: None,
         })
-    }
-
-    fn new_targets(&self, width: u32, height: u32) -> Targets {
-        Targets::new(
-            &self.device,
-            &self.layout,
-            [&self.uniforms, &self.wave, &self.params, &self.spectrum],
-            &self.fixed,
-            width,
-            height,
-        )
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -174,75 +118,8 @@ impl Renderer {
 
     pub fn resize(&mut self, width: u32, height: u32) {
         if (width, height) != self.size() {
-            let new = self.new_targets(width, height);
-            // Carry the middle of the picture over, so the trails don't restart.
-            let old = &self.targets;
-            let (w, h) = (width.min(old.width), height.min(old.height));
-            let centred = |t: &Targets| wgpu::Origin3d {
-                x: (t.width - w) / 2,
-                y: (t.height - h) / 2,
-                z: 0,
-            };
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    origin: centred(old),
-                    ..old.views[old.current].texture().as_image_copy()
-                },
-                wgpu::TexelCopyTextureInfo {
-                    origin: centred(&new),
-                    ..new.views[new.current].texture().as_image_copy()
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-            );
-            self.queue.submit([encoder.finish()]);
-            self.targets = new;
+            self.targets = Targets::new(&self.device, width, height);
         }
-    }
-
-    /// Switches to new shader source. If it doesn't compile, the old shader
-    /// stays in use and the error says why. `fresh` starts from a black picture;
-    /// otherwise the new shader inherits the old one's.
-    pub fn reload(&mut self, source: &str, fresh: bool) -> Result<(), String> {
-        self.pipelines = Pipelines::new(&self.device, &self.layout, source)?;
-        if !fresh {
-            return Ok(());
-        }
-        // A bad value (NaN) left behind by a broken
-        // edit would otherwise feed back for ever.
-        let (width, height) = self.size();
-        self.targets = self.new_targets(width, height);
-        Ok(())
-    }
-
-    /// Draws one frame and writes it into `pixels` as tightly packed RGBA.
-    pub fn frame(
-        &mut self,
-        uniforms: &Uniforms,
-        audio: &Analyser,
-        params: &[f32],
-        pixels: &mut Vec<u8>,
-    ) -> Result<()> {
-        self.upload(uniforms, audio);
-        self.queue
-            .write_buffer(&self.params, 0, bytemuck::cast_slice(params));
-
-        let t = &mut self.targets;
-        let (from, to) = (t.current, 1 - t.current);
-        t.current = to;
-        let output_view = t.output.create_view(&Default::default());
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (pipeline, bind, view) in [
-            (&self.pipelines.feedback, &t.binds[from], &t.views[to]),
-            (&self.pipelines.display, &t.binds[to], &output_view),
-        ] {
-            draw(&mut encoder, pipeline, bind, view);
-        }
-        self.read_back(encoder, pixels)
     }
 
     fn upload(&self, uniforms: &Uniforms, audio: &Analyser) {
@@ -288,8 +165,8 @@ impl Renderer {
     }
 }
 
-/// The rack's components have two bindings more than the effects.
-fn make_layout(device: &wgpu::Device, rack: bool) -> wgpu::BindGroupLayout {
+/// What the bindings in common.wgsl hold.
+fn make_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -322,14 +199,13 @@ fn make_layout(device: &wgpu::Device, rack: bool) -> wgpu::BindGroupLayout {
             5,
             buffer(wgpu::BufferBindingType::Storage { read_only: true }),
         ),
-        entry(8, texture),
         entry(6, texture),
         entry(7, buffer(wgpu::BufferBindingType::Uniform)),
+        entry(8, texture),
     ];
-    let used = if rack { &entries[..] } else { &entries[..7] };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
-        entries: used,
+        entries: &entries,
     })
 }
 
@@ -394,64 +270,6 @@ fn picture(
     })
 }
 
-/// `buffers` are the uniforms, wave, params and spectrum. `rack` is what a
-/// component also needs: the picture underneath and its own state.
-fn bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    buffers: [&wgpu::Buffer; 4],
-    fixed: &Fixed,
-    previous: &wgpu::TextureView,
-    rack: Option<(&wgpu::TextureView, &wgpu::Buffer)>,
-) -> wgpu::BindGroup {
-    let [uniforms, wave, params, spectrum] = buffers;
-    let mut entries = vec![
-        wgpu::BindGroupEntry {
-            binding: 0,
-            resource: uniforms.as_entire_binding(),
-        },
-        wgpu::BindGroupEntry {
-            binding: 1,
-            resource: wave.as_entire_binding(),
-        },
-        wgpu::BindGroupEntry {
-            binding: 2,
-            resource: wgpu::BindingResource::TextureView(previous),
-        },
-        wgpu::BindGroupEntry {
-            binding: 3,
-            resource: wgpu::BindingResource::Sampler(&fixed.sampler),
-        },
-        wgpu::BindGroupEntry {
-            binding: 4,
-            resource: params.as_entire_binding(),
-        },
-        wgpu::BindGroupEntry {
-            binding: 5,
-            resource: spectrum.as_entire_binding(),
-        },
-        wgpu::BindGroupEntry {
-            binding: 8,
-            resource: wgpu::BindingResource::TextureView(&fixed.glyphs),
-        },
-    ];
-    if let Some((under, me)) = rack {
-        entries.push(wgpu::BindGroupEntry {
-            binding: 6,
-            resource: wgpu::BindingResource::TextureView(under),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 7,
-            resource: me.as_entire_binding(),
-        });
-    }
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout,
-        entries: &entries,
-    })
-}
-
 /// Runs one full-screen pass.
 fn draw(
     encoder: &mut wgpu::CommandEncoder,
@@ -484,64 +302,61 @@ fn clear<'a>(
     })
 }
 
-impl Pipelines {
-    fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        source: &str,
-    ) -> Result<Self, String> {
-        // Without a scope, wgpu treats a shader error as fatal.
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("effect"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        let info = pollster::block_on(shader.get_compilation_info());
-        if let Some(m) = info
-            .messages
-            .iter()
-            .find(|m| m.message_type == wgpu::CompilationMessageType::Error)
-        {
-            let line = m
-                .location
-                .map(|l| format!("line {}: ", l.line_number))
-                .unwrap_or_default();
-            return Err(line + &one_line(&m.message));
-        }
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(layout)],
-            immediate_size: 0,
-        });
-        let pipeline = |name, format: wgpu::TextureFormat| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(name),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("fullscreen"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(name),
-                    compilation_options: Default::default(),
-                    targets: &[Some(format.into())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let feedback = pipeline("feedback", FEEDBACK_FORMAT);
-        let display = pipeline("display", OUTPUT_FORMAT);
-        match pollster::block_on(scope.pop()) {
-            Some(e) => Err(one_line(&e.to_string())),
-            None => Ok(Self { feedback, display }),
-        }
+/// Compiles one of the passes in common.wgsl, along with a component.
+fn compile(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    source: &str,
+    pass: &str,
+    format: wgpu::TextureFormat,
+) -> Result<wgpu::RenderPipeline, String> {
+    // Without a scope, wgpu treats a shader error as fatal.
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("component"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let info = pollster::block_on(shader.get_compilation_info());
+    if let Some(m) = info
+        .messages
+        .iter()
+        .find(|m| m.message_type == wgpu::CompilationMessageType::Error)
+    {
+        let line = m
+            .location
+            .map(|l| format!("line {}: ", l.line_number))
+            .unwrap_or_default();
+        return Err(line + &one_line(&m.message));
+    }
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(pass),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("fullscreen"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(pass),
+            compilation_options: Default::default(),
+            targets: &[Some(format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    match pollster::block_on(scope.pop()) {
+        Some(e) => Err(one_line(&e.to_string())),
+        None => Ok(pipeline),
     }
 }
 
@@ -571,23 +386,7 @@ fn one_line(message: &str) -> String {
 }
 
 impl Targets {
-    fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        buffers: [&wgpu::Buffer; 4],
-        fixed: &Fixed,
-        width: u32,
-        height: u32,
-    ) -> Self {
-        let texture = |format, usage| picture(device, width, height, format, usage);
-        let views = [(); 2].map(|_| {
-            let usage = wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST;
-            texture(FEEDBACK_FORMAT, usage).create_view(&Default::default())
-        });
-        let binds =
-            [0, 1].map(|i: usize| bind_group(device, layout, buffers, fixed, &views[i], None));
+    fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
         let padded_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
@@ -595,13 +394,16 @@ impl Targets {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let output = texture(OUTPUT_FORMAT, wgpu::TextureUsages::COPY_SRC);
+        let output = picture(
+            device,
+            width,
+            height,
+            OUTPUT_FORMAT,
+            wgpu::TextureUsages::COPY_SRC,
+        );
         Self {
             width,
             height,
-            views,
-            binds,
-            current: 0,
             output,
             readback,
             padded_row,
@@ -612,13 +414,13 @@ impl Targets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effects::Effects;
-    use crate::panel::Param;
 
     /// Needs a GPU, or a software Vulkan driver.
     #[test]
-    fn broken_shaders_are_reported_and_survivable() {
+    fn broken_shaders_are_reported() {
         let mut r = Renderer::new(16, 16).unwrap();
+        let source = crate::rack::complete(include_str!("shaders/components/cube.wgsl"));
+        r.load_component("cube", &source).unwrap();
         for (from, to, want) in [
             ("length(in.uv - 0.5);", "length(in.uv - 0.5;", "line "),
             (
@@ -626,68 +428,14 @@ mod tests {
                 "let edge = in.uv + 1i;",
                 "line ",
             ),
-            ("fn display", "fn dsplay", "display"),
+            ("fn feedback", "fn fedback", "feedback"),
             ("@binding(3) var smp", "@binding(9) var smp", "binding"),
         ] {
-            let source = Effects::built_in().source();
             assert!(source.contains(from));
-            let error = r.reload(&source.replace(from, to), true).unwrap_err();
+            let broken = source.replace(from, to);
+            let error = r.load_component("cube", &broken).unwrap_err();
             println!("{error}");
             assert!(error.contains(want) && !error.contains('\n'), "{error}");
-        }
-
-        let red = Effects::built_in()
-            .source()
-            .replace("(1.0 - exp(-1.7 * c)) * vignette", "vec3f(1.0, 0.0, 0.0)");
-        r.reload(&red, true).unwrap();
-        let (mut pixels, input) = (Vec::new(), Analyser::new());
-        r.frame(&Uniforms::zeroed(), &input, &[1.0; 11], &mut pixels)
-            .unwrap();
-        assert!(pixels.chunks(4).all(|p| p == [255, 0, 0, 255]));
-    }
-
-    /// Every effect builds, moves, and survives silence and extreme sliders.
-    #[test]
-    fn effects_draw_something_at_any_setting() {
-        let mut r = Renderer::new(160, 90).unwrap();
-        let mut effects = Effects::built_in();
-        for _ in 0..effects.names().count() {
-            let source = effects.source();
-            r.reload(&source, true)
-                .unwrap_or_else(|e| panic!("{}", effects.locate(&e)));
-            let sliders = crate::panel::parse(&source).unwrap();
-            for (setting, pick) in [Param::default_value, Param::lowest, Param::highest]
-                .into_iter()
-                .enumerate()
-            {
-                let params: Vec<f32> = sliders.iter().map(pick).collect();
-                let mut analyser = Analyser::new();
-                let mut samples = vec![0.0; crate::audio::BUFFER];
-                let (mut first, mut pixels) = (Vec::new(), Vec::new());
-                for i in 0..90 {
-                    let (time, dt) = (i as f32 / 60.0, 1.0 / 60.0);
-                    crate::audio::demo(time, &mut samples);
-                    let l = analyser.update(&samples, dt);
-                    let u = Uniforms::new((160, 90), time, dt, l, time, analyser.scroll);
-                    r.frame(&u, &analyser, &params, &mut pixels).unwrap();
-                    if i == 60 {
-                        first = pixels.clone();
-                    }
-                }
-                let lit = pixels
-                    .chunks(4)
-                    .filter(|p| p[..3].iter().any(|c| *c > 24))
-                    .count();
-                if setting == 0 {
-                    assert!(lit > 1000, "{} is nearly black: {lit}", effects.name());
-                }
-                assert!(
-                    lit > 0 && first != pixels,
-                    "{} is black or still",
-                    effects.name()
-                );
-            }
-            effects.step(1);
         }
     }
 }

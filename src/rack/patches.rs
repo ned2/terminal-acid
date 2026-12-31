@@ -10,7 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::evolve::Moment;
-use super::{Link, MAX_SLOTS, Menu, Rack, Signal, Slot};
+use super::{Knob, Link, MAX_SLOTS, Menu, Rack, Signal, Slot};
 use crate::config::write;
 
 pub const MAX_NAME: usize = 30;
@@ -51,6 +51,10 @@ impl Store {
     /// The rack as it was when the program last ran.
     fn last(&self) -> PathBuf {
         self.folder.join("last-rack.txt")
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.folder.join("params.txt")
     }
 
     fn previous(&self) -> PathBuf {
@@ -245,6 +249,7 @@ impl Rack {
     pub fn start(&mut self, what: Option<&str>) -> Result<(), String> {
         let read = |path: PathBuf| fs::read_to_string(path).ok();
         let last = self.store.as_ref().and_then(|s| read(s.last()));
+        self.load_settings();
         match what.filter(|w| !w.is_empty()) {
             None => {
                 // The first line may say which patch it began as.
@@ -336,6 +341,47 @@ impl Rack {
                 self.message = format!("can't remember this rack: {e}");
             }
             self.kept = text;
+        }
+        self.keep_settings();
+    }
+
+    /// The sliders that aren't part of a patch.
+    fn load_settings(&mut self) {
+        let text = self
+            .store
+            .as_ref()
+            .map(|s| fs::read_to_string(s.settings()));
+        let text = text.and_then(Result::ok).unwrap_or_default();
+        let settings = text.lines().filter_map(|l| {
+            let (name, value) = l.split_once('=')?;
+            let value: f32 = value.trim().parse().ok()?;
+            value.is_finite().then(|| (name.trim().to_owned(), value))
+        });
+        self.settings = settings.collect();
+        for Knob { param, .. } in &mut self.shared {
+            if let Some(value) = self.settings.get(&param.name) {
+                param.set(*value);
+            }
+        }
+    }
+
+    fn keep_settings(&mut self) {
+        let mut settings = self.settings.clone();
+        for Knob { param, .. } in &self.shared {
+            if param.changed() {
+                let rounded = format!("{:.*}", param.decimals, param.value);
+                let value = rounded.parse().unwrap_or(param.value);
+                settings.insert(param.name.clone(), value);
+            } else {
+                settings.remove(&param.name);
+            }
+        }
+        if settings != self.settings {
+            let lines = settings.iter().map(|(k, v)| format!("{k} = {v}\n"));
+            let text: String = lines.collect();
+            // Not worth interrupting anyone for; it still works until they quit.
+            let _ = self.store.as_ref().map(|s| write(&s.settings(), &text));
+            self.settings = settings;
         }
     }
 
@@ -463,6 +509,7 @@ mod tests {
                 '\n' => KeyCode::Enter,
                 '\x1b' => KeyCode::Esc,
                 '<' => KeyCode::Backspace,
+                '\t' => KeyCode::Tab,
                 '^' => KeyCode::Up,
                 '>' => KeyCode::Right,
                 c => KeyCode::Char(c),
@@ -487,7 +534,6 @@ mod tests {
             treble: 0.0,
             beat: 0.0,
             beats: 0.0,
-            surge: 0.0,
         };
         (0..40).for_each(|_| r.update(&quiet, 0.0, 1.0 / 60.0));
     }
@@ -496,9 +542,8 @@ mod tests {
     fn patches_survive_a_round_trip() {
         let folder = Folder::new("round-trip");
         let mut r = folder.rack(Some("cube,twist,cube"));
-        press(&mut r, "3"); // the twist goes out
-        press(&mut r, "2cccc,"); // the second cube goes out, and is then selected
-        press(&mut r, "2");
+        press(&mut r, "\t\t "); // the twist goes out
+        press(&mut r, "\t\tcccc,"); // round to the second cube
         press(&mut r, "sq hex/<\n"); // letters that are also commands
         assert_eq!((r.patch.as_deref(), r.changed), (Some("q hex"), false));
         let text = r.to_text();
@@ -527,12 +572,12 @@ mod tests {
             (again.slots.len(), again.changed),
             (super::super::BUILT_IN.len(), false)
         );
-        for keys in ["1", " "] {
-            press(&mut again, keys); // the cube goes out, and comes back
+        for changed in [true, false] {
+            press(&mut again, " "); // the cube goes out, and comes back
             again.keep();
-            assert_eq!(again.changed, keys == "1");
+            assert_eq!(again.changed, changed);
         }
-        press(&mut again, "2"); // something else comes in
+        press(&mut again, "\t "); // something else comes in
         again.keep();
         assert!(again.changed);
     }
@@ -550,7 +595,6 @@ mod tests {
                 treble: 0.0,
                 beat: 0.0,
                 beats: 0.0,
-                surge: 0.0,
             },
             0.0,
             0.1,
@@ -575,16 +619,38 @@ mod tests {
     }
 
     #[test]
+    fn settings_come_back_whatever_the_patch() {
+        let folder = Folder::new("settings");
+        let mut r = folder.rack(Some("orb"));
+        let first = r.beat_threshold();
+        r.set_patch_fade(1.25);
+        r.keep();
+        let mut r = folder.rack(Some("cube"));
+        assert_eq!((r.beat_threshold(), r.patch_fade()), (first, 1.25));
+        let path = folder.0.join("params.txt");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "patch_fade = 1.25\n");
+        // Defaults aren't written down, and what it doesn't know is left alone.
+        fs::write(&path, "patch_fade = 2\nold.thing = 4\n").unwrap();
+        r.load_settings();
+        let default = r.shared[1].param.default;
+        r.set_patch_fade(default);
+        r.keep();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old.thing = 4\n");
+    }
+
+    #[test]
     fn the_last_rack_comes_back() {
         let folder = Folder::new("last");
         let mut r = folder.rack(None);
         r.keep();
         assert!(!folder.0.exists()); // nothing was touched, so nothing is written
-        press(&mut r, "1");
+        r.select(0, true);
+        press(&mut r, " ");
         r.keep();
         let mut r = folder.rack(None);
+        r.select(0, true);
         assert_eq!(playing(&r), ["starfield", "hexagons", "cube", "trails"]);
-        press(&mut r, "sstars\n1");
+        press(&mut r, "sstars\n ");
         r.keep();
         assert!(r.changed);
         let r = folder.rack(None);

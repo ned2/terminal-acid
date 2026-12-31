@@ -1,7 +1,7 @@
 # terminal-acid
 
-A trippy music visualiser for the terminal, with a modular rack for building
-your own visuals live.
+A trippy music visualiser for the terminal. Build your own visuals live from a
+rack of modular parts, or let it surprise you.
 
 ## Requirements
 
@@ -18,18 +18,16 @@ half blocks at up to 30 fps.
 ## Usage
 
 ```
-cargo run --release                    # listen to what the computer is playing
-cargo run --release -- --mic           # listen to the microphone
-cargo run --release -- --mic --rack    # start in the rack
+cargo run --release              # listen to what the computer is playing
+cargo run --release -- --mic     # listen to the microphone
 ```
 
-`--help` lists the other options.
+It opens with whatever you had last time. To start with something else, use
+`--patch` with the name of a patch or a list of components, such as
+`--patch cube,kaleidoscope,trails`. `--help` lists the other options.
 
 | Key | |
 |---|---|
-| `n` `p` `1`-`9` | change effect |
-| `a` | change effect automatically |
-| `r` | switch between the effects and the rack |
 | `e` | open or close the controls |
 | `m` | switch between microphone and system audio |
 | `+` `-` | sensitivity |
@@ -45,7 +43,8 @@ a slow wave.
 
 | Key | |
 |---|---|
-| `1`-`9` `space` | bring components in and out |
+| `shift` with an arrow, or `tab` | select another component |
+| `space` | bring the selected component in or out |
 | `g` | surprise me: a random patch |
 | `v` | vary the current patch a little |
 | `k` | lock a component, so that `g` and `v` leave it alone |
@@ -79,12 +78,12 @@ some of what is left, and uses the patches you saved as parents for new ones.
 
 ## Adding your own
 
-Effects and components are WGSL shaders in `src/shaders/`. Edits show up as soon
-as you save, and a new file in `effects/` or `components/` is picked up while the
-program runs. `component.wgsl` explains how a component works, and
-`components/twist.wgsl` is a short example.
+Components are WGSL shaders in `src/shaders/components/`. Edits show up as soon as
+you save, and a new file is picked up while the program runs.
+`src/shaders/common.wgsl` explains how a component works, and `twist.wgsl` is a
+short example.
 
-Any shader can draw the symbols of the Glyphs source with `glyph()`. They come
+Any component can draw the symbols of the Glyphs source with `glyph()`. They come
 from the [Noto fonts](https://fonts.google.com/noto), and `tools/glyphs.py` picks
 which ones.
 

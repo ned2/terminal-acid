@@ -188,9 +188,6 @@ pub struct Levels {
     pub beat: f32,
     /// Beats so far.
     pub beats: f32,
-    /// How far to surge forward this frame: each beat adds up to 1 in all,
-    /// most of it within a fifth of a second.
-    pub surge: f32,
 }
 
 pub struct Analyser {
@@ -201,8 +198,6 @@ pub struct Analyser {
     peak: f32,
     beat: f32,
     count: f32,
-    /// The part of recent beats' surges still to come.
-    surge_left: f32,
     pub beats: BeatDetector,
     /// User sensitivity; 1.0 is neutral.
     pub gain: f32,
@@ -232,7 +227,6 @@ impl Analyser {
             peak: PEAK_FLOOR,
             beat: 0.0,
             count: 0.0,
-            surge_left: 0.0,
             beats: BeatDetector::new(),
             gain: 1.0,
             wave: [0.0; WAVE_POINTS],
@@ -295,10 +289,7 @@ impl Analyser {
         if self.beats.update(recent, self.peak, self.gain, dt) {
             self.beat = 1.0;
             self.count += 1.0;
-            self.surge_left += 1.0;
         }
-        let surge = self.surge_left * (1.0 - (-dt * 12.0).exp());
-        self.surge_left -= surge;
         let [bass, mid, treble] = self.smooth;
         Levels {
             bass,
@@ -306,7 +297,6 @@ impl Analyser {
             treble,
             beat: self.beat,
             beats: self.count,
-            surge,
         }
     }
 
@@ -389,27 +379,6 @@ mod tests {
         assert!(
             low < 12 && (28..40).contains(&middle) && high > 52,
             "{low} {middle} {high}"
-        );
-    }
-
-    #[test]
-    fn each_beat_surges_by_one() {
-        let (mut a, mut total, mut beats) = (Analyser::new(), 0.0, 0.0);
-        let mut samples = vec![0.0; BUFFER];
-        for i in 0..200 {
-            // Two seconds of demo, then silence to let the last surge finish.
-            if i < 120 {
-                demo(i as f32 / 60.0, &mut samples)
-            } else {
-                samples.fill(0.0)
-            }
-            let l = a.update(&samples, 1.0 / 60.0);
-            total += l.surge;
-            beats = l.beats;
-        }
-        assert!(
-            beats >= 4.0 && (total - beats).abs() < 0.01,
-            "{total} for {beats}"
         );
     }
 

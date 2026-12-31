@@ -11,24 +11,26 @@ mod sidebar;
 mod sweep;
 mod taste;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::audio::Levels;
-use crate::effects::{COMMON, FOLDER, INTERVAL, read, read_all};
-use crate::panel::{self, Param};
 use crate::render::{Blend, Layer, Renderer};
+use crate::shaders::{FOLDER, INTERVAL, read, read_all};
+use crate::slider::{self, Param};
 use change::Changes;
 use evolve::{Moment, Rng};
 use gallery::Gallery;
 use ideas::{Ideas, Wish};
 use patches::{Entry, Store};
+pub use sidebar::WIDTH;
 use taste::Taste;
 
-const GLUE: &str = include_str!("shaders/component.wgsl");
-const BUILT_IN: [(&str, &str); 17] = [
+const COMMON: &str = include_str!("shaders/common.wgsl");
+const BUILT_IN: [(&str, &str); 18] = [
     ("waveform", include_str!("shaders/components/waveform.wgsl")),
     (
         "equaliser",
@@ -47,6 +49,7 @@ const BUILT_IN: [(&str, &str); 17] = [
     ("terrain", include_str!("shaders/components/terrain.wgsl")),
     ("orb", include_str!("shaders/components/orb.wgsl")),
     ("glyphs", include_str!("shaders/components/glyphs.wgsl")),
+    ("matrix", include_str!("shaders/components/matrix.wgsl")),
     // Each operator works on what the ones before it made: tiles folded by the
     // kaleidoscope look better than a tiled kaleidoscope, for example.
     ("tile", include_str!("shaders/components/tile.wgsl")),
@@ -62,8 +65,8 @@ const BUILT_IN: [(&str, &str); 17] = [
     ("polar", include_str!("shaders/components/polar.wgsl")),
 ];
 
-/// The number keys reach the first nine.
-const MAX_SLOTS: usize = 24;
+/// Those that are out cost nothing to draw.
+const MAX_SLOTS: usize = 48;
 /// The places of the sliders that every component shows.
 const THRESHOLD: usize = 0;
 const FADE_TIME: usize = 1;
@@ -73,14 +76,19 @@ const FADE: f32 = 0.35;
 const WAVE_PERIOD: f32 = 8.0;
 /// Every component has this slider first; the rest come from its shader.
 const AMOUNT: &str = "amount: f32, // slider: Amount, 0 to 1, step 0.05, default 1";
+/// These are the same whatever is playing.
+const SHARED: [&str; 2] = [
+    "beat_threshold: f32, // slider: Beat threshold, 0.02 to 0.6, step 0.02, default 0.12",
+    "patch_fade: f32, // slider: Patch fade, 0 to 8, step 0.25, default 3",
+];
 
 /// The whole shader for a component. It comes first, to keep its line numbers.
 pub fn complete(component: &str) -> String {
-    join(component, GLUE, COMMON)
+    join(component, COMMON)
 }
 
-fn join(component: &str, glue: &str, common: &str) -> String {
-    format!("{}\n{}\n{common}", component.trim_end(), glue.trim_end())
+fn join(component: &str, common: &str) -> String {
+    format!("{}\n{common}", component.trim_end())
 }
 
 /// A number from 0 to 1 that changes over time.
@@ -244,7 +252,7 @@ impl Component {
         };
         c.set_source(source);
         // Known now, so that patches can be set up before compiling.
-        c.params = panel::parse(&c.source).unwrap_or_default();
+        c.params = slider::parse(&c.source).unwrap_or_default();
         c
     }
 
@@ -263,18 +271,17 @@ impl Component {
     }
 
     /// Turns "line 90: ..." in the whole shader into the right file and line.
-    fn locate(&self, error: &str, glue: &str) -> String {
+    fn locate(&self, error: &str) -> String {
         let parsed = error.strip_prefix("line ").and_then(|e| e.split_once(": "));
         let Some((line, message)) = parsed.and_then(|(n, m)| Some((n.parse::<usize>().ok()?, m)))
         else {
             return format!("{}.wgsl: {error}", self.name);
         };
         let own = self.source.trim_end().lines().count();
-        let shared = own + glue.trim_end().lines().count();
-        match line {
-            _ if line <= own => format!("{}.wgsl line {line}: {message}", self.name),
-            _ if line <= shared => format!("component.wgsl line {}: {message}", line - own),
-            _ => format!("common.wgsl line {}: {message}", line - shared),
+        if line > own {
+            format!("common.wgsl line {}: {message}", line - own)
+        } else {
+            format!("{}.wgsl line {line}: {message}", self.name)
         }
     }
 }
@@ -319,7 +326,7 @@ impl Slot {
 }
 
 fn amount() -> Param {
-    panel::parse_field(AMOUNT).expect("the amount slider is valid")
+    slider::parse_field(AMOUNT).expect("the amount slider is valid")
 }
 
 /// What the lower half of the sidebar is showing instead of sliders.
@@ -357,6 +364,24 @@ fn advance(slots: &mut [Slot], levels: &Levels, time: f32, dt: f32) {
     }
 }
 
+/// The next one down or up a column, going round at the ends.
+fn along(column: &[usize], at: usize, down: bool) -> Option<usize> {
+    let row = column.iter().position(|i| *i == at)?;
+    let by = if down { 1 } else { column.len() - 1 };
+    Some(column[(row + by) % column.len()])
+}
+
+/// The one beside it in the other column, or the last if that is shorter.
+fn across(columns: [Vec<usize>; 2], at: usize) -> Option<usize> {
+    let [here, there] = if columns[0].contains(&at) {
+        [&columns[0], &columns[1]]
+    } else {
+        [&columns[1], &columns[0]]
+    };
+    let row = here.iter().position(|i| *i == at)?;
+    there.get(row).or(there.last()).copied()
+}
+
 /// Goes from 0 to 1 without a sudden start or end.
 fn smooth(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
@@ -379,14 +404,14 @@ fn layers(slots: &[Slot]) -> Vec<Layer<'_>> {
 
 pub struct Rack {
     common: String,
-    glue: String,
     components: Vec<Component>,
     /// Goes up with each component that is compiled.
     shaders: u32,
     slots: Vec<Slot>,
-    /// The beat threshold, which the effects have too, and the time to change
-    /// patches.
+    /// The beat threshold, and the time to change patches.
     shared: [Knob; 2],
+    /// The settings file, by name.
+    settings: BTreeMap<String, f32>,
     changes: Changes,
     /// Lit for a moment on each beat.
     beat_light: bool,
@@ -433,13 +458,14 @@ impl Rack {
     fn new() -> Self {
         Self {
             common: COMMON.into(),
-            glue: GLUE.into(),
             components: BUILT_IN
                 .map(|(name, source)| Component::new(name.into(), source.into()))
                 .into(),
             shaders: 0,
             slots: Vec::new(),
-            shared: [panel::beat_threshold_slider(), panel::patch_fade_slider()].map(Knob::new),
+            shared: SHARED
+                .map(|s| Knob::new(slider::parse_field(s).expect("shared sliders are valid"))),
+            settings: BTreeMap::new(),
             changes: Changes::new(),
             beat_light: false,
             next_id: 0,
@@ -470,8 +496,9 @@ impl Rack {
     fn in_order(&self) -> Vec<String> {
         // Backdrops and solid things go first, or they would hide the others.
         // Components of your own follow the sources or operators here.
-        const ORDER: [&str; 9] = [
+        const ORDER: [&str; 10] = [
             "starfield",
+            "matrix",
             "terrain",
             "orb",
             "hexagons",
@@ -554,9 +581,6 @@ impl Rack {
         if let Some(common) = read(&folder.join("common.wgsl")) {
             self.common = common;
         }
-        if let Some(glue) = read(&folder.join("component.wgsl")) {
-            self.glue = glue;
-        }
         for (name, source) in read_all(&folder.join("components")) {
             match self.components.iter_mut().find(|c| c.name == name) {
                 Some(c) if c.source != source => c.set_source(source),
@@ -569,7 +593,7 @@ impl Rack {
 
     fn compile(&mut self, renderer: &mut Renderer) {
         for c in &mut self.components {
-            let whole = join(&c.source, &self.glue, &self.common);
+            let whole = join(&c.source, &self.common);
             if whole == c.tried {
                 continue;
             }
@@ -582,7 +606,7 @@ impl Rack {
                     Err(format!("there is no signal called {s}"))
                 })
             };
-            let result = panel::parse(&whole)
+            let result = slider::parse(&whole)
                 .and_then(known)
                 .and_then(|p| renderer.load_component(&c.name, &whole).map(|()| p));
             c.error = match result {
@@ -600,7 +624,7 @@ impl Rack {
                         .for_each(|s| s.adopt(c));
                     None
                 }
-                Err(e) => Some(c.locate(&e, &self.glue)),
+                Err(e) => Some(c.locate(&e)),
             };
             c.tried = whole;
         }
@@ -619,16 +643,14 @@ impl Rack {
     }
 
     /// Seconds to change from one patch to another.
-    pub fn patch_fade(&self) -> f32 {
+    #[cfg(test)]
+    fn patch_fade(&self) -> f32 {
         self.shared[FADE_TIME].param.value
     }
 
-    pub fn set_patch_fade(&mut self, value: f32) {
+    #[cfg(test)]
+    fn set_patch_fade(&mut self, value: f32) {
         self.shared[FADE_TIME].param.set(value);
-    }
-
-    pub fn set_beat_threshold(&mut self, value: f32) {
-        self.shared[THRESHOLD].param.value = value;
     }
 
     /// Moves everything on by one frame.
@@ -768,6 +790,13 @@ impl Rack {
         self.knob = self.knob.min(self.knobs().saturating_sub(1));
     }
 
+    /// Selects another component, if there is one that way.
+    fn go_to(&mut self, slot: Option<usize>) {
+        if let Some(slot) = slot {
+            self.select(slot, false);
+        }
+    }
+
     fn toggle(&mut self, slot: usize) {
         if let Some(s) = self.slots.get_mut(slot).filter(|s| !s.leaving) {
             s.on = !s.on;
@@ -790,9 +819,28 @@ impl Rack {
         // Move to the nearest one that is staying.
         let here = self.selected;
         let staying = (0..self.slots.len()).filter(|i| !self.slots[*i].leaving);
-        if let Some(next) = staying.min_by_key(|i| (i.abs_diff(here), here > *i)) {
+        let kind = |i: usize| self.slots.get(i).map(|s| s.is_source);
+        let far = |i: &usize| (kind(*i) != kind(here), i.abs_diff(here), here > *i);
+        if let Some(next) = staying.min_by_key(far) {
             self.select(next, false);
         }
+    }
+
+    /// The slots in one column of the sidebar, from the top.
+    fn column(&self, is_source: bool) -> Vec<usize> {
+        let shown = |i: &usize| !self.slots[*i].leaving && self.slots[*i].is_source == is_source;
+        (0..self.slots.len()).filter(shown).collect()
+    }
+
+    /// Which column the keys act on.
+    fn in_sources(&self) -> bool {
+        self.slots.get(self.selected).is_none_or(|s| s.is_source)
+    }
+
+    /// The components of one kind, as listed when adding one.
+    fn choices(&self, is_source: bool) -> Vec<usize> {
+        let same = |i: &usize| self.components[*i].is_source == is_source;
+        (0..self.components.len()).filter(same).collect()
     }
 
     /// Moves the selected component up or down its section.
@@ -879,7 +927,6 @@ impl Rack {
             }
             KeyCode::Char('u') => self.go_back(),
             KeyCode::Char('U') => self.go_forward(),
-            KeyCode::Char(c @ '1'..='9') => self.toggle(c as usize - '1' as usize),
             KeyCode::Char(' ') => self.toggle(self.selected),
             _ => return false,
         }
@@ -898,14 +945,18 @@ impl Rack {
                 return true;
             }
         }
-        let (slots, knobs) = (self.slots.len(), self.knobs());
-        let faster = if key.modifiers.contains(KeyModifiers::SHIFT) {
+        let knobs = self.knobs();
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let faster = if key.modifiers.contains(KeyModifiers::CONTROL) {
             5.0
         } else {
             1.0
         };
         match key.code {
-            KeyCode::Char('a') => self.menu = Menu::Add(0),
+            KeyCode::Char('a') => {
+                let first = self.choices(self.in_sources()).first().copied();
+                self.menu = Menu::Add(first.unwrap_or(0));
+            }
             KeyCode::Char('s') => {
                 let text = self.patch.clone().unwrap_or_default();
                 self.menu = Menu::Name {
@@ -915,9 +966,21 @@ impl Rack {
                 };
             }
             KeyCode::Char('l') => self.list_patches(0),
-            KeyCode::Tab if slots > 0 => self.select((self.selected + 1) % slots, false),
-            KeyCode::BackTab if slots > 0 => {
-                self.select((self.selected + slots - 1) % slots, false)
+            // Through the sources, then the operators.
+            KeyCode::Tab | KeyCode::BackTab => {
+                let all = [self.column(true), self.column(false)].concat();
+                self.go_to(along(&all, self.selected, key.code == KeyCode::Tab));
+            }
+            KeyCode::Up | KeyCode::Down if shift => {
+                let column = self.column(self.in_sources());
+                self.go_to(along(&column, self.selected, key.code == KeyCode::Down));
+            }
+            KeyCode::Left | KeyCode::Right if shift => {
+                let to_sources = key.code == KeyCode::Left;
+                if to_sources != self.in_sources() {
+                    let columns = [true, false].map(|c| self.column(c));
+                    self.go_to(across(columns, self.selected));
+                }
             }
             KeyCode::Up if knobs > 0 => self.knob = (self.knob + knobs - 1) % knobs,
             KeyCode::Down if knobs > 0 => self.knob = (self.knob + 1) % knobs,
@@ -937,24 +1000,22 @@ impl Rack {
     }
 
     fn add_key(&mut self, code: KeyCode, at: usize) -> bool {
-        let count = self.components.len();
+        let column = self.choices(self.components[at].is_source);
         match code {
-            KeyCode::Up => self.menu = Menu::Add((at + count - 1) % count),
-            KeyCode::Down => self.menu = Menu::Add((at + 1) % count),
-            KeyCode::Enter | KeyCode::Char(' ') => self.add(at),
-            KeyCode::Tab | KeyCode::BackTab => {
-                let kind = self.components[at].is_source;
-                self.menu = Menu::Add(
-                    self.components
-                        .iter()
-                        .position(|c| c.is_source != kind)
-                        .unwrap_or(at),
-                );
+            KeyCode::Up | KeyCode::Down => {
+                let next = along(&column, at, code == KeyCode::Down);
+                self.menu = Menu::Add(next.unwrap_or(at));
             }
+            KeyCode::Left if self.components[at].is_source => {}
+            KeyCode::Right if !self.components[at].is_source => {}
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
+                let next = across([true, false].map(|c| self.choices(c)), at);
+                self.menu = Menu::Add(next.unwrap_or(at));
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => self.add(at),
             KeyCode::Char(c @ '1'..='9') => {
-                let i = c as usize - '1' as usize;
-                if i < count {
-                    self.add(i);
+                if let Some(i) = column.get(c as usize - '1' as usize) {
+                    self.add(*i);
                 }
             }
             KeyCode::Esc | KeyCode::Char('a') => self.menu = Menu::Closed,
@@ -1124,7 +1185,6 @@ mod tests {
             treble: 1.0,
             beat,
             beats: 0.0,
-            surge: 0.0,
         }
     }
 
@@ -1144,7 +1204,8 @@ mod tests {
         assert!(r.layers().is_empty());
         settle(&mut r);
         assert_eq!(r.layers().len(), 3);
-        press(&mut r, KeyCode::Char('2'));
+        r.select(1, true); // the twist
+        press(&mut r, KeyCode::Char(' '));
         r.update(&levels(0.0), 0.0, 0.1);
         assert!((0.6..0.8).contains(&r.layers()[1].amount)); // fading, not cut
         settle(&mut r);
@@ -1152,9 +1213,51 @@ mod tests {
             r.layers().iter().map(|l| l.component).collect::<Vec<_>>(),
             ["cube", "trails"]
         );
-        press(&mut r, KeyCode::Char('2'));
+        press(&mut r, KeyCode::Char(' '));
         settle(&mut r);
         assert_eq!(r.layers().len(), 3);
+    }
+
+    #[test]
+    fn keys_go_along_and_across_the_columns() {
+        let mut r = Rack::new();
+        r.fill("orb,cube,terrain,twist,trails").unwrap();
+        let mut go = |modifiers, codes: &[KeyCode]| -> Vec<usize> {
+            let press = |code: &KeyCode| {
+                assert!(r.key(KeyEvent::new(*code, modifiers)));
+                r.selected
+            };
+            codes.iter().map(press).collect()
+        };
+        use KeyCode::{BackTab, Down, Left, Right, Tab, Up};
+        let shift = KeyModifiers::SHIFT;
+        assert_eq!(go(shift, &[Up, Down, Left]), [2, 0, 0]); // round the sources
+        assert_eq!(go(shift, &[Right, Right, Up, Left]), [3, 3, 4, 1]);
+        assert_eq!(go(shift, &[Down, Right]), [2, 4]); // the shorter column
+        assert_eq!(go(KeyModifiers::NONE, &[Tab, Tab, Tab, Tab]), [0, 1, 2, 3]);
+        assert_eq!(go(shift, &[BackTab]), [2]);
+        go(shift, &[Right]);
+        // The number keys do nothing here.
+        let key = KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE);
+        assert!(!r.play(key) && !r.key(key) && r.slots.iter().all(|s| s.on));
+        // What is added next is of the same kind.
+        press(&mut r, KeyCode::Char('a'));
+        press(&mut r, KeyCode::Char('1'));
+        assert!(!r.slots[r.selected].is_source && r.slots.len() == 6);
+        press(&mut r, KeyCode::Char('x'));
+        assert!(!r.slots[r.selected].is_source);
+    }
+
+    #[test]
+    fn control_moves_sliders_faster() {
+        let mut r = Rack::new();
+        r.fill("cube").unwrap();
+        let mut left = |modifiers| {
+            r.key(KeyEvent::new(KeyCode::Left, modifiers));
+            r.slots[0].knobs[0].param.value
+        };
+        assert!((left(KeyModifiers::NONE) - 0.95).abs() < 1e-5);
+        assert!((left(KeyModifiers::CONTROL) - 0.7).abs() < 1e-5);
     }
 
     #[test]
@@ -1207,7 +1310,8 @@ mod tests {
             KeyCode::Char('x'),
             KeyCode::Char('c'),
             KeyCode::Left,
-            KeyCode::Char('1'),
+            KeyCode::Char(' '),
+            KeyCode::Tab,
             KeyCode::Char('0'),
         ] {
             press(&mut r, code);
@@ -1323,20 +1427,40 @@ mod tests {
         let r = Rack::new();
         let c = &r.components[2];
         let own = c.source.trim_end().lines().count();
-        let glue = GLUE.trim_end().lines().count();
-        assert_eq!(c.locate("line 3: oops", GLUE), "cube.wgsl line 3: oops");
+        assert_eq!(c.locate("line 3: oops"), "cube.wgsl line 3: oops");
         assert_eq!(
-            c.locate(&format!("line {}: oops", own + 2), GLUE),
-            "component.wgsl line 2: oops"
+            c.locate(&format!("line {}: oops", own + 2)),
+            "common.wgsl line 2: oops"
         );
+        assert_eq!(c.locate("oops"), "cube.wgsl: oops");
+        assert_eq!(complete(&c.source).lines().nth(own), COMMON.lines().next());
+    }
+
+    #[test]
+    fn files_are_picked_up_and_blank_ones_ignored() {
+        let folder =
+            std::env::temp_dir().join(format!("terminal-acid-files-{}", std::process::id()));
+        let file = |name| folder.join("components").join(name);
+        std::fs::create_dir_all(folder.join("components")).unwrap();
+        std::fs::write(file("cube.wgsl"), "").unwrap();
+        std::fs::write(file("mine.wgsl"), "// My own (source): new").unwrap();
+        std::fs::write(file(".#mine.wgsl"), "// temporary").unwrap();
+        let mut r = Rack::new();
+        let find = |r: &Rack, name| {
+            let c = r.components.iter().find(|c| c.name == name);
+            c.map(|c| (c.title.clone(), c.source.clone())).unwrap()
+        };
+        let cube = find(&r, "cube");
+        r.refresh(&folder);
+        assert_eq!(r.components.len(), BUILT_IN.len() + 1);
         assert_eq!(
-            c.locate(&format!("line {}: oops", own + glue + 1), GLUE),
-            "common.wgsl line 1: oops"
+            (find(&r, "cube"), find(&r, "mine").0),
+            (cube, "My own".into())
         );
-        assert_eq!(
-            complete(&c.source).lines().nth(own + glue),
-            COMMON.lines().next()
-        );
+        std::fs::write(file("mine.wgsl"), "// Renamed (operator): edited").unwrap();
+        r.refresh(&folder);
+        assert_eq!(find(&r, "mine").0, "Renamed");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// Needs a GPU, or a software Vulkan driver.
@@ -1382,14 +1506,7 @@ mod tests {
                 demo(time, &mut samples);
                 let levels = analyser.update(&samples, dt);
                 r.update(&levels, time, dt);
-                let u = crate::render::Uniforms::new(
-                    (160, 90),
-                    time,
-                    dt,
-                    levels,
-                    time,
-                    analyser.scroll,
-                );
+                let u = crate::render::Uniforms::new((160, 90), time, dt, levels, analyser.scroll);
                 renderer
                     .frame_layers(&u, &analyser, &r.layers(), &mut pixels)
                     .unwrap();
