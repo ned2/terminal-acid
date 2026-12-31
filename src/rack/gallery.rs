@@ -107,6 +107,21 @@ impl Rack {
         }
     }
 
+    /// Only what plays, at full strength, and not confused with anything else.
+    fn ready(&mut self, slots: Vec<Slot>) -> Vec<Slot> {
+        let playing = slots.into_iter().filter(|s| s.on);
+        playing
+            .map(|s| {
+                self.next_id += 1;
+                Slot {
+                    id: self.next_id - 1,
+                    fade: 1.0,
+                    ..s
+                }
+            })
+            .collect()
+    }
+
     /// The keys in the gallery. Quitting, sound and the status line still work.
     pub fn gallery_key(&mut self, key: KeyEvent) -> bool {
         let Some(g) = &mut self.gallery else {
@@ -230,7 +245,7 @@ mod tests {
         press(&mut r, KeyCode::Char('s'));
         assert_eq!((shown(&r).as_str(), left(), patches()), ("orb", 2, 1));
         assert!(
-            r.stage_status(true)
+            r.gallery_status()
                 .unwrap()
                 .contains("saved as \"gallery 0007\"")
         );

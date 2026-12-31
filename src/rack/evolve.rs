@@ -124,13 +124,6 @@ impl Rack {
         }
     }
 
-    /// A random patch that isn't a dud.
-    pub(super) fn good_surprise(&mut self, renderer: &mut Renderer) -> Option<Vec<Slot>> {
-        (0..12)
-            .map(|_| self.surprise())
-            .find(|slots| judge(renderer, slots).is_none())
-    }
-
     /// The rack with every other component listed too, switched off.
     pub(super) fn whole_list(&mut self) -> Vec<Slot> {
         let mut slots: Vec<Slot> = self.slots.iter().filter(|s| !s.leaving).cloned().collect();
@@ -440,11 +433,6 @@ fn film(
     })
 }
 
-/// What is wrong with a patch, from a glimpse of it.
-fn judge(renderer: &mut Renderer, slots: &[Slot]) -> Option<Dud> {
-    audition(renderer, slots, GLIMPSE, &|| true).err()
-}
-
 /// Tries a patch out, once with a beat and once in silence, and returns the
 /// frames of the first at 60 a second. If it should not go on, the answer means
 /// nothing.
@@ -611,6 +599,11 @@ mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+    /// What is wrong with a patch, from a glimpse of it.
+    fn judge(renderer: &mut Renderer, slots: &[Slot]) -> Option<Dud> {
+        audition(renderer, slots, GLIMPSE, &|| true).err()
+    }
+
     fn rack(names: &str) -> (Rack, Renderer) {
         let mut renderer = Renderer::new(320, 180).unwrap();
         let mut r = Rack::new();
@@ -632,13 +625,13 @@ mod tests {
         (0..60).for_each(|_| r.update(&quiet, 0.0, 1.0 / 60.0));
     }
 
-    fn press(r: &mut Rack, renderer: &mut Renderer, c: char) {
+    fn press(r: &mut Rack, c: char) {
         let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         assert!(r.play(key) || r.key(key));
-        r.grant(renderer);
+        r.grant();
         while r.wish.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(1));
-            r.grant(renderer);
+            r.grant();
         }
         settle(r);
     }
@@ -730,13 +723,13 @@ mod tests {
 
     #[test]
     fn surprises_keep_what_is_locked() {
-        let (mut r, mut renderer) = rack("cube,twist,orb");
+        let (mut r, _) = rack("cube,twist,orb");
         r.select(1, true);
-        press(&mut r, &mut renderer, ' '); // the orb goes out
+        press(&mut r, ' '); // the orb goes out
         r.select(0, true);
-        press(&mut r, &mut renderer, 'k');
+        press(&mut r, 'k');
         let cube = r.to_text().split("\n\n").next().unwrap().to_owned();
-        press(&mut r, &mut renderer, 'g'); // lists everything
+        press(&mut r, 'g'); // lists everything
         let list = |r: &Rack| {
             r.slots
                 .iter()
@@ -746,8 +739,8 @@ mod tests {
         let (order, selected) = (list(&r), r.selected);
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..12 {
-            press(&mut r, &mut renderer, 'g');
-            press(&mut r, &mut renderer, 'v');
+            press(&mut r, 'g');
+            press(&mut r, 'v');
             assert_eq!((list(&r), r.selected), (order.clone(), selected)); // nothing moves
             let text = r.to_text();
             assert!(text.contains(&cube), "{text}");
@@ -764,10 +757,10 @@ mod tests {
 
     #[test]
     fn varying_changes_a_little_and_undo_goes_back() {
-        let (mut r, mut renderer) = rack("hexagons,cube,twist,trails");
+        let (mut r, _) = rack("hexagons,cube,twist,trails");
         let mut before = vec![r.to_text()];
         for _ in 0..15 {
-            press(&mut r, &mut renderer, 'v');
+            press(&mut r, 'v');
             assert!(!r.message.is_empty());
             before.push(r.to_text());
         }
@@ -775,23 +768,23 @@ mod tests {
         let changed = before.windows(2).filter(|w| w[0] != w[1]).count();
         assert!(changed >= 13, "{changed}");
         for text in before.iter().rev() {
-            press(&mut r, &mut renderer, 'u');
+            press(&mut r, 'u');
             assert_eq!(r.to_text(), *text);
         }
-        press(&mut r, &mut renderer, 'u'); // there is no more
+        press(&mut r, 'u'); // there is no more
         assert_eq!(r.to_text(), before[0]);
         for _ in 0..15 {
-            press(&mut r, &mut renderer, 'U');
+            press(&mut r, 'U');
         }
         assert_eq!(r.to_text(), last);
     }
 
     #[test]
     fn locked_things_do_not_vary() {
-        let (mut r, mut renderer) = rack("hexagons,cube,twist");
+        let (mut r, _) = rack("hexagons,cube,twist");
         for i in 0..2 {
             r.select(i, true);
-            press(&mut r, &mut renderer, 'k');
+            press(&mut r, 'k');
         }
         let locked = |r: &Rack| {
             let kept: Vec<_> = r.slots.iter().filter(|s| s.locked).cloned().collect();
@@ -800,20 +793,42 @@ mod tests {
             only.to_text()
         };
         let before = locked(&r);
-        (0..20).for_each(|_| press(&mut r, &mut renderer, 'v'));
+        (0..20).for_each(|_| press(&mut r, 'v'));
         assert_eq!(locked(&r), before);
         r.slots.retain(|s| s.locked);
-        press(&mut r, &mut renderer, 'v');
+        press(&mut r, 'v');
         assert!(r.message.contains("locked"));
     }
 
     #[test]
     fn removing_and_loading_can_be_undone() {
-        let (mut r, mut renderer) = rack("cube,twist");
+        let (mut r, _) = rack("cube,twist");
         let before = r.to_text();
-        press(&mut r, &mut renderer, 'x');
+        press(&mut r, 'x');
         assert_eq!(r.slots.len(), 1);
-        press(&mut r, &mut renderer, 'u');
+        press(&mut r, 'u');
+        assert_eq!(r.to_text(), before);
+    }
+
+    #[test]
+    fn resetting_a_component_can_be_undone() {
+        let (mut r, _) = rack("cube,twist");
+        let fresh = r.to_text();
+        press(&mut r, 'r');
+        assert!(r.undo.is_empty()); // there was nothing to do
+        r.slots[1].knobs[0].param.value = 0.5; // the twist, which isn't selected
+        let twisted = r.to_text();
+        r.slots[0].locked = true;
+        r.slots[0].knobs[1].param.value = 0.3;
+        r.slots[0].knobs[1].link = None;
+        let before = r.to_text();
+        r.select(0, true);
+        press(&mut r, 'r');
+        assert!(r.slots[0].locked);
+        r.slots[0].locked = false;
+        assert_eq!(r.to_text(), twisted);
+        assert_ne!(twisted, fresh);
+        press(&mut r, 'u');
         assert_eq!(r.to_text(), before);
     }
 

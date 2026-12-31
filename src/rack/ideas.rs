@@ -118,9 +118,8 @@ impl Rack {
 
     /// Does what was asked for as soon as there is a good idea, and has more
     /// ideas tried out for next time.
-    pub fn grant(&mut self, renderer: &mut Renderer) {
-        self.next_pair(renderer);
-        if self.on_stage() {
+    pub fn grant(&mut self) {
+        if self.in_gallery() {
             self.wish = None;
             return;
         }
@@ -339,12 +338,12 @@ mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    fn rack(names: &str) -> (Rack, Renderer) {
+    fn rack(names: &str) -> Rack {
         let mut renderer = Renderer::new(64, 36).unwrap();
         let mut r = Rack::new();
         r.compile(&mut renderer);
         r.fill(names).unwrap();
-        (r, renderer)
+        r
     }
 
     fn press(r: &mut Rack, c: char) {
@@ -357,11 +356,11 @@ mod tests {
     }
 
     /// Runs frames until this holds.
-    fn wait(r: &mut Rack, renderer: &mut Renderer, until: impl Fn(&Rack) -> bool) {
+    fn wait(r: &mut Rack, until: impl Fn(&Rack) -> bool) {
         let begun = Instant::now();
         while !until(r) {
             assert!(begun.elapsed().as_secs() < 60, "{}", r.message);
-            r.grant(renderer);
+            r.grant();
             thread::sleep(Duration::from_millis(1));
         }
     }
@@ -372,36 +371,36 @@ mod tests {
 
     #[test]
     fn ideas_are_ready_before_they_are_asked_for() {
-        let (mut r, mut renderer) = rack("cube,twist,trails");
-        wait(&mut r, &mut renderer, stocked);
+        let mut r = rack("cube,twist,trails");
+        wait(&mut r, stocked);
         // It rests when there is enough.
-        r.grant(&mut renderer);
+        r.grant();
         assert!(r.ideas.trying.is_none());
         let mut before = r.to_text();
         for left in [2, 1, 0] {
             press(&mut r, 'g');
-            r.grant(&mut renderer); // at once
+            r.grant(); // at once
             assert!(r.wish.is_none() && r.to_text() != before);
             assert_eq!(ready(&r, Wish::Surprise), left);
             before = r.to_text();
         }
-        wait(&mut r, &mut renderer, stocked);
+        wait(&mut r, stocked);
         press(&mut r, 'v');
-        r.grant(&mut renderer);
+        r.grant();
         assert!(r.wish.is_none() && r.to_text() != before);
         // The next variation has to start from this one.
-        r.grant(&mut renderer);
+        r.grant();
         assert_eq!((ready(&r, Wish::Vary), ready(&r, Wish::Surprise)), (0, 3));
     }
 
     #[test]
     fn ideas_keep_up_with_the_rack() {
-        let (mut r, mut renderer) = rack("cube,twist,trails");
-        wait(&mut r, &mut renderer, stocked);
+        let mut r = rack("cube,twist,trails");
+        wait(&mut r, stocked);
         // The surprises don't mind a slider, but don't undo it either.
         let max = r.slots[0].knobs[2].param.max;
         r.slots[0].knobs[2].param.set(max);
-        r.grant(&mut renderer);
+        r.grant();
         assert_eq!((ready(&r, Wish::Vary), ready(&r, Wish::Surprise)), (0, 3));
         r.ideas.ready.retain(|i| {
             let cube = i.slots.iter().find(|s| s.component == "cube");
@@ -409,24 +408,24 @@ mod tests {
         });
         if ready(&r, Wish::Surprise) > 0 {
             press(&mut r, 'g');
-            r.grant(&mut renderer);
+            r.grant();
             let cube = r.slots.iter().find(|s| s.component == "cube").unwrap();
             assert!(!cube.on && cube.knobs[2].param.value == max);
         }
         // They do mind what is locked.
         press(&mut r, 'k');
-        r.grant(&mut renderer);
+        r.grant();
         assert!(r.ideas.ready.is_empty());
     }
 
     #[test]
     fn waiting_ends_one_way_or_another() {
         // Undo while waiting means that the wish is off.
-        let (mut r, mut renderer) = rack("cube,twist");
+        let mut r = rack("cube,twist");
         r.toggle(1);
         r.remember();
         press(&mut r, 'v');
-        r.grant(&mut renderer);
+        r.grant();
         assert!(r.wish.is_some() && r.message.contains("trying"));
         press(&mut r, 'u');
         assert!(r.wish.is_none());
@@ -437,11 +436,11 @@ mod tests {
             slot.knobs[0].param.value = 0.0;
         }
         r.components.retain(|c| !c.is_source);
-        wait(&mut r, &mut renderer, |r| {
+        wait(&mut r, |r| {
             r.ideas.trying.is_none() && r.ideas.duds == [TRIES; 2]
         });
         press(&mut r, 'g');
-        wait(&mut r, &mut renderer, |r| r.wish.is_none());
+        wait(&mut r, |r| r.wish.is_none());
         assert!(r.message.contains("no good ideas"), "{}", r.message);
     }
 }

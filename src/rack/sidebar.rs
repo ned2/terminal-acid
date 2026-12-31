@@ -19,14 +19,15 @@ const HALF: usize = WIDTH as usize / 2;
 /// Up to here in its column, a click on a component switches it in or out.
 const SWITCH: i32 = 3;
 
-const HELP: [&str; 7] = [
+const HELP: [&str; 8] = [
     " shift ↑↓←→ or tab pick   space in or out",
     " a add   x remove   [ ] move",
     " ↑↓ slider   ←→ change   ctrl ←→ faster",
-    " 0 reset   c connect to music  , . amount",
+    " 0 reset slider   r reset all its sliders",
     " g surprise me   v vary it   k lock this",
     " u undo  U redo  s save  l load  e hide",
-    " b gallery   t taste test   F11 full",
+    " c connect to the music   , . how much",
+    " b gallery   F11 full screen",
 ];
 const PICK_HELP: [&str; 1] = [" ↑↓ ←→   enter/1-9 add   esc cancel"];
 const PATCH_HELP: [&str; 2] = [" ↑↓ enter/1-9 load   esc cancel", " n rename   x delete"];

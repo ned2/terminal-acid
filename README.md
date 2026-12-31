@@ -50,6 +50,8 @@ a slow wave.
 | `v` | vary the current patch a little |
 | `k` | lock a component, so that `g` and `v` leave it alone |
 | `u` `U` | undo, redo |
+| `0` | reset a slider |
+| `r` | reset every slider of the selected component |
 | `c` | choose what a slider follows |
 | `,` `.` | how strongly it follows |
 | `s` `l` | save or load a patch |

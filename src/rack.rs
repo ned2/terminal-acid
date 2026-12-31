@@ -9,7 +9,6 @@ mod ideas;
 mod patches;
 mod sidebar;
 mod sweep;
-mod taste;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -27,7 +26,6 @@ use gallery::Gallery;
 use ideas::{Ideas, Wish};
 use patches::{Entry, Store};
 pub use sidebar::WIDTH;
-use taste::Taste;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
 const BUILT_IN: [(&str, &str); 18] = [
@@ -159,6 +157,11 @@ impl Knob {
         };
         knob.link = knob.first_link();
         knob
+    }
+
+    fn reset(&mut self) {
+        self.link = self.first_link();
+        self.param.value = self.param.default;
     }
 
     /// The connection it comes with, if any.
@@ -437,8 +440,6 @@ pub struct Rack {
     undo: Vec<Moment>,
     redo: Vec<Moment>,
     rng: Rng,
-    /// Set during a taste test, which shows its own patches instead.
-    taste: Option<Taste>,
     /// Set while looking through the gallery.
     gallery: Option<Gallery>,
     dragging: Option<usize>,
@@ -484,7 +485,6 @@ impl Rack {
             undo: Vec::new(),
             redo: Vec::new(),
             rng: Rng::new(),
-            taste: None,
             gallery: None,
             dragging: None,
             message: String::new(),
@@ -659,17 +659,11 @@ impl Rack {
         for knob in &mut self.shared {
             knob.update(levels, time, dt);
         }
-        if self.on_stage() {
+        if self.in_gallery() {
             self.changes.outgoing.clear();
         }
         self.changes
             .update(dt, |slots| advance(slots, levels, time, dt));
-        if let Some(taste) = &mut self.taste {
-            taste
-                .both()
-                .for_each(|slots| advance(slots, levels, time, dt));
-            return;
-        }
         if let Some(gallery) = &mut self.gallery {
             advance(&mut gallery.slots, levels, time, dt);
             return;
@@ -685,39 +679,42 @@ impl Rack {
     }
 
     pub fn layers(&self) -> Vec<Layer<'_>> {
-        layers(match (&self.taste, &self.gallery) {
-            (Some(taste), _) => taste.slots(),
-            (_, Some(gallery)) => &gallery.slots,
-            _ => &self.slots,
+        layers(match &self.gallery {
+            Some(gallery) => &gallery.slots,
+            None => &self.slots,
         })
     }
 
     /// What is still to be seen of the patches before this one, oldest first.
     pub fn blend(&self) -> Vec<Blend<'_>> {
-        if self.on_stage() {
+        if self.in_gallery() {
             return Vec::new();
         }
         self.changes.blend()
     }
 
-    /// Whether a taste test or the gallery has the whole screen, and the keys.
-    pub fn on_stage(&self) -> bool {
-        self.taste.is_some() || self.gallery.is_some()
+    /// Whether the gallery has the whole screen, and the keys.
+    pub fn in_gallery(&self) -> bool {
+        self.gallery.is_some()
     }
 
-    pub fn tasting(&self) -> bool {
-        self.taste.is_some()
+    pub fn gallery_status(&self) -> Option<String> {
+        self.gallery.as_ref().map(Gallery::status)
     }
 
-    pub fn stage_key(&mut self, key: KeyEvent) -> bool {
-        self.taste_key(key) || self.gallery_key(key)
-    }
-
-    /// The status line can be hidden in the gallery, but the taste test needs it.
-    pub fn stage_status(&self, show: bool) -> Option<String> {
-        let gallery = self.gallery.as_ref().filter(|_| show);
-        let taste = self.taste.as_ref().map(Taste::status);
-        taste.or_else(|| gallery.map(Gallery::status))
+    /// Does something with the same components in an empty rack.
+    pub(super) fn aside<T>(&mut self, run: impl FnOnce(&mut Rack) -> T) -> T {
+        let components = std::mem::take(&mut self.components);
+        let mut other = Rack {
+            components,
+            next_id: self.next_id,
+            rng: self.rng.split(),
+            ..Rack::new()
+        };
+        let result = run(&mut other);
+        self.components = other.components;
+        self.next_id = other.next_id;
+        result
     }
 
     /// Keeps the sources together before the operators, in the order they were.
@@ -927,7 +924,6 @@ impl Rack {
             _ if self.choosing() => return false,
             KeyCode::Char('g') => self.ask(Wish::Surprise),
             KeyCode::Char('v') => self.ask(Wish::Vary),
-            KeyCode::Char('t') => self.start_tasting(),
             KeyCode::Char('b') => {
                 if let Err(e) = self.open_gallery() {
                     self.message = e;
@@ -1002,6 +998,7 @@ impl Rack {
             KeyCode::Char('c') => self.connect_selected(),
             KeyCode::Char('k') => self.lock(self.selected),
             KeyCode::Char('0') | KeyCode::Backspace => self.reset(),
+            KeyCode::Char('r') => self.reset_all(),
             _ => return false,
         }
         true
@@ -1171,9 +1168,28 @@ impl Rack {
 
     /// Puts the selected slider back as it came.
     fn reset(&mut self) {
-        let k = self.knob_at_mut(self.knob);
-        k.link = k.first_link();
-        k.param.value = k.param.default;
+        self.knob_at_mut(self.knob).reset();
+    }
+
+    /// Puts every slider of the selected component back as it came.
+    fn reset_all(&mut self) {
+        let Some(slot) = self.slots.get(self.selected) else {
+            return;
+        };
+        let mut fresh = slot.knobs.clone();
+        fresh.iter_mut().for_each(Knob::reset);
+        let same = |(a, b): (&Knob, &Knob)| {
+            let link = |k: &Knob| k.link.as_ref().map(|l| (l.signal, l.depth));
+            a.param.value == b.param.value && link(a) == link(b)
+        };
+        let title = slot.title.clone();
+        if slot.knobs.iter().zip(&fresh).all(same) {
+            self.message = format!("{title} is as it came");
+            return;
+        }
+        self.remember();
+        self.slots[self.selected].knobs = fresh;
+        self.message = format!("reset {title}; u undoes it");
     }
 }
 

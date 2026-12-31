@@ -61,11 +61,6 @@ impl Store {
         self.folder.join("previous-rack.txt")
     }
 
-    /// Where the taste test keeps its patches and your answers.
-    pub fn taste(&self) -> PathBuf {
-        self.folder.join("taste")
-    }
-
     /// Where a sweep leaves the patches it found.
     pub fn gallery(&self) -> PathBuf {
         self.folder.join("gallery")

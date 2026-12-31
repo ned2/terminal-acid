@@ -196,13 +196,13 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                             if open {
                                 toggle(&mut open, &mut screen, &mut renderer);
                             }
-                        } else if open_before && rack.on_stage() {
+                        } else if open_before && rack.in_gallery() {
                             reopen = true;
                         } else if open_before && !open {
                             toggle(&mut open, &mut screen, &mut renderer);
                         }
                     }
-                    _ if rack.stage_key(key) => {}
+                    _ if rack.gallery_key(key) => {}
                     // Before anything else, or typing a "q" would quit.
                     _ if open && rack.typing() => {
                         rack.key(key);
@@ -268,11 +268,11 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         if !open {
             rack.close_menu();
         }
-        // The taste test and the gallery hide the sidebar, as their patches aren't in it.
-        if rack.on_stage() && open {
+        // The gallery hides the sidebar, as its patches aren't in it.
+        if rack.in_gallery() && open {
             toggle(&mut open, &mut screen, &mut renderer);
             reopen = true;
-        } else if !rack.on_stage() && std::mem::take(&mut reopen) && !open {
+        } else if !rack.in_gallery() && std::mem::take(&mut reopen) && !open {
             toggle(&mut open, &mut screen, &mut renderer);
         }
 
@@ -290,7 +290,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         let levels = analyser.update(&samples, dt);
 
         // Full screen has no status line, unless something needs saying.
-        let needed = rack.error().is_some() || capture.error().is_some() || rack.tasting();
+        let needed = rack.error().is_some() || capture.error().is_some();
         if screen.set_status_row(!full || needed) {
             let (w, h) = screen.picture_size();
             renderer.resize(w, h);
@@ -300,14 +300,14 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         let time = (now - start).as_secs_f32();
         let uniforms = Uniforms::new(size, time, dt, levels, analyser.scroll);
         rack.poll(&mut renderer);
-        rack.grant(&mut renderer);
+        rack.grant();
         rack.update(&levels, time, dt);
         let (layers, blend) = (rack.layers(), rack.blend());
         renderer.frame_rack(&uniforms, &analyser, &layers, blend, &mut pixels)?;
 
         let status = match (show_status, capture.error()) {
             _ if let Some(e) = rack.error() => Some(format!(" shader error: {e}")),
-            _ if rack.on_stage() => rack.stage_status(show_status),
+            _ if rack.in_gallery() => rack.gallery_status().filter(|_| show_status),
             (_, Some(e)) => Some(format!(
                 " {}: {e}  (m to switch source, q to quit)",
                 capture.source.label()
