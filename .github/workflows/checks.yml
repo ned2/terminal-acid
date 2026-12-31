@@ -1,0 +1,32 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # Some tests draw, which needs a GPU; Mesa's Vulkan drivers include one in software.
+      - run: sudo apt-get update && sudo apt-get install -y libpulse-dev mesa-vulkan-drivers
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --release --locked
+
+  # The oldest Rust that Cargo.toml promises.
+  oldest-rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libpulse-dev
+      - run: rustup toolchain install 1.95 --profile minimal
+      - run: cargo +1.95 check --locked

@@ -2,6 +2,9 @@
 name = "terminal-acid"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
+description = "A trippy music visualiser for the terminal, with a modular rack for building your own visuals live"
+repository = "https://github.com/ned2/terminal-acid"
 license = "MIT"
 
 [dependencies]

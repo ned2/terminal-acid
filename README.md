@@ -8,7 +8,7 @@ your own visuals live.
 - Linux with PulseAudio, or PipeWire with its PulseAudio support, and the
   `libpulse` libraries
 - A GPU with a Vulkan driver
-- A recent Rust toolchain
+- Rust 1.95 or later
 - A terminal with 24-bit colour
 
 In terminals that support Kitty graphics, such as Ghostty and Kitty, the picture
