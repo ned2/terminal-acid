@@ -59,7 +59,6 @@ const GROUPS: [Group; 7] = [
             ("e", "controls"),
             ("?", "this list"),
             ("F11", "only the picture"),
-            ("h", "status line"),
             ("q", "quit"),
         ],
     ),

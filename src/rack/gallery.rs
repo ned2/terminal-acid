@@ -122,14 +122,14 @@ impl Rack {
             .collect()
     }
 
-    /// The keys in the gallery. Quitting, sound and the status line still work.
+    /// The keys in the gallery. Quitting and sound still work.
     pub fn gallery_key(&mut self, key: KeyEvent) -> bool {
         let Some(g) = &mut self.gallery else {
             return false;
         };
         let (at, count) = (g.at, g.pictures.len());
         match key.code {
-            KeyCode::Char('q' | 'm' | '+' | '-' | '=' | 'h') => return false,
+            KeyCode::Char('q' | 'm' | '+' | '-' | '=') => return false,
             KeyCode::Esc | KeyCode::Char('b') => self.gallery = None,
             KeyCode::Right | KeyCode::Char(' ' | 'n') => self.look_at((at + 1) % count),
             KeyCode::Left | KeyCode::Char('p') => self.look_at((at + count - 1) % count),

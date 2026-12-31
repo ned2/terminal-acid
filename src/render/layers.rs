@@ -69,7 +69,12 @@ pub struct Layers {
     /// Puts one picture over another.
     mixer: wgpu::RenderPipeline,
     mixer_me: [wgpu::Buffer; MAX_FADES],
-    /// For those two, which have no sliders.
+    /// Copies a picture to one of another shape. Its only slider is the shape of
+    /// the old one.
+    resizer: wgpu::RenderPipeline,
+    resizer_me: wgpu::Buffer,
+    resizer_params: wgpu::Buffer,
+    /// For the first two, which have no sliders.
     no_params: wgpu::Buffer,
     /// What the first component sees underneath.
     black: wgpu::TextureView,
@@ -80,13 +85,16 @@ impl Layers {
         let layout = super::make_layout(&r.device);
         let compile = |part: &str, pass, format| {
             let source = format!(
-                "struct Params {{ unused: f32 }};\nfn part(p: vec2f) -> vec3f {{ return {part}; }}\n"
+                "struct Params {{ aspect: f32 }};\nfn part(p: vec2f) -> vec3f {{ return {part}; }}\n"
             );
             let source = crate::rack::complete(&source);
             compile(&r.device, &layout, &source, pass, format).map_err(anyhow::Error::msg)
         };
         let finish = compile("under(p)", "display", OUTPUT_FORMAT)?;
         let mixer = compile("before(p)", "feedback", FEEDBACK_FORMAT)?;
+        let old =
+            "textureSampleLevel(previous, smp, p / vec2f(params.aspect, 1.0) * 0.5 + 0.5, 0.0).rgb";
+        let resizer = compile(old, "feedback", FEEDBACK_FORMAT)?;
         Ok(Self {
             layout,
             components: HashMap::new(),
@@ -98,6 +106,9 @@ impl Layers {
             finish_me: r.uniform_buffer(size_of::<Me>()),
             mixer,
             mixer_me: std::array::from_fn(|_| r.uniform_buffer(size_of::<Me>())),
+            resizer,
+            resizer_me: r.uniform_buffer(size_of::<Me>()),
+            resizer_params: r.uniform_buffer(size_of::<f32>()),
             no_params: r.uniform_buffer(size_of::<f32>()),
             black: picture(
                 &r.device,
@@ -197,12 +208,6 @@ impl Renderer {
             Some(layers) => layers,
             None => Layers::new(self)?,
         };
-        if layers.size != self.size() {
-            layers.slots.clear();
-            layers.spare.clear();
-            layers.mix = None;
-            layers.size = self.size();
-        }
         let outgoing = blend.iter().flat_map(|b| &b.stack);
         let shown: Vec<u64> = stack.iter().chain(outgoing).map(|l| l.id).collect();
         let gone = layers.slots.extract_if(|id, _| !shown.contains(id));
@@ -210,6 +215,9 @@ impl Renderer {
         layers.spare.truncate(SPARE);
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if layers.size != self.size() {
+            self.resize_layers(&mut layers, &mut encoder);
+        }
         // What there is to see so far, and how much of it the next one leaves.
         let mut old: Option<(wgpu::TextureView, f32)> = None;
         let mut fades = 0;
@@ -218,7 +226,7 @@ impl Renderer {
                 (true, _) | (_, None) => self.draw_stack(&mut layers, &mut encoder, &blend.stack),
                 (false, Some(last)) => match layers.slots.get(&last.id) {
                     Some(slot) => slot.views[slot.current].clone(),
-                    None => continue, // lost in a resize
+                    None => continue, // lost when a component was compiled again
                 },
             };
             let view = self.mix(&mut layers, &mut encoder, view, old, &mut fades);
@@ -236,6 +244,35 @@ impl Renderer {
         super::draw(&mut encoder, &layers.finish, &bind, &output);
         self.layers = Some(layers);
         self.read_back(encoder, pixels)
+    }
+
+    /// Carries the last frames over to the new size, so that trails go on.
+    fn resize_layers(&self, layers: &mut Layers, encoder: &mut wgpu::CommandEncoder) {
+        let (width, height) = std::mem::replace(&mut layers.size, self.size());
+        layers.spare.clear();
+        layers.mix = None;
+        let me = Me {
+            amount: 1.0,
+            phase: 0.0,
+            unused: [0.0; 2],
+        };
+        let aspect = width as f32 / height.max(1) as f32;
+        self.queue
+            .write_buffer(&layers.resizer_me, 0, bytemuck::bytes_of(&me));
+        self.queue
+            .write_buffer(&layers.resizer_params, 0, bytemuck::bytes_of(&aspect));
+        for slot in layers.slots.values_mut() {
+            let views = [(); 2].map(|_| self.new_picture());
+            let bind = self.bind(
+                &layers.layout,
+                &slot.views[slot.current],
+                &layers.resizer_params,
+                (&layers.black, &layers.resizer_me),
+            );
+            super::draw(encoder, &layers.resizer, &bind, &views[0]);
+            slot.views = views;
+            slot.current = 0;
+        }
     }
 
     /// Leaves some of an old picture over a new one.

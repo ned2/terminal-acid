@@ -1,13 +1,12 @@
 //! Puts frames on the terminal, as Kitty graphics or as half blocks.
 
-use std::cmp::Ordering;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, KeyCode};
 use crossterm::{cursor, execute, terminal};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -40,7 +39,7 @@ impl Graphics {
 }
 
 /// Clickable, at the right end of the status line.
-const BUTTONS: &str = "e controls | ? help ";
+const BUTTONS: &str = "e controls | F11 full screen | ? help ";
 
 /// Longest side of a Kitty frame. The terminal scales it up to fit.
 const MAX_SIDE: f32 = 1280.0;
@@ -121,7 +120,7 @@ impl Screen {
     }
 
     /// The key for the button here, if there is one.
-    pub fn button(&self, column: u16, row: u16) -> Option<char> {
+    pub fn button(&self, column: u16, row: u16) -> Option<KeyCode> {
         if !self.status_row || row + 1 != self.rows {
             return None;
         }
@@ -186,13 +185,11 @@ impl Screen {
                     return Ok(false);
                 }
                 self.kitty(&mut out, pixels, width, height)?;
+                if let Some(help) = help {
+                    letters(&mut out, help);
+                }
             }
-            Graphics::Blocks => blocks(&mut out, pixels, width as usize),
-        }
-        if let Some(help) = help {
-            // Blocks fill the background, so letters need the same colour there.
-            let behind = (self.graphics == Graphics::Blocks).then_some((&*pixels, width as usize));
-            letters(&mut out, help, behind);
+            Graphics::Blocks => blocks(&mut out, pixels, width as usize, help),
         }
         for (i, line) in sidebar.iter().enumerate() {
             write!(out, "\x1b[{};{}H{line}", i + 1, self.picture_cols() + 1)?;
@@ -309,15 +306,17 @@ fn restore() {
     let _ = terminal::disable_raw_mode();
 }
 
-/// Which button is this far into `BUTTONS`: the key it starts with.
-fn button_at(x: u16) -> Option<char> {
-    let bar = BUTTONS.find('|')?;
-    let button = match (x as usize).cmp(&bar) {
-        Ordering::Less => &BUTTONS[..bar],
-        Ordering::Equal => return None,
-        Ordering::Greater => BUTTONS[bar + 1..].trim_start(),
-    };
-    button.chars().next()
+/// The key for whatever is this far into `BUTTONS`.
+fn button_at(x: u16) -> Option<KeyCode> {
+    let mut end = 0;
+    let button = BUTTONS.split('|').find(|b| {
+        end += b.len() + 1;
+        (x as usize) < end
+    })?;
+    match button.split_whitespace().next()? {
+        "F11" => Some(KeyCode::F(11)),
+        key => key.chars().next().map(KeyCode::Char),
+    }
 }
 
 /// Darkens the left of the picture, so that letters can be read over it.
@@ -331,38 +330,41 @@ fn dim(pixels: &mut [u8], width: usize, part: usize) {
     }
 }
 
-/// Writes the help over the picture. `behind` is the picture and its width, if
-/// each character covers up two of its pixels.
-fn letters(out: &mut Vec<u8>, help: &Panel, behind: Option<(&[u8], usize)>) {
+/// Writes the help over a picture that is behind the text.
+fn letters(out: &mut Vec<u8>, help: &Panel) {
     for span in &help.spans {
         let (row, column) = (span.row + 1, span.column + 1);
-        let _ = write!(out, "\x1b[{row};{column}H\x1b[0m{}", span.style);
-        for (i, c) in span.text.chars().enumerate() {
-            if let Some((pixels, width)) = behind {
-                let top = (span.row * 2 * width + span.column + i) * 4;
-                let at = |channel| {
-                    let two = [top, top + width * 4].map(|p| pixels.get(p + channel));
-                    two.map(|v| v.copied().unwrap_or(0) as u32)
-                        .iter()
-                        .sum::<u32>()
-                        / 2
-                };
-                let _ = write!(out, "\x1b[48;2;{};{};{}m", at(0), at(1), at(2));
-            }
-            let _ = write!(out, "{c}");
-        }
+        let _ = write!(
+            out,
+            "\x1b[{row};{column}H\x1b[0m{}{}",
+            span.style, span.text
+        );
     }
     out.extend(b"\x1b[0m");
 }
 
-fn blocks(out: &mut Vec<u8>, pixels: &[u8], width: usize) {
+/// Draws two pixels in each character, or a letter of the help on their average.
+/// Adding the letters afterwards would make them flicker in tmux.
+fn blocks(out: &mut Vec<u8>, pixels: &[u8], width: usize, help: Option<&Panel>) {
+    let mut letters = HashMap::new();
+    for span in help.iter().flat_map(|h| &h.spans) {
+        let places = (span.column..).map(|x| (span.row, x));
+        letters.extend(places.zip(span.text.chars().map(|c| (c, span.style))));
+    }
     for (y, rows) in pixels.chunks_exact(width * 4 * 2).enumerate() {
         if y > 0 {
             out.extend(b"\r\n");
         }
         let (top, bottom) = rows.split_at(width * 4);
         let mut last = None;
-        for (t, b) in top.as_chunks::<4>().0.iter().zip(bottom.as_chunks::<4>().0) {
+        let pairs = top.as_chunks::<4>().0.iter().zip(bottom.as_chunks::<4>().0);
+        for (x, (t, b)) in pairs.enumerate() {
+            if let Some((letter, style)) = letters.get(&(y, x)) {
+                let [r, g, b] = [0, 1, 2].map(|i| t[i].midpoint(b[i]));
+                let _ = write!(out, "{style}\x1b[48;2;{r};{g};{b}m{letter}\x1b[0m");
+                last = None;
+                continue;
+            }
             // Only send colours when they change: far less for tmux to parse.
             if last != Some((t, b)) {
                 let _ = write!(
@@ -412,15 +414,24 @@ mod tests {
             }],
         };
         let mut out = Vec::new();
-        super::letters(&mut out, &help, Some((&pixels, 4)));
+        super::blocks(&mut out, &pixels, 4, Some(&help));
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("\x1b[1;2H") && text.contains("48;2;84;84;84m?"));
+        assert!(text.contains("▀\x1b[48;2;84;84;84m?\x1b[0m\x1b[38"));
     }
 
     #[test]
     fn buttons_are_where_they_are_drawn() {
-        let keys = [0, 9, 11, 13, 18].map(super::button_at);
-        assert_eq!(keys, [Some('e'), Some('e'), None, Some('?'), Some('?')]);
+        use super::{BUTTONS, KeyCode, button_at};
+        let at = |text| button_at(BUTTONS.find(text).unwrap() as u16);
+        for text in ["e controls", "controls"] {
+            assert_eq!(at(text), Some(KeyCode::Char('e')));
+        }
+        for text in ["F11", "screen"] {
+            assert_eq!(at(text), Some(KeyCode::F(11)));
+        }
+        for text in ["? help", "help"] {
+            assert_eq!(at(text), Some(KeyCode::Char('?')));
+        }
     }
 
     #[test]

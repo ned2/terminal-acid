@@ -32,7 +32,6 @@ It opens with whatever you had last time. To start with something else, use
 | `e` | open or close the controls |
 | `m` | switch between microphone and system audio |
 | `+` `-` | sensitivity |
-| `h` | hide the status line |
 | `F11` | full screen: only the picture, until `F11` or `esc` |
 | `q` | quit |
 

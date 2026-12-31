@@ -415,6 +415,55 @@ impl Targets {
 mod tests {
     use super::*;
 
+    #[test]
+    fn trails_survive_a_resize() {
+        let mut r = Renderer::new(64, 36).unwrap();
+        // Draws a spot right of the middle once, then only remembers it.
+        let source = "struct Params { unused: f32 };
+            fn part(p: vec2f) -> vec3f {
+                let spot = step(length(p - vec2f(0.8, 0.0)), 0.3) * me.phase;
+                return before(p) + spot;
+            }";
+        r.load_component("spot", &crate::rack::complete(source))
+            .unwrap();
+        let frame = |r: &mut Renderer, phase| {
+            let levels = Levels {
+                bass: 0.0,
+                mid: 0.0,
+                treble: 0.0,
+                beat: 0.0,
+                beats: 0.0,
+            };
+            let size = r.size();
+            let u = Uniforms::new(size, 0.0, 0.01, levels, 0.0);
+            let layer = Layer {
+                id: 1,
+                component: "spot",
+                amount: 1.0,
+                phase,
+                params: vec![0.0],
+            };
+            let mut pixels = Vec::new();
+            r.frame_layers(&u, &Analyser::new(), &[layer], &mut pixels)
+                .unwrap();
+            // How bright it is at a point, given as in the shaders.
+            move |x: f32| {
+                let half = size.1 as f32 / 2.0;
+                let column = (size.0 as f32 / 2.0 + x * half) as usize;
+                pixels[(size.1 as usize / 2 * size.0 as usize + column) * 4]
+            }
+        };
+        let _ = frame(&mut r, 1.0);
+        // Wider, narrower, and taller, as when a sidebar or full screen comes and goes.
+        for (width, height) in [(110, 36), (110, 40), (70, 36)] {
+            r.resize(width, height);
+            for _ in 0..2 {
+                let at = frame(&mut r, 0.0);
+                assert!(at(0.8) > 150 && at(0.0) < 10, "{width} by {height}");
+            }
+        }
+    }
+
     /// Needs a GPU, or a software Vulkan driver.
     #[test]
     fn broken_shaders_are_reported() {

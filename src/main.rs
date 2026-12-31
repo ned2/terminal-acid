@@ -47,7 +47,7 @@ Keys: shift with an arrow  select a component    space  bring it in or out
       s  save a patch   l  load one   b  look through the gallery
       e  open or close the controls    ?  show all the keys
       m  switch between microphone and system audio
-      +/-  sensitivity    h  hide the status line    q  quit
+      +/-  sensitivity    q  quit
       F11  full screen: only the picture, until F11 or esc
 
 Edits in src/shaders show up as soon as you save, and a new file in
@@ -167,7 +167,6 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     let mut next = start;
     let mut samples = vec![0.0; BUFFER];
     let mut pixels = Vec::new();
-    let mut show_status = true;
     let mut quit = false;
     let mut reopen = false;
     // Whether the picture has the whole screen, and the sidebar was open before.
@@ -188,7 +187,16 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     break;
                 }
             }
-            match event::read()? {
+            let mut event = event::read()?;
+            // A click on a button is the same as its key, but isn't typed into a name.
+            if let Event::Mouse(mouse) = event
+                && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && !(open && rack.typing())
+                && let Some(key) = screen.button(mouse.column, mouse.row)
+            {
+                event = Event::Key(key.into());
+            }
+            match event {
                 Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         quit = true
@@ -255,21 +263,10 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     }
                     KeyCode::Char('+' | '=') => analyser.gain = (analyser.gain * 1.25).min(8.0),
                     KeyCode::Char('-') => analyser.gain = (analyser.gain / 1.25).max(0.125),
-                    KeyCode::Char('h') => show_status = !show_status,
                     _ => {}
                 },
                 Event::Mouse(mouse) => {
-                    let pressed = mouse.kind == MouseEventKind::Down(MouseButton::Left);
-                    let button = screen
-                        .button(mouse.column, mouse.row)
-                        .filter(|_| pressed && show_status);
-                    if button == Some('?') {
-                        if !rack.in_gallery() {
-                            toggle_help(&mut help, &mut open, &mut screen, &mut renderer);
-                        }
-                    } else if button.is_some() {
-                        toggle(&mut open, &mut screen, &mut renderer);
-                    } else if open {
+                    if open {
                         let x = mouse.column as i32 - (screen.cols as i32 - rack::WIDTH as i32);
                         rack.mouse(mouse, x, screen.picture_rows());
                     }
@@ -326,15 +323,14 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         let (layers, blend) = (rack.layers(), rack.blend());
         renderer.frame_rack(&uniforms, &analyser, &layers, blend, &mut pixels)?;
 
-        let status = match (show_status, capture.error()) {
+        let status = match capture.error() {
             _ if let Some(e) = rack.error() => Some(format!(" shader error: {e}")),
-            _ if rack.in_gallery() => rack.gallery_status().filter(|_| show_status),
-            (_, Some(e)) => Some(format!(
+            _ if rack.in_gallery() => rack.gallery_status(),
+            Some(e) => Some(format!(
                 " {}: {e}  (m to switch source, q to quit)",
                 capture.source.label()
             )),
-            (false, None) => None,
-            (true, None) => Some(format!(
+            None => Some(format!(
                 " {} | bass {} mid {} treble {} beat {} | gain {:.2} | {shown_fps:.0} fps",
                 capture.source.label(),
                 meter(levels.bass),
