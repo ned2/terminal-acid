@@ -1,6 +1,7 @@
 mod audio;
 mod beat;
 mod config;
+mod help;
 mod rack;
 mod render;
 mod screen;
@@ -44,7 +45,7 @@ their sliders to the music.
 Keys: shift with an arrow  select a component    space  bring it in or out
       g  surprise me    v  vary it    u  undo
       s  save a patch   l  load one   b  look through the gallery
-      e  open or close the controls, which show the other keys
+      e  open or close the controls    ?  show all the keys
       m  switch between microphone and system audio
       +/-  sensitivity    h  hide the status line    q  quit
       F11  full screen: only the picture, until F11 or esc
@@ -151,7 +152,8 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     let mut screen = Screen::open(options.graphics)?;
     // Whether the sidebar is showing.
     let mut open = false;
-    toggle(&mut open, &mut screen, &mut renderer);
+    let (w, h) = screen.picture_size();
+    renderer.resize(w, h);
 
     // Blocks cost far more bytes per frame than Kitty graphics.
     let fps = if options.graphics == Graphics::Kitty {
@@ -171,6 +173,9 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     // Whether the picture has the whole screen, and the sidebar was open before.
     let mut full = false;
     let mut open_before = false;
+    // The list of keys, and whether that was showing before.
+    let mut help = false;
+    let mut help_before = false;
     let (mut shown, mut shown_since, mut shown_fps) = (0u32, start, 0.0);
 
     loop {
@@ -192,14 +197,18 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     KeyCode::F(11) if !(open && rack.typing()) => {
                         full = !full;
                         if full {
+                            help_before = std::mem::take(&mut help);
                             open_before = open || std::mem::take(&mut reopen);
                             if open {
                                 toggle(&mut open, &mut screen, &mut renderer);
                             }
-                        } else if open_before && rack.in_gallery() {
-                            reopen = true;
-                        } else if open_before && !open {
-                            toggle(&mut open, &mut screen, &mut renderer);
+                        } else {
+                            help |= help_before;
+                            if open_before && rack.in_gallery() {
+                                reopen = true;
+                            } else if open_before && !open {
+                                toggle(&mut open, &mut screen, &mut renderer);
+                            }
                         }
                     }
                     _ if rack.gallery_key(key) => {}
@@ -217,11 +226,16 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     KeyCode::Esc if open && rack.choosing() => {
                         rack.key(key);
                     }
+                    KeyCode::Char('?') => {
+                        toggle_help(&mut help, &mut open, &mut screen, &mut renderer)
+                    }
+                    KeyCode::Esc if help => help = false,
                     KeyCode::Char('e') => toggle(&mut open, &mut screen, &mut renderer),
                     KeyCode::Esc if open => toggle(&mut open, &mut screen, &mut renderer),
                     _ if open && rack.key(key) => {}
                     KeyCode::Esc if full => {
                         full = false;
+                        help = help_before;
                         if open_before {
                             toggle(&mut open, &mut screen, &mut renderer);
                         }
@@ -246,7 +260,14 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 },
                 Event::Mouse(mouse) => {
                     let pressed = mouse.kind == MouseEventKind::Down(MouseButton::Left);
-                    if pressed && show_status && screen.on_button(mouse.column, mouse.row) {
+                    let button = screen
+                        .button(mouse.column, mouse.row)
+                        .filter(|_| pressed && show_status);
+                    if button == Some('?') {
+                        if !rack.in_gallery() {
+                            toggle_help(&mut help, &mut open, &mut screen, &mut renderer);
+                        }
+                    } else if button.is_some() {
                         toggle(&mut open, &mut screen, &mut renderer);
                     } else if open {
                         let x = mouse.column as i32 - (screen.cols as i32 - rack::WIDTH as i32);
@@ -314,7 +335,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             )),
             (false, None) => None,
             (true, None) => Some(format!(
-                " {} | bass {} mid {} treble {} beat {} | gain {:.2} | {shown_fps:.0} fps | space in/out  g surprise  v vary  u undo  m source  +/- gain  F11 full screen  q quit",
+                " {} | bass {} mid {} treble {} beat {} | gain {:.2} | {shown_fps:.0} fps",
                 capture.source.label(),
                 meter(levels.bass),
                 meter(levels.mid),
@@ -328,7 +349,18 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         } else {
             Vec::new()
         };
-        if screen.show(&pixels, size.0, size.1, &sidebar, status.as_deref())? {
+        help &= !open || help_fits(&screen);
+        // The gallery has keys of its own, in the status line.
+        let panel = (help && !rack.in_gallery())
+            .then(|| help::layout(screen.picture_rows(), screen.picture_cols()).0);
+        if screen.show(
+            &mut pixels,
+            size.0,
+            size.1,
+            &sidebar,
+            panel.as_ref(),
+            status.as_deref(),
+        )? {
             shown += 1;
         }
         let window = shown_since.elapsed().as_secs_f32();
@@ -337,6 +369,10 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             (shown, shown_since) = (0, now);
         }
     }
+}
+
+fn help_fits(screen: &Screen) -> bool {
+    help::layout(screen.picture_rows(), screen.picture_cols()).1
 }
 
 /// The sidebar needs space for itself and a picture worth looking at.
@@ -349,6 +385,14 @@ fn toggle(open: &mut bool, screen: &mut Screen, renderer: &mut Renderer) {
     screen.set_sidebar(if *open { rack::WIDTH } else { 0 });
     let (w, h) = screen.picture_size();
     renderer.resize(w, h);
+}
+
+fn toggle_help(help: &mut bool, open: &mut bool, screen: &mut Screen, renderer: &mut Renderer) {
+    *help = !*help;
+    // If there isn't space for both, the last one asked for stays.
+    if *help && *open && !help_fits(screen) {
+        toggle(open, screen, renderer);
+    }
 }
 
 /// A one-character level meter; the middle is the recent average.

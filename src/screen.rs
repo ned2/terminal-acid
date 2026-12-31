@@ -1,5 +1,6 @@
 //! Puts frames on the terminal, as Kitty graphics or as half blocks.
 
+use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Write};
@@ -10,6 +11,8 @@ use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
 use crossterm::{cursor, execute, terminal};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
+
+use crate::help::Panel;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Graphics {
@@ -37,10 +40,13 @@ impl Graphics {
 }
 
 /// Clickable, at the right end of the status line.
-const BUTTON: &str = "[e controls]";
+const BUTTONS: &str = "e controls | ? help ";
 
 /// Longest side of a Kitty frame. The terminal scales it up to fit.
 const MAX_SIDE: f32 = 1280.0;
+/// How much of the picture shows through the help, and the grey over the rest.
+const THROUGH: f32 = 0.25;
+const GREY: f32 = 28.0;
 /// Frames the terminal may have waiting before we drop new ones.
 const MAX_PENDING: usize = 2;
 
@@ -52,6 +58,8 @@ pub struct Screen {
     sidebar: u16,
     /// Whether the last row is kept for the status line.
     status_row: bool,
+    /// The help that is on the screen now.
+    help: Option<Panel>,
     clear: bool,
     frame: u64,
     /// Files sent to the terminal, which deletes each one once it is read.
@@ -68,6 +76,7 @@ impl Screen {
             rows: 0,
             sidebar: 0,
             status_row: true,
+            help: None,
             clear: false,
             frame: 0,
             pending: VecDeque::new(),
@@ -107,12 +116,16 @@ impl Screen {
         changed
     }
 
-    fn picture_cols(&self) -> u16 {
+    pub fn picture_cols(&self) -> u16 {
         self.cols.saturating_sub(self.sidebar).max(1)
     }
 
-    pub fn on_button(&self, column: u16, row: u16) -> bool {
-        self.status_row && row + 1 == self.rows && column + BUTTON.len() as u16 >= self.cols
+    /// The key for the button here, if there is one.
+    pub fn button(&self, column: u16, row: u16) -> Option<char> {
+        if !self.status_row || row + 1 != self.rows {
+            return None;
+        }
+        button_at((column + BUTTONS.len() as u16).checked_sub(self.cols)?)
     }
 
     /// Rows for the picture: all but the status line.
@@ -141,12 +154,25 @@ impl Screen {
     /// Shows a frame. Returns false if the terminal is behind and it was dropped.
     pub fn show(
         &mut self,
-        pixels: &[u8],
+        pixels: &mut [u8],
         width: u32,
         height: u32,
         sidebar: &[String],
+        help: Option<&Panel>,
         status: Option<&str>,
     ) -> io::Result<bool> {
+        if self.help.as_ref() != help {
+            self.help = help.cloned();
+            self.clear = true; // or old letters would stay behind the picture
+        }
+        if let Some(help) = help {
+            let part = help.width as f32 / self.picture_cols() as f32;
+            dim(
+                pixels,
+                width as usize,
+                (width as f32 * part).round() as usize,
+            );
+        }
         let mut out = Vec::new();
         // Synchronized update: the terminal applies it all at once.
         out.extend(b"\x1b[?2026h\x1b[H");
@@ -163,6 +189,11 @@ impl Screen {
             }
             Graphics::Blocks => blocks(&mut out, pixels, width as usize),
         }
+        if let Some(help) = help {
+            // Blocks fill the background, so letters need the same colour there.
+            let behind = (self.graphics == Graphics::Blocks).then_some((&*pixels, width as usize));
+            letters(&mut out, help, behind);
+        }
         for (i, line) in sidebar.iter().enumerate() {
             write!(out, "\x1b[{};{}H{line}", i + 1, self.picture_cols() + 1)?;
         }
@@ -170,9 +201,9 @@ impl Screen {
             write!(out, "\x1b[{};1H\x1b[0m\x1b[K", self.rows)?;
         }
         if let Some(status) = status.filter(|_| self.status_row) {
-            let room = (self.cols as usize).saturating_sub(BUTTON.len());
+            let room = (self.cols as usize).saturating_sub(BUTTONS.len());
             let status: String = status.chars().take(room.saturating_sub(1)).collect();
-            write!(out, "\x1b[2m{status:<room$}\x1b[0;7m{BUTTON}\x1b[0m")?;
+            write!(out, "\x1b[2m{status:<room$}{BUTTONS}\x1b[0m")?;
         }
         out.extend(b"\x1b[?2026l");
         let mut stdout = io::stdout().lock();
@@ -203,9 +234,11 @@ impl Screen {
             .write_all(pixels)?;
         // Two image ids take turns, so the old frame stays until the new one is up.
         let (id, old) = (1 + self.frame % 2, 1 + (self.frame + 1) % 2);
+        // Behind the letters of the help, which have no background of their own.
+        let z = if self.help.is_some() { -1 } else { 0 };
         write!(
             out,
-            "\x1b_Ga=T,q=2,f=32,t=t,s={width},v={height},i={id},c={},r={},C=1;{}\x1b\\\x1b_Ga=d,d=I,i={old},q=2\x1b\\",
+            "\x1b_Ga=T,q=2,f=32,t=t,s={width},v={height},i={id},c={},r={},z={z},C=1;{}\x1b\\\x1b_Ga=d,d=I,i={old},q=2\x1b\\",
             self.picture_cols(),
             self.picture_rows(),
             base64(path.to_str().unwrap().as_bytes()),
@@ -276,6 +309,52 @@ fn restore() {
     let _ = terminal::disable_raw_mode();
 }
 
+/// Which button is this far into `BUTTONS`: the key it starts with.
+fn button_at(x: u16) -> Option<char> {
+    let bar = BUTTONS.find('|')?;
+    let button = match (x as usize).cmp(&bar) {
+        Ordering::Less => &BUTTONS[..bar],
+        Ordering::Equal => return None,
+        Ordering::Greater => BUTTONS[bar + 1..].trim_start(),
+    };
+    button.chars().next()
+}
+
+/// Darkens the left of the picture, so that letters can be read over it.
+fn dim(pixels: &mut [u8], width: usize, part: usize) {
+    for row in pixels.chunks_exact_mut(width * 4) {
+        for pixel in row[..part.min(width) * 4].as_chunks_mut::<4>().0 {
+            for c in &mut pixel[..3] {
+                *c = (*c as f32 * THROUGH + GREY * (1.0 - THROUGH)) as u8;
+            }
+        }
+    }
+}
+
+/// Writes the help over the picture. `behind` is the picture and its width, if
+/// each character covers up two of its pixels.
+fn letters(out: &mut Vec<u8>, help: &Panel, behind: Option<(&[u8], usize)>) {
+    for span in &help.spans {
+        let (row, column) = (span.row + 1, span.column + 1);
+        let _ = write!(out, "\x1b[{row};{column}H\x1b[0m{}", span.style);
+        for (i, c) in span.text.chars().enumerate() {
+            if let Some((pixels, width)) = behind {
+                let top = (span.row * 2 * width + span.column + i) * 4;
+                let at = |channel| {
+                    let two = [top, top + width * 4].map(|p| pixels.get(p + channel));
+                    two.map(|v| v.copied().unwrap_or(0) as u32)
+                        .iter()
+                        .sum::<u32>()
+                        / 2
+                };
+                let _ = write!(out, "\x1b[48;2;{};{};{}m", at(0), at(1), at(2));
+            }
+            let _ = write!(out, "{c}");
+        }
+    }
+    out.extend(b"\x1b[0m");
+}
+
 fn blocks(out: &mut Vec<u8>, pixels: &[u8], width: usize) {
     for (y, rows) in pixels.chunks_exact(width * 4 * 2).enumerate() {
         if y > 0 {
@@ -317,6 +396,33 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn help_shows_the_picture_through() {
+        let mut pixels = [255; 4 * 2 * 4]; // four wide, one row of characters
+        super::dim(&mut pixels, 4, 2);
+        assert_eq!(pixels[4..8], [84, 84, 84, 255]);
+        assert_eq!(pixels[8..12], [255; 4]);
+        let help = crate::help::Panel {
+            width: 2,
+            spans: vec![crate::help::Span {
+                row: 0,
+                column: 1,
+                style: "",
+                text: "?",
+            }],
+        };
+        let mut out = Vec::new();
+        super::letters(&mut out, &help, Some((&pixels, 4)));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\x1b[1;2H") && text.contains("48;2;84;84;84m?"));
+    }
+
+    #[test]
+    fn buttons_are_where_they_are_drawn() {
+        let keys = [0, 9, 11, 13, 18].map(super::button_at);
+        assert_eq!(keys, [Some('e'), Some('e'), None, Some('?'), Some('?')]);
+    }
+
     #[test]
     fn base64_matches_rfc_4648() {
         for (raw, want) in [

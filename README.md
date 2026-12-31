@@ -28,6 +28,7 @@ It opens with whatever you had last time. To start with something else, use
 
 | Key | |
 |---|---|
+| `?` | show or hide the list of keys |
 | `e` | open or close the controls |
 | `m` | switch between microphone and system audio |
 | `+` `-` | sensitivity |
@@ -62,7 +63,7 @@ different. **Patch fade**, under Global in the sidebar, sets how many seconds th
 takes; at 0 it changes at once. The old patch plays on while it fades, even if you
 change again before it has gone.
 
-The rest are shown in the sidebar. Settings and patches are kept in
+Press `?` for the rest. Settings and patches are kept in
 `~/.config/terminal-acid/`.
 
 ## The gallery

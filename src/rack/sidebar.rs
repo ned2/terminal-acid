@@ -19,16 +19,7 @@ const HALF: usize = WIDTH as usize / 2;
 /// Up to here in its column, a click on a component switches it in or out.
 const SWITCH: i32 = 3;
 
-const HELP: [&str; 8] = [
-    " shift ↑↓←→ or tab pick   space in or out",
-    " a add   x remove   [ ] move",
-    " ↑↓ slider   ←→ change   ctrl ←→ faster",
-    " 0 reset slider   r reset all its sliders",
-    " g surprise me   v vary it   k lock this",
-    " u undo  U redo  s save  l load  e hide",
-    " c connect to the music   , . how much",
-    " b gallery   F11 full screen",
-];
+/// The keys for the menus. The others are on the help panel.
 const PICK_HELP: [&str; 1] = [" ↑↓ ←→   enter/1-9 add   esc cancel"];
 const PATCH_HELP: [&str; 2] = [" ↑↓ enter/1-9 load   esc cancel", " n rename   x delete"];
 const NAME_HELP: [&str; 1] = [" enter when done   esc cancel"];
@@ -67,7 +58,7 @@ impl Rack {
                 let own = self.knobs() - self.shared.len();
                 let mut list: Vec<Row> = (0..self.knobs()).map(Row::Knob).collect();
                 list.insert(own, Row::Global);
-                (list, self.knob + usize::from(self.knob >= own), &HELP)
+                (list, self.knob + usize::from(self.knob >= own), &[])
             }
             Menu::Add(at) => {
                 let list = columns(self.choices(true), self.choices(false), Row::Picks);
@@ -438,8 +429,8 @@ mod tests {
     fn every_line_fits_at_any_height() {
         let mut r = rack();
         assert!(
-            HELP.iter()
-                .chain(&PICK_HELP)
+            PICK_HELP
+                .iter()
                 .chain(&PATCH_HELP)
                 .chain(&NAME_HELP)
                 .all(|h| h.chars().count() <= WIDTH as usize)
@@ -526,7 +517,7 @@ mod tests {
         );
         mouse(&mut r, left, -4, 1); // outside
         // The waveform has seven sliders, and the global ones are at the bottom.
-        let end = 40 - HELP.len() - 1;
+        let end = 40 - 1;
         let expected = [
             Row::Blank,
             Row::Global,
