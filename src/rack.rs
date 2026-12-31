@@ -348,7 +348,7 @@ impl Rack {
     pub fn load() -> Self {
         let mut rack = Self::new();
         rack.refresh(Path::new(FOLDER));
-        rack.store = panel::config_folder().map(Store::new);
+        rack.store = crate::config::folder().map(Store::new);
         rack
     }
 

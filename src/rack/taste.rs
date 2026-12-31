@@ -10,8 +10,8 @@ use std::time::{Instant, SystemTime};
 
 use crossterm::event::{KeyCode, KeyEvent};
 
-use super::patches::write;
 use super::{Rack, Slot};
+use crate::config::write;
 use crate::render::Renderer;
 
 /// Questions in a round.

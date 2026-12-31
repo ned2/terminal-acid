@@ -6,10 +6,11 @@
 //! size = 0.70, beat +0.3
 //! ```
 
-use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::path::PathBuf;
+use std::fs;
 
 use super::{Link, MAX_SLOTS, Menu, Rack, Signal};
+use crate::config::write;
 
 pub const MAX_NAME: usize = 30;
 
@@ -69,14 +70,6 @@ impl Store {
         names.sort_by_key(|n| n.to_lowercase());
         names
     }
-}
-
-/// Writes the whole file or nothing, so a crash can't leave half a patch.
-pub(super) fn write(path: &Path, text: &str) -> io::Result<()> {
-    fs::create_dir_all(path.parent().expect("patches are in a folder"))?;
-    let partial = path.with_extension(format!("{}.partial", std::process::id()));
-    fs::write(&partial, text)?;
-    fs::rename(&partial, path)
 }
 
 /// Names become file names, so some characters can't be used.

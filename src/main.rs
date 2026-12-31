@@ -1,22 +1,26 @@
 mod audio;
 mod beat;
+mod config;
 mod effects;
 mod panel;
 mod rack;
 mod render;
 mod screen;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use audio::{Analyser, BUFFER, Capture, Levels, Source};
 use effects::Effects;
 use panel::Panel;
 use rack::Rack;
 use render::{Renderer, Uniforms};
-use screen::{Graphics, Screen};
+use screen::{Graphics, Screen, Wait};
 
 const HELP: &str = "\
 terminal-acid: a music visualiser for the terminal
@@ -152,6 +156,11 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
     let mut travelled = 0.0;
     let mut capture = Capture::start(options.source);
     let mut analyser = Analyser::new();
+    // Being killed, or the window closing, quits like the q key does.
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGTERM, SIGHUP, SIGINT] {
+        signal_hook::flag::register(signal, stop.clone())?;
+    }
     let mut screen = Screen::open(options.graphics)?;
     let (w, h) = screen.picture_size();
     renderer.resize(w, h);
@@ -178,7 +187,15 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
 
     loop {
         let showing = effects.name().to_owned();
-        while event::poll(next.saturating_duration_since(Instant::now()))? {
+        while !stop.load(Ordering::Relaxed) {
+            match screen::wait(next.saturating_duration_since(Instant::now()))? {
+                Wait::Input => {}
+                Wait::Nothing => break,
+                Wait::Closed => {
+                    quit = true;
+                    break;
+                }
+            }
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => quit = true,
@@ -285,7 +302,7 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
         } else {
             rack.set_beat_threshold(panel.beat_threshold());
         }
-        if quit {
+        if quit || stop.load(Ordering::Relaxed) {
             return Ok(()); // only now, so that the last change isn't lost
         }
         analyser.beats.margin = panel.beat_threshold();

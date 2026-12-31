@@ -2,11 +2,14 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
+use std::time::Duration;
 
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
 use crossterm::{cursor, execute, terminal};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Graphics {
@@ -50,6 +53,10 @@ pub struct Screen {
 impl Screen {
     pub fn open(graphics: Graphics) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
+        // From here on, dropping this puts the terminal back, even on an error.
+        let mut screen = Self {
+            graphics, cols: 0, rows: 0, sidebar: 0, clear: false, frame: 0, pending: VecDeque::new(),
+        };
         execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide, EnableMouseCapture)?;
         // Leave the alternate screen first, or a panic message is lost with it.
         let default_hook = std::panic::take_hook();
@@ -57,8 +64,8 @@ impl Screen {
             restore();
             default_hook(info);
         }));
-        let (cols, rows) = terminal::size()?;
-        Ok(Self { graphics, cols, rows, sidebar: 0, clear: false, frame: 0, pending: VecDeque::new() })
+        (screen.cols, screen.rows) = terminal::size()?;
+        Ok(screen)
     }
 
     pub fn resized(&mut self) -> io::Result<()> {
@@ -159,13 +166,41 @@ impl Screen {
 impl Drop for Screen {
     fn drop(&mut self) {
         if self.graphics == Graphics::Kitty {
-            print!("\x1b_Ga=d,d=A,q=2\x1b\\");
+            // The terminal may be gone already, and `print!` would panic.
+            let _ = write!(io::stdout(), "\x1b_Ga=d,d=A,q=2\x1b\\");
         }
         restore();
         for path in &self.pending {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+pub enum Wait {
+    Input,
+    Nothing,
+    /// The terminal has gone away.
+    Closed,
+}
+
+/// Waits for a key, the mouse or a resize. Unlike `event::poll`, it notices when
+/// the terminal is closed; crossterm 0.29 would then loop for ever.
+pub fn wait(timeout: Duration) -> io::Result<Wait> {
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
+        return Ok(if event::poll(timeout)? { Wait::Input } else { Wait::Nothing });
+    }
+    let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+    let time = Timespec { tv_sec: timeout.as_secs() as _, tv_nsec: timeout.subsec_nanos() as _ };
+    match poll(&mut fds, Some(&time)) {
+        // A signal, such as the one for a resize, which crossterm looks into.
+        Ok(_) | Err(Errno::INTR) => {}
+        Err(e) => return Err(e.into()),
+    }
+    if fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR) {
+        return Ok(Wait::Closed);
+    }
+    Ok(if event::poll(Duration::ZERO)? { Wait::Input } else { Wait::Nothing })
 }
 
 fn restore() {

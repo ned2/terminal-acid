@@ -13,6 +13,8 @@ libpulse-simple-binding = "2.29.0"
 png = "0.18.1"
 pollster = "1.0.3"
 realfft = "3.5.1"
+rustix = { version = "1", default-features = false, features = ["std", "event"] }
+signal-hook = "0.4.7"
 wgpu = "31.0.1"
 
 # Keep our own code quick in debug builds, and dependencies fully optimised.

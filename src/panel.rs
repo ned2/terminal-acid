@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::{env, fs, io};
+use std::{fs, io};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+use crate::config;
 
 pub const WIDTH: u16 = 42;
 /// The shader's parameter buffer holds this many numbers.
@@ -380,8 +382,7 @@ impl Panel {
     fn write_saved(&self) -> io::Result<()> {
         let path = settings_path().ok_or_else(|| io::Error::other("no home folder"))?;
         let text: String = self.saved.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
-        fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(&path, text)
+        config::write(&path, &text)
     }
 }
 
@@ -398,15 +399,8 @@ fn save_values(saved: &mut BTreeMap<String, f32>, prefix: &str, params: &[Param]
     }
 }
 
-/// Where settings and patches are kept.
-pub fn config_folder() -> Option<PathBuf> {
-    let set = |name| env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let config = set("XDG_CONFIG_HOME").or_else(|| Some(set("HOME")?.join(".config")))?;
-    Some(config.join("terminal-acid"))
-}
-
 fn settings_path() -> Option<PathBuf> {
-    Some(config_folder()?.join("params.txt"))
+    Some(config::folder()?.join("params.txt"))
 }
 
 pub fn load_saved() -> BTreeMap<String, f32> {
