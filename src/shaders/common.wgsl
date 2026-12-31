@@ -42,6 +42,7 @@ struct Uniforms {
 @group(0) @binding(3) var smp: sampler;
 @group(0) @binding(4) var<uniform> params: Params;
 @group(0) @binding(5) var<storage, read> bands: array<f32, BANDS * HISTORY>;
+@group(0) @binding(8) var glyph_sheet: texture_2d<f32>;
 
 struct Varying {
     @builtin(position) position: vec4f,
@@ -101,6 +102,22 @@ fn hash(p: vec2f) -> f32 {
     var q = fract(p * vec2f(0.1031, 0.1030));
     q += dot(q, q.yx + 33.33);
     return fract((q.x + q.y) * q.x);
+}
+
+// Symbols, in sets of 32: runes, alchemy and planets, hieroglyphs, cuneiform,
+// geometry and maths, and the terminal's own. These must match tools/glyphs.py,
+// which makes the picture that holds them.
+const SYMBOLS: i32 = 192;
+const SYMBOLS_IN_SET: i32 = 32;
+
+// How far `at` is from the edge of a symbol: negative inside it. The symbol is
+// about 1.5 wide or high, with its middle at 0. Mixing two symbols melts one into
+// the other.
+fn glyph(which: i32, at: vec2f) -> f32 {
+    let inside = clamp(at, vec2f(-0.989), vec2f(0.989)); // not into the next one
+    let cell = vec2f(f32(which % 16), f32(which / 16));
+    let uv = (cell + inside * 0.5 + 0.5) / vec2f(16.0, 12.0);
+    return textureSampleLevel(glyph_sheet, smp, uv, 0.0).r - 0.5 + length(at - inside);
 }
 
 // The waveform, x from 0 to 1. Roughly -1 to 1.

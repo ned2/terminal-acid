@@ -355,7 +355,7 @@ impl Renderer {
             &self.device,
             layout,
             buffers,
-            &self.sampler,
+            &self.fixed,
             previous,
             Some(rack),
         )

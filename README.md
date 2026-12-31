@@ -83,6 +83,10 @@ as you save, and a new file in `effects/` or `components/` is picked up while th
 program runs. `component.wgsl` explains how a component works, and
 `components/twist.wgsl` is a short example.
 
+Any shader can draw the symbols of the Glyphs source with `glyph()`. They come
+from the [Noto fonts](https://fonts.google.com/noto), and `tools/glyphs.py` picks
+which ones.
+
 ## Licence
 
 [MIT](LICENSE)

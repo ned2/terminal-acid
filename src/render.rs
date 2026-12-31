@@ -48,6 +48,12 @@ impl Uniforms {
     }
 }
 
+/// What every shader can read, and never changes.
+struct Fixed {
+    sampler: wgpu::Sampler,
+    glyphs: wgpu::TextureView,
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -58,7 +64,7 @@ pub struct Renderer {
     wave: wgpu::Buffer,
     params: wgpu::Buffer,
     spectrum: wgpu::Buffer,
-    sampler: wgpu::Sampler,
+    fixed: Fixed,
     targets: Targets,
     /// Set up when the rack is first used.
     layers: Option<layers::Layers>,
@@ -123,11 +129,14 @@ impl Renderer {
             ..Default::default()
         });
 
+        let glyphs = load_glyphs(&device, &queue)?;
+        let fixed = Fixed { sampler, glyphs };
+
         let targets = Targets::new(
             &device,
             &layout,
             [&uniforms, &wave, &params, &spectrum],
-            &sampler,
+            &fixed,
             width,
             height,
         );
@@ -142,7 +151,7 @@ impl Renderer {
             wave,
             params,
             spectrum,
-            sampler,
+            fixed,
             targets,
             layers: None,
         })
@@ -153,7 +162,7 @@ impl Renderer {
             &self.device,
             &self.layout,
             [&self.uniforms, &self.wave, &self.params, &self.spectrum],
-            &self.sampler,
+            &self.fixed,
             width,
             height,
         )
@@ -313,14 +322,42 @@ fn make_layout(device: &wgpu::Device, rack: bool) -> wgpu::BindGroupLayout {
             5,
             buffer(wgpu::BufferBindingType::Storage { read_only: true }),
         ),
+        entry(8, texture),
         entry(6, texture),
         entry(7, buffer(wgpu::BufferBindingType::Uniform)),
     ];
-    let used = if rack { &entries[..] } else { &entries[..6] };
+    let used = if rack { &entries[..] } else { &entries[..7] };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries: used,
     })
+}
+
+/// The symbols that shaders can draw. See tools/glyphs.py.
+fn load_glyphs(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<wgpu::TextureView> {
+    let file = include_bytes!("shaders/glyphs.png");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info()?;
+    let mut pixels = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .context("the glyphs are too big")?
+    ];
+    let info = reader.next_frame(&mut pixels)?;
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+    let format = wgpu::TextureFormat::R8Unorm;
+    let sheet = picture(device, info.width, info.height, format, usage);
+    queue.write_texture(
+        sheet.as_image_copy(),
+        &pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(info.width),
+            rows_per_image: None,
+        },
+        sheet.size(),
+    );
+    Ok(sheet.create_view(&Default::default()))
 }
 
 fn make_buffer(device: &wgpu::Device, size: usize, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -363,7 +400,7 @@ fn bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     buffers: [&wgpu::Buffer; 4],
-    sampler: &wgpu::Sampler,
+    fixed: &Fixed,
     previous: &wgpu::TextureView,
     rack: Option<(&wgpu::TextureView, &wgpu::Buffer)>,
 ) -> wgpu::BindGroup {
@@ -383,7 +420,7 @@ fn bind_group(
         },
         wgpu::BindGroupEntry {
             binding: 3,
-            resource: wgpu::BindingResource::Sampler(sampler),
+            resource: wgpu::BindingResource::Sampler(&fixed.sampler),
         },
         wgpu::BindGroupEntry {
             binding: 4,
@@ -392,6 +429,10 @@ fn bind_group(
         wgpu::BindGroupEntry {
             binding: 5,
             resource: spectrum.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 8,
+            resource: wgpu::BindingResource::TextureView(&fixed.glyphs),
         },
     ];
     if let Some((under, me)) = rack {
@@ -534,7 +575,7 @@ impl Targets {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         buffers: [&wgpu::Buffer; 4],
-        sampler: &wgpu::Sampler,
+        fixed: &Fixed,
         width: u32,
         height: u32,
     ) -> Self {
@@ -546,7 +587,7 @@ impl Targets {
             texture(FEEDBACK_FORMAT, usage).create_view(&Default::default())
         });
         let binds =
-            [0, 1].map(|i: usize| bind_group(device, layout, buffers, sampler, &views[i], None));
+            [0, 1].map(|i: usize| bind_group(device, layout, buffers, fixed, &views[i], None));
         let padded_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),

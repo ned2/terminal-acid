@@ -661,6 +661,21 @@ mod tests {
     }
 
     #[test]
+    fn every_set_of_glyphs_shows_and_moves() {
+        let (mut r, mut renderer) = rack("glyphs");
+        let mut pictures = std::collections::BTreeSet::new();
+        for set in 0..=6 {
+            r.slots[0].knobs[1].param.set(set as f32);
+            for count in [1.0, 7.0, 40.0] {
+                r.slots[0].knobs[2].param.set(count);
+                let film = audition(&mut renderer, &r.slots, GLIMPSE, &|| true);
+                let film = film.unwrap_or_else(|e| panic!("{set}, {count}: {e:?}"));
+                assert!(pictures.insert(film.last().unwrap().clone()), "{set}");
+            }
+        }
+    }
+
+    #[test]
     fn the_test_sound_has_two_beats_a_second() {
         let mut analyser = Analyser::new();
         let mut samples = vec![0.0; BUFFER];

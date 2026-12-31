@@ -28,7 +28,7 @@ use patches::{Entry, Store};
 use taste::Taste;
 
 const GLUE: &str = include_str!("shaders/component.wgsl");
-const BUILT_IN: [(&str, &str); 16] = [
+const BUILT_IN: [(&str, &str); 17] = [
     ("waveform", include_str!("shaders/components/waveform.wgsl")),
     (
         "equaliser",
@@ -46,6 +46,7 @@ const BUILT_IN: [(&str, &str); 16] = [
     ),
     ("terrain", include_str!("shaders/components/terrain.wgsl")),
     ("orb", include_str!("shaders/components/orb.wgsl")),
+    ("glyphs", include_str!("shaders/components/glyphs.wgsl")),
     // Each operator works on what the ones before it made: tiles folded by the
     // kaleidoscope look better than a tiled kaleidoscope, for example.
     ("tile", include_str!("shaders/components/tile.wgsl")),
@@ -469,12 +470,13 @@ impl Rack {
     fn in_order(&self) -> Vec<String> {
         // Backdrops and solid things go first, or they would hide the others.
         // Components of your own follow the sources or operators here.
-        const ORDER: [&str; 8] = [
+        const ORDER: [&str; 9] = [
             "starfield",
             "terrain",
             "orb",
             "hexagons",
             "cube",
+            "glyphs",
             "waveform",
             "equaliser",
             "shockwave",
