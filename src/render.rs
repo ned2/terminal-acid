@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::audio::{Analyser, Levels, SPECTRUM_BANDS, SPECTRUM_HISTORY, WAVE_POINTS};
 use crate::panel::MAX_PARAMS;
-pub use layers::{Blend, From, Layer};
+pub use layers::{Blend, Layer, MAX_FADES};
 
 const FEEDBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

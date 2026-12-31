@@ -591,7 +591,7 @@ impl Rack {
                     c.working = Some(whole.clone());
                     self.shaders += 1;
                     // Its sliders may have changed, so old states no longer fit.
-                    self.changes.outgoing = None;
+                    self.changes.outgoing.clear();
                     self.undo.clear();
                     self.redo.clear();
                     self.slots
@@ -638,7 +638,7 @@ impl Rack {
             knob.update(levels, time, dt);
         }
         if self.on_stage() {
-            self.changes.outgoing = None;
+            self.changes.outgoing.clear();
         }
         self.changes
             .update(dt, |slots| advance(slots, levels, time, dt));
@@ -670,9 +670,12 @@ impl Rack {
         })
     }
 
-    /// What is still to be seen of the patch before this one.
-    pub fn blend(&self) -> Option<Blend<'_>> {
-        self.changes.blend().filter(|_| !self.on_stage())
+    /// What is still to be seen of the patches before this one, oldest first.
+    pub fn blend(&self) -> Vec<Blend<'_>> {
+        if self.on_stage() {
+            return Vec::new();
+        }
+        self.changes.blend()
     }
 
     /// Whether a taste test or the gallery has the whole screen, and the keys.

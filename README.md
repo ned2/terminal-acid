@@ -57,7 +57,8 @@ a slow wave.
 
 A new patch fades in over the old one, or the sliders glide if nothing else is
 different. **Patch fade**, under Global in the sidebar, sets how many seconds that
-takes; at 0 it changes at once.
+takes; at 0 it changes at once. The old patch plays on while it fades, even if you
+change again before it has gone.
 
 The rest are shown in the sidebar. Settings and patches are kept in
 `~/.config/terminal-acid/`.

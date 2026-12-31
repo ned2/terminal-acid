@@ -22,27 +22,17 @@ pub struct Layer<'a> {
 /// Room for the components of the next patch.
 const SPARE: usize = 6;
 
-/// Another picture that the rack is fading away from.
+/// How many fades can go on at once.
+pub const MAX_FADES: usize = 12;
+
+/// An earlier patch, which the rack is fading away from.
 pub struct Blend<'a> {
-    pub from: From<'a>,
-    /// How much of it is left, from 1 to 0.
+    pub stack: Vec<Layer<'a>>,
+    /// Otherwise the last picture of its last layer stays as it is.
+    pub plays: bool,
+    /// How much is left of it and all before it, from 1 to 0, once the next one
+    /// is over it.
     pub left: f32,
-}
-
-pub enum From<'a> {
-    Stack(Vec<Layer<'a>>),
-    /// The picture as it was in the last frame before this number first came.
-    Still(u64),
-}
-
-/// The pictures for a fade.
-struct Mix {
-    /// The last frame, before it was made ready for the screen.
-    mixed: wgpu::TextureView,
-    still: wgpu::TextureView,
-    number: u64,
-    /// Whether the last frame was mixed.
-    drawn: bool,
 }
 
 /// Must match `Me` in component.wgsl.
@@ -70,14 +60,15 @@ pub struct Layers {
     /// Used before, or made in advance. Getting memory during a fade would make
     /// the picture stutter.
     spare: Vec<Slot>,
-    mix: Option<Mix>,
+    /// Fades go back and forth between these.
+    mix: Option<[wgpu::TextureView; 2]>,
     size: (u32, u32),
     /// Copies the last layer to the screen.
     finish: Pipelines,
     finish_me: wgpu::Buffer,
     /// Puts one picture over another.
     mixer: Pipelines,
-    mixer_me: wgpu::Buffer,
+    mixer_me: [wgpu::Buffer; MAX_FADES],
     /// What the first component sees underneath.
     black: wgpu::TextureView,
 }
@@ -103,7 +94,7 @@ impl Layers {
             finish,
             finish_me: r.uniform_buffer(size_of::<Me>()),
             mixer,
-            mixer_me: r.uniform_buffer(size_of::<Me>()),
+            mixer_me: std::array::from_fn(|_| r.uniform_buffer(size_of::<Me>())),
             black: picture(
                 &r.device,
                 1,
@@ -161,25 +152,25 @@ impl Renderer {
         stack: &[Layer],
         pixels: &mut Vec<u8>,
     ) -> Result<()> {
-        self.draw_layers(uniforms, audio, stack, None, pixels)
+        self.draw_layers(uniforms, audio, stack, Vec::new(), pixels)
     }
 
-    /// The same, but with some of another picture left over it. Gets ready for
-    /// more of these fades, too.
+    /// The same, but with something left of earlier patches, oldest first. Gets
+    /// ready for more of these fades, too.
     pub fn frame_rack(
         &mut self,
         uniforms: &Uniforms,
         audio: &Analyser,
         stack: &[Layer],
-        blend: Option<Blend>,
+        blend: Vec<Blend>,
         pixels: &mut Vec<u8>,
     ) -> Result<()> {
-        let fading = blend.is_some();
+        let fading = !blend.is_empty();
         self.draw_layers(uniforms, audio, stack, blend, pixels)?;
         // One at a time, as each takes a moment.
         if let Some(mut layers) = self.layers.take() {
             if layers.mix.is_none() {
-                layers.mix = Some(self.new_mix());
+                layers.mix = Some([(); 2].map(|_| self.new_picture()));
             } else if !fading && layers.spare.len() < SPARE {
                 layers.spare.push(self.new_slot());
             }
@@ -193,7 +184,7 @@ impl Renderer {
         uniforms: &Uniforms,
         audio: &Analyser,
         stack: &[Layer],
-        blend: Option<Blend>,
+        blend: Vec<Blend>,
         pixels: &mut Vec<u8>,
     ) -> Result<()> {
         self.upload(uniforms, audio);
@@ -207,60 +198,29 @@ impl Renderer {
             layers.mix = None;
             layers.size = self.size();
         }
-        let outgoing: &[Layer] = match &blend {
-            Some(Blend {
-                from: From::Stack(outgoing),
-                ..
-            }) => outgoing,
-            _ => &[],
-        };
-        let gone = layers
-            .slots
-            .extract_if(|id, _| !stack.iter().chain(outgoing).any(|l| l.id == *id));
+        let outgoing = blend.iter().flat_map(|b| &b.stack);
+        let shown: Vec<u64> = stack.iter().chain(outgoing).map(|l| l.id).collect();
+        let gone = layers.slots.extract_if(|id, _| !shown.contains(id));
         layers.spare.extend(gone.map(|(_, slot)| slot));
         layers.spare.truncate(SPARE);
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut picture = self.draw_stack(&mut layers, &mut encoder, stack);
-        match blend {
-            None => {
-                if let Some(mix) = &mut layers.mix {
-                    mix.drawn = false;
-                }
-            }
-            Some(blend) => {
-                let old = match blend.from {
-                    From::Stack(old) => Some(self.draw_stack(&mut layers, &mut encoder, &old)),
-                    From::Still(number) => layers.mix.as_mut().filter(|m| m.drawn).map(|m| {
-                        if m.number != number {
-                            m.number = number;
-                            std::mem::swap(&mut m.mixed, &mut m.still);
-                        }
-                        m.still.clone()
-                    }),
-                };
-                // After a resize there is no still, and then the fade is over.
-                if let Some(old) = old {
-                    let mix = layers.mix.get_or_insert_with(|| self.new_mix());
-                    mix.drawn = true;
-                    let me = Me {
-                        amount: blend.left,
-                        phase: 0.0,
-                        unused: [0.0; 2],
-                    };
-                    self.queue
-                        .write_buffer(&layers.mixer_me, 0, bytemuck::bytes_of(&me));
-                    let bind = self.bind(
-                        &layers.layout,
-                        &old,
-                        &self.params,
-                        (&picture, &layers.mixer_me),
-                    );
-                    super::draw(&mut encoder, &layers.mixer.feedback, &bind, &mix.mixed);
-                    picture = mix.mixed.clone();
-                }
-            }
+        // What there is to see so far, and how much of it the next one leaves.
+        let mut old: Option<(wgpu::TextureView, f32)> = None;
+        let mut fades = 0;
+        for blend in &blend {
+            let view = match (blend.plays, blend.stack.last()) {
+                (true, _) | (_, None) => self.draw_stack(&mut layers, &mut encoder, &blend.stack),
+                (false, Some(last)) => match layers.slots.get(&last.id) {
+                    Some(slot) => slot.views[slot.current].clone(),
+                    None => continue, // lost in a resize
+                },
+            };
+            let view = self.mix(&mut layers, &mut encoder, view, old, &mut fades);
+            old = Some((view, blend.left));
         }
+        let picture = self.draw_stack(&mut layers, &mut encoder, stack);
+        let picture = self.mix(&mut layers, &mut encoder, picture, old, &mut fades);
         let bind = self.bind(
             &layers.layout,
             &picture,
@@ -271,6 +231,35 @@ impl Renderer {
         super::draw(&mut encoder, &layers.finish.display, &bind, &output);
         self.layers = Some(layers);
         self.read_back(encoder, pixels)
+    }
+
+    /// Leaves some of an old picture over a new one.
+    fn mix(
+        &self,
+        layers: &mut Layers,
+        encoder: &mut wgpu::CommandEncoder,
+        new: wgpu::TextureView,
+        old: Option<(wgpu::TextureView, f32)>,
+        fades: &mut usize,
+    ) -> wgpu::TextureView {
+        let Some((old, left)) = old else { return new };
+        let Some(me) = layers.mixer_me.get(*fades) else {
+            return new;
+        };
+        let amount = Me {
+            amount: left,
+            phase: 0.0,
+            unused: [0.0; 2],
+        };
+        self.queue.write_buffer(me, 0, bytemuck::bytes_of(&amount));
+        let pictures = layers
+            .mix
+            .get_or_insert_with(|| [(); 2].map(|_| self.new_picture()));
+        let into = &pictures[*fades % 2]; // `old` may be the other
+        *fades += 1;
+        let bind = self.bind(&layers.layout, &old, &self.params, (&new, me));
+        super::draw(encoder, &layers.mixer.feedback, &bind, into);
+        into.clone()
     }
 
     /// Draws the layers in turn, and returns the picture they make.
@@ -323,15 +312,6 @@ impl Renderer {
         let usage = wgpu::TextureUsages::TEXTURE_BINDING;
         picture(&self.device, width, height, FEEDBACK_FORMAT, usage)
             .create_view(&Default::default())
-    }
-
-    fn new_mix(&self) -> Mix {
-        Mix {
-            mixed: self.new_picture(),
-            still: self.new_picture(),
-            number: 0,
-            drawn: false,
-        }
     }
 
     fn new_slot(&self) -> Slot {

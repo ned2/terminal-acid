@@ -4,64 +4,83 @@
 
 use super::evolve::Moment;
 use super::{FADE_TIME, Rack, Slot, layers, smooth};
-use crate::render::{Blend, From};
+use crate::render::{Blend, MAX_FADES};
 
 /// Patches that follow each other faster than this many seconds would flash...
 const RUSH: f32 = 0.35;
 /// ...so those always fade for at least this long.
 const RUSHED_FADE: f32 = 0.75;
-/// The picture that is making way for the current patch.
+
+/// How many old patches play on at once. Each has to be drawn...
+const PLAYING: usize = 2;
+/// ...and how many can be seen at all.
+const SEEN: usize = MAX_FADES;
+
+/// A patch that is making way for the one after it.
 pub struct Outgoing {
-    from: Leaving,
+    slots: Vec<Slot>,
+    /// Otherwise it shows its last picture, and only has the slot that drew it.
+    plays: bool,
     passed: f32,
     over: f32,
 }
 
-enum Leaving {
-    /// The old patch, which plays on.
-    Playing(Vec<Slot>),
-    /// The picture as it was when another fade was cut short. Each has its own
-    /// number. So there are never more than two patches to draw.
-    Still(u64),
+impl Outgoing {
+    /// How much of it, and of all before it, the next patch leaves to be seen.
+    fn left(&self) -> f32 {
+        1.0 - smooth(self.passed / self.over)
+    }
+
+    fn stop(&mut self) {
+        self.plays = false;
+        let last = self.slots.iter().rposition(|s| s.fade > 0.0);
+        self.slots = last
+            .map(|i| self.slots.swap_remove(i))
+            .into_iter()
+            .collect();
+    }
 }
 
 /// What it takes to follow changes.
 pub struct Changes {
-    pub outgoing: Option<Outgoing>,
+    /// Oldest first. Each fades into the next, and the last into the current
+    /// patch.
+    pub outgoing: Vec<Outgoing>,
     /// Seconds since the last one.
     since: f32,
-    stills: u64,
 }
 
 impl Changes {
     pub fn new() -> Self {
         Self {
-            outgoing: None,
+            outgoing: Vec::new(),
             since: f32::MAX,
-            stills: 0,
         }
     }
 
-    pub fn update(&mut self, dt: f32, advance: impl FnOnce(&mut [Slot])) {
+    pub fn update(&mut self, dt: f32, mut advance: impl FnMut(&mut [Slot])) {
         self.since += dt;
-        let Some(o) = &mut self.outgoing else { return };
-        o.passed += dt;
-        if o.passed >= o.over {
-            self.outgoing = None;
-        } else if let Leaving::Playing(slots) = &mut o.from {
-            advance(slots);
+        for o in &mut self.outgoing {
+            o.passed += dt;
+        }
+        // Whatever is before a finished fade can't be seen either.
+        if let Some(i) = self.outgoing.iter().rposition(|o| o.passed >= o.over) {
+            self.outgoing.drain(..=i);
+        }
+        for o in self.outgoing.iter_mut().filter(|o| o.plays) {
+            advance(&mut o.slots);
         }
     }
 
-    pub fn blend(&self) -> Option<Blend<'_>> {
-        let o = self.outgoing.as_ref()?;
-        Some(Blend {
-            from: match &o.from {
-                Leaving::Playing(slots) => From::Stack(layers(slots)),
-                Leaving::Still(number) => From::Still(*number),
-            },
-            left: 1.0 - smooth(o.passed / o.over),
-        })
+    pub fn blend(&self) -> Vec<Blend<'_>> {
+        self.outgoing
+            .iter()
+            .map(|o| Blend {
+                stack: layers(&o.slots),
+                plays: o.plays,
+                left: o.left(),
+            })
+            .collect()
     }
 }
 
@@ -113,22 +132,54 @@ impl Rack {
 }
 
 impl Changes {
-    fn fade_from(&mut self, playing: Vec<Slot>, over: f32) {
-        let from = match self.outgoing.take() {
-            _ if over <= 0.0 => return,
-            None => Leaving::Playing(playing),
+    fn fade_from(&mut self, slots: Vec<Slot>, over: f32) {
+        if over <= 0.0 {
+            self.outgoing.clear();
+            return;
+        }
+        match self.outgoing.last_mut() {
             // Nothing of the patch in between was ever drawn.
-            Some(o) if o.passed == 0.0 => o.from,
-            Some(_) => {
-                self.stills += 1;
-                Leaving::Still(self.stills)
+            Some(o) if o.passed == 0.0 => o.over = over,
+            _ => self.outgoing.push(Outgoing {
+                slots,
+                plays: true,
+                passed: 0.0,
+                over,
+            }),
+        }
+        if self.outgoing.iter().filter(|o| o.plays).count() > PLAYING {
+            let i = self.faintest(|o| o.plays);
+            self.outgoing[i].stop();
+        }
+        if self.outgoing.len() > SEEN {
+            let i = self.faintest(|o| !o.plays);
+            let gone = self.outgoing.remove(i);
+            // The one before it now fades into the one after it.
+            if i > 0 {
+                let before = &mut self.outgoing[i - 1];
+                (before.passed, before.over) = (gone.passed, gone.over);
             }
+        }
+    }
+
+    /// The one that makes up the least of the picture.
+    fn faintest(&self, which: impl Fn(&Outgoing) -> bool) -> usize {
+        let share = |i: usize| {
+            let covers = if i == 0 {
+                1.0
+            } else {
+                1.0 - self.outgoing[i - 1].left()
+            };
+            self.outgoing[i..]
+                .iter()
+                .map(Outgoing::left)
+                .product::<f32>()
+                * covers
         };
-        self.outgoing = Some(Outgoing {
-            from,
-            passed: 0.0,
-            over,
-        });
+        (0..self.outgoing.len())
+            .filter(|i| which(&self.outgoing[*i]))
+            .min_by(|a, b| share(*a).total_cmp(&share(*b)))
+            .unwrap_or(0)
     }
 }
 
@@ -184,11 +235,12 @@ mod tests {
     }
 
     fn left(r: &Rack) -> Option<f32> {
-        r.blend().map(|b| b.left)
+        r.blend().last().map(|b| b.left)
     }
 
-    fn is_still(r: &Rack) -> bool {
-        matches!(r.blend().unwrap().from, From::Still(_))
+    /// Which of the old patches play on, oldest first.
+    fn plays(r: &Rack) -> Vec<bool> {
+        r.blend().iter().map(|b| b.plays).collect()
     }
 
     #[test]
@@ -205,13 +257,13 @@ mod tests {
             let from = r.slots[1].knobs[1].live;
             r.change(to, true);
             run(&mut r, 0.5);
-            assert!(r.blend().is_none(), "one stack is enough");
+            assert!(r.blend().is_empty(), "one stack is enough");
             let behind = (4.0 - r.slots[1].knobs[1].live) / (4.0 - from);
             assert!(after_half.contains(&behind), "{fade}: {behind}");
             // The same trails go on, and undo is just as smooth.
             assert!(r.layers().iter().map(|l| l.id).eq(ids));
             r.go_back();
-            assert!(r.blend().is_none());
+            assert!(r.blend().is_empty());
         }
     }
 
@@ -230,10 +282,14 @@ mod tests {
             run(&mut r, 1.0);
             assert!((left(&r).unwrap() - 0.5).abs() < 0.02);
             // Both play at full strength, and share nothing.
-            let Some(From::Stack(outgoing)) = r.blend().map(|b| b.from) else {
-                panic!("the old patch should play on")
-            };
-            assert!(outgoing.iter().map(|l| l.id).eq(old.iter().copied()));
+            assert_eq!(plays(&r), [true]);
+            assert!(
+                r.blend()[0]
+                    .stack
+                    .iter()
+                    .map(|l| l.id)
+                    .eq(old.iter().copied())
+            );
             assert_eq!(r.layers().len(), count);
             assert!(
                 r.layers()
@@ -241,36 +297,107 @@ mod tests {
                     .all(|l| l.amount == 1.0 && !old.contains(&l.id))
             );
             run(&mut r, 1.1);
-            assert!(r.blend().is_none());
+            assert!(r.blend().is_empty());
         }
         r.go_back();
-        assert!(r.blend().is_some() && r.to_text().contains("[twist] on"));
+        assert!(!r.blend().is_empty() && r.to_text().contains("[twist] on"));
     }
 
     #[test]
-    fn interrupted_fades_go_on_from_a_still() {
+    fn patches_play_on_when_the_next_change_comes_early() {
         let mut r = rack("cube", 2.0);
-        for (i, name) in ["orb", "terrain", "hexagons"].iter().enumerate() {
+        for name in ["orb", "terrain"] {
             let to = patch(&mut r, name);
             r.change(to, true);
-            assert_eq!((is_still(&r), left(&r)), (i > 0, Some(1.0)));
             run(&mut r, 0.5);
         }
-        // Two at once: the first was never seen, so the still stays the same.
-        let to = patch(&mut r, "orb");
-        r.change(to, true);
-        let to = patch(&mut r, "cube");
-        r.change(to, true);
-        assert_eq!(r.changes.stills, 3);
+        assert_eq!(plays(&r), [true, true]);
+        let phases =
+            |r: &Rack| -> Vec<f32> { r.blend().iter().map(|b| b.stack[0].phase).collect() };
+        let before = phases(&r);
+        run(&mut r, 0.1);
+        assert!(phases(&r).iter().zip(&before).all(|(a, b)| a != b));
+        // Each keeps its own time.
+        run(&mut r, 0.95);
+        assert_eq!(plays(&r), [true]);
+        assert_eq!(r.blend()[0].stack[0].component, "orb");
+        run(&mut r, 0.5);
+        assert!(r.blend().is_empty());
+    }
+
+    #[test]
+    fn only_the_faintest_stop_when_changes_come_fast() {
+        let mut r = rack("cube,twist", 8.0);
+        for i in 0..40 {
+            let to = patch(&mut r, ["orb,twist", "terrain,twist"][i % 2]);
+            r.change(to, true);
+            assert!(plays(&r).iter().filter(|p| **p).count() <= PLAYING);
+            assert!(r.blend().len() <= SEEN);
+            run(&mut r, 0.1);
+        }
+        let blend = r.blend();
+        assert!(
+            blend
+                .iter()
+                .all(|b| b.stack.len() == if b.plays { 2 } else { 1 })
+        );
+        assert!(
+            blend
+                .iter()
+                .all(|b| b.stack.last().unwrap().component == "twist")
+        );
+    }
+
+    #[test]
+    fn a_patch_that_was_never_drawn_leaves_nothing() {
+        let mut r = rack("cube", 2.0);
+        for name in ["orb", "terrain"] {
+            let to = patch(&mut r, name);
+            r.change(to, true);
+        }
+        assert_eq!(r.blend().len(), 1);
+        assert_eq!(r.blend()[0].stack[0].component, "cube");
         // Sliders of the new patch act at once, and the fade goes on.
         run(&mut r, 1.0);
         r.slots[0].knobs[1].link = None;
         let max = r.slots[0].knobs[1].param.max;
         r.slots[0].knobs[1].param.set(max);
         r.update(&Levels::default(), 0.0, DT);
-        assert!(r.slots[0].knobs[1].live == max && is_still(&r));
+        assert!(r.slots[0].knobs[1].live == max && !r.blend().is_empty());
         // What is saved is the new patch alone.
-        assert!(r.to_text().starts_with("[cube] on") && !r.to_text().contains("orb"));
+        assert!(r.to_text().starts_with("[terrain] on") && !r.to_text().contains("orb"));
+    }
+
+    /// Neither a new change nor a patch that stops may make the picture jump.
+    #[test]
+    fn the_picture_carries_on_through_every_change() {
+        let mut renderer = Renderer::new(SMALL.0, SMALL.1).unwrap();
+        let analyser = Analyser::new();
+        let mut r = rack("orb,colour", 3.0);
+        r.compile(&mut renderer);
+        let mut last: Vec<u8> = Vec::new();
+        let mut most = [0.0f32; 2];
+        for i in 0..400 {
+            let changes = i > 30 && i % 25 == 0;
+            if changes {
+                let names = ["waveform", "orb,colour", "hexagons", "cube,twist"];
+                let to = patch(&mut r, names[i / 25 % 4]);
+                r.change(to, false);
+            }
+            r.update(&Levels::default(), 0.0, DT);
+            let u = Uniforms::new(SMALL, 0.0, DT, Levels::default(), 0.0, 0.0);
+            let mut pixels = Vec::new();
+            renderer
+                .frame_rack(&u, &analyser, &r.layers(), r.blend(), &mut pixels)
+                .unwrap();
+            if i > 30 {
+                let differ = pixels.iter().zip(&last).map(|(a, b)| a.abs_diff(*b) as f32);
+                let mean = differ.sum::<f32>() / pixels.len() as f32;
+                most[changes as usize] = most[changes as usize].max(mean);
+            }
+            last = pixels;
+        }
+        assert!(most[1] > 0.0 && most[1] < most[0] * 1.5, "{most:?}");
     }
 
     #[test]
@@ -278,15 +405,15 @@ mod tests {
         let mut r = rack("cube", 0.0);
         let to = patch(&mut r, "orb");
         r.change(to, true);
-        assert!(r.blend().is_none() && r.layers().len() == 1);
+        assert!(r.blend().is_empty() && r.layers().len() == 1);
         run(&mut r, 0.1);
         let to = patch(&mut r, "cube");
         r.change(to, true);
-        assert!(r.blend().is_some());
+        assert!(!r.blend().is_empty());
         run(&mut r, 1.0);
         let to = patch(&mut r, "orb");
         r.change(to, true);
-        assert!(r.blend().is_none());
+        assert!(r.blend().is_empty());
     }
 
     /// A new patch gets the GPU's pictures from an old one, which must not show.
