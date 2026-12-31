@@ -39,8 +39,8 @@ It opens with whatever you had last time. To start with something else, use
 
 The rack is a stack of components. **Sources** draw something, such as a cube or
 a starfield. **Operators** change the picture so far, such as a kaleidoscope or
-zoom trails. Most sliders can follow the music: the bass, mid, treble or beat, or
-a slow wave.
+zoom trails. Most sliders can follow the music: the bass, mid, treble or beat, how
+hard each beat hits, the drops, or a slow wave.
 
 | Key | |
 |---|---|
@@ -63,11 +63,16 @@ different. **Patch fade**, under Global in the sidebar, sets how many seconds th
 takes; at 0 it changes at once. The old patch plays on while it fades, even if you
 change again before it has gone.
 
-In auto mode, the patch changes on the first beat after 20 seconds. **Auto every**
-and **Auto timing**, also under Global, set the time and whether to wait for a
-beat. Any change of your own starts the time again. A change on a beat
-hits at once, with only a short ghost of the old patch. Set **Patch fade** to 0 for
-a clean cut.
+It starts in auto mode, where the music picks the moment for the next surprise: a
+drop, or a beat that hits hard enough. The longer it has been, the less hard that
+has to be. **Auto pace** sets how soon it settles for less, or keeps it to drops
+only. Press `A` to have it vary the patch instead, or to switch it off. These
+changes hit at once, with only a short ghost of the old patch. Set **Patch fade** to
+0 for a clean cut.
+
+A drop is when the bass has been away for a few seconds and comes back with a bang.
+In the status line, `drop ○` means that one may be coming, and `drop ●` that it has
+just come.
 
 Press `?` for the rest. Settings and patches are kept in
 `~/.config/terminal-acid/`.

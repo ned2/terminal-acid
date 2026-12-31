@@ -1,22 +1,27 @@
-//! Auto mode: changes the patch by itself every so often, as if `g` or `v` had
-//! been pressed.
+//! Auto mode: changes the patch by itself, as if `g` or `v` had been pressed. The
+//! music picks the moment: a drop, or a beat that is strong enough. The longer it
+//! has been, the less strong that has to be.
 
 use super::ideas::Wish;
-use super::{AUTO, AUTO_EVERY, AUTO_TIMING, Rack};
+use super::{AUTO, AUTO_PACE, Rack};
 use crate::audio::Levels;
 
-/// The positions of the slider for the mode, and the one for the timing.
+/// The positions of the slider for the mode, and the one for the pace.
 pub const MODES: [&str; 3] = ["off", "surprise", "vary"];
-pub const TIMINGS: [&str; 2] = ["beat", "fixed"];
-/// Seconds to wait for a beat, or quiet music would never change.
-const PATIENCE: f32 = 10.0;
+pub const PACES: [&str; 4] = ["drops", "calm", "medium", "busy"];
+/// For each pace, the seconds until an ordinary beat is enough.
+const SETTLES: [f32; 4] = [f32::INFINITY, 110.0, 50.0, 14.0];
+/// How strong a beat has to be right after a change, which none is, and in the
+/// end. An ordinary one is 0.5.
+const BAR: (f32, f32) = (1.15, 0.45);
+/// A drop this soon after a change is the beat that caused it.
+const SAME_BEAT: f32 = 0.3;
 
 #[derive(Default)]
 pub struct Auto {
     /// Seconds since the patch last changed in any way.
     passed: f32,
     mode: usize,
-    beats: f32,
 }
 
 impl Auto {
@@ -46,41 +51,38 @@ impl Rack {
         self.choosing() || self.dragging.is_some()
     }
 
-    /// Counts down, and asks for a change when it is time.
-    pub(super) fn run_auto(&mut self, levels: &Levels, dt: f32) {
-        let beat = levels.beats > self.auto.beats;
-        self.auto.beats = levels.beats;
+    /// How strong a beat has to be to change the patch now.
+    fn bar(&self) -> f32 {
+        let settled = self.auto.passed / SETTLES[self.setting(AUTO_PACE)];
+        BAR.0 + (BAR.1 - BAR.0) * settled.min(1.0)
+    }
+
+    /// Asks for a change if this is the moment. Call it just before `grant`, so
+    /// that the change comes on the beat and not after it.
+    pub fn run_auto(&mut self, levels: &Levels, dt: f32) {
         let mode = self.setting(AUTO);
         if std::mem::replace(&mut self.auto.mode, mode) != mode {
             self.auto.restart();
         }
         let Some(wish) = self.auto_wish() else { return };
-        if self.auto_paused() || self.wish.is_some() {
+        if self.auto_paused() || self.in_gallery() || self.wish.is_some() {
             return;
         }
         self.auto.passed += dt;
-        let late = self.auto.passed - self.shared[AUTO_EVERY].param.value;
-        let waits = TIMINGS[self.setting(AUTO_TIMING)] == "beat";
-        // Without an idea at hand, the change would come after the beat.
-        let on_beat = waits && beat && self.has_idea(wish);
-        if late >= 0.0 && (on_beat || !waits || late >= PATIENCE) {
+        let dropped = levels.drop == 1.0 && self.auto.passed > SAME_BEAT;
+        // Without an idea at hand, the change would come too late.
+        if (dropped || levels.strike >= self.bar()) && self.has_idea(wish) {
             self.auto.restart(); // even if nothing comes of it
             self.ask(wish);
-            self.changes.on_beat = on_beat;
+            self.changes.on_beat = true;
         }
     }
 
     /// For the status line.
     pub fn auto_status(&self) -> String {
-        let left = self.shared[AUTO_EVERY].param.value - self.auto.passed;
-        let when = match self.auto_wish() {
-            None => String::new(),
-            Some(_) if self.auto_paused() => " paused".into(),
-            Some(_) if self.wish.is_some() => " now".into(),
-            Some(_) if left <= 0.0 => " on beat".into(),
-            Some(_) => format!(" {:.0}s", left.ceil()),
-        };
-        format!("auto {}{when}", MODES[self.setting(AUTO)])
+        let paused = self.auto_wish().is_some() && self.auto_paused();
+        let paused = if paused { " paused" } else { "" };
+        format!("auto {}{paused}", MODES[self.setting(AUTO)])
     }
 }
 
@@ -109,79 +111,89 @@ mod tests {
         assert!(r.play(key) || r.key(key));
     }
 
-    /// Runs until something is asked for, and says when that was.
-    fn wait(r: &mut Rack, beats: impl Fn(f32) -> f32) -> Option<(f32, Wish)> {
-        for i in 1..=400 {
-            let time = i as f32 * DT;
-            let levels = Levels {
-                bass: 0.0,
-                mid: 0.0,
-                treble: 0.0,
-                beat: 0.0,
-                beats: beats(time),
-            };
-            r.run_auto(&levels, DT);
+    fn beat(strike: f32) -> Levels {
+        Levels {
+            strike,
+            ..Levels::default()
+        }
+    }
+
+    /// Plays beats of one strength, two a second, until something is asked for.
+    /// Returns when that was.
+    fn wait(r: &mut Rack, strike: f32) -> Option<f32> {
+        r.auto.restart();
+        for i in 1..=1500 {
+            let now = i % 5 == 0;
+            r.run_auto(&beat(if now { strike } else { 0.0 }), DT);
             if let Some(wish) = r.wish.take() {
-                return Some((time, wish));
+                assert!(now && r.changes.on_beat && Some(wish) == r.auto_wish());
+                return Some(i as f32 * DT);
             }
         }
         None
     }
 
-    fn near(found: Option<(f32, Wish)>, time: f32, wish: Wish) {
-        let (at, what) = found.unwrap();
-        assert!((at - time).abs() < 0.25 && what == wish, "{at}");
+    fn drop_now(r: &mut Rack) -> bool {
+        let mut levels = beat(1.0);
+        levels.drop = 1.0;
+        r.run_auto(&levels, DT);
+        r.wish.take().is_some()
     }
 
     #[test]
-    fn changes_on_the_first_beat_after_the_time() {
+    fn harder_hits_change_it_sooner() {
         let mut r = rack();
-        assert_eq!(r.auto_status(), "auto off");
-        assert!(wait(&mut r, |t| t).is_none());
-        r.auto.beats = 0.0;
+        assert_eq!(r.auto_status(), "auto surprise");
+        for (pace, ordinary) in [(1, 90.0..110.0), (2, 40.0..50.0), (3, 11.0..14.5)] {
+            r.shared[AUTO_PACE].param.set(pace as f32);
+            let found = [1.0, 0.8, 0.5].map(|s| wait(&mut r, s).unwrap());
+            assert!(found[0] < found[1] && found[1] < found[2], "{found:?}");
+            assert!(found[0] > 1.5 && ordinary.contains(&found[2]), "{found:?}");
+            // Weak ones never do, and nor does silence.
+            assert_eq!((wait(&mut r, 0.3), wait(&mut r, 0.0)), (None, None));
+        }
+        r.shared[AUTO_PACE].param.set(0.0);
+        assert_eq!(wait(&mut r, 1.0), None);
+        assert!(drop_now(&mut r));
         press(&mut r, 'A');
-        // A beat every three seconds.
-        near(wait(&mut r, |t| (t / 3.0).floor()), 21.0, Wish::Surprise);
-        assert!(r.changes.on_beat);
-        // It doesn't wait for ever.
-        r.auto.beats = 0.0;
-        near(wait(&mut r, |_| 0.0), 30.0, Wish::Surprise);
-        assert!(!r.changes.on_beat);
+        r.shared[AUTO_PACE].param.set(3.0);
+        assert!(wait(&mut r, 0.5).is_some()); // vary
         press(&mut r, 'A');
-        r.shared[AUTO_TIMING].param.set(1.0);
-        r.shared[AUTO_EVERY].param.set(5.0);
-        near(wait(&mut r, |_| 0.0), 5.0, Wish::Vary);
-        press(&mut r, 'A');
-        assert_eq!(r.auto_status(), "auto off");
+        assert_eq!(
+            (r.auto_status().as_str(), wait(&mut r, 1.0)),
+            ("auto off", None)
+        );
+        assert!(!drop_now(&mut r));
+    }
+
+    #[test]
+    fn a_drop_changes_it_once_and_at_once() {
+        let mut r = rack();
+        r.run_auto(&beat(0.0), DT);
+        r.auto.passed = 1.0;
+        let before = r.to_text();
+        let mut levels = beat(1.0);
+        levels.drop = 1.0;
+        r.run_auto(&levels, DT);
+        r.grant();
+        assert_ne!(r.to_text(), before); // in the same frame
+        // The same beat, a moment later.
+        assert!(!drop_now(&mut r));
     }
 
     #[test]
     fn leaves_you_time_to_work() {
         let mut r = rack();
-        press(&mut r, 'A');
-        r.shared[AUTO_TIMING].param.set(1.0);
-        let quiet = Levels {
-            bass: 0.0,
-            mid: 0.0,
-            treble: 0.0,
-            beat: 0.0,
-            beats: 0.0,
-        };
-        let run = |r: &mut Rack, seconds: f32| {
-            for _ in 0..(seconds / DT) as usize {
-                r.run_auto(&quiet, DT);
-            }
-        };
-        run(&mut r, 15.05);
-        assert_eq!(r.auto_status(), "auto surprise 5s");
+        r.run_auto(&beat(0.0), DT);
+        r.auto.passed = 100.0;
+        assert!(r.bar() < 0.5);
         r.slots[0].knobs[1].param.set(1.5); // starts again
         r.grant();
-        assert_eq!(r.auto_status(), "auto surprise 20s");
+        assert!(r.bar() > 1.0);
         press(&mut r, 'a'); // the menu stops it
-        run(&mut r, 100.0);
-        assert!(r.wish.is_none() && r.auto_status().ends_with("paused"));
+        assert!(!drop_now(&mut r) && wait(&mut r, 1.0).is_none());
+        assert!(r.auto_status().ends_with("paused"));
         r.close_menu();
-        run(&mut r, 20.5);
-        assert!(r.wish.is_some());
+        assert!(wait(&mut r, 1.0).is_some());
     }
 }

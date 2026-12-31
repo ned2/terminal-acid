@@ -2,6 +2,7 @@ mod audio;
 mod beat;
 mod config;
 mod help;
+mod hits;
 mod rack;
 mod render;
 mod screen;
@@ -319,6 +320,8 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         let time = (now - start).as_secs_f32();
         let uniforms = Uniforms::new(size, time, dt, levels, analyser.scroll);
         rack.poll(&mut renderer);
+        // In this order, a change on a beat is in the very next picture.
+        rack.run_auto(&levels, dt);
         rack.grant();
         rack.update(&levels, time, dt);
         let (layers, blend) = (rack.layers(), rack.blend());
@@ -332,12 +335,17 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 capture.source.label()
             )),
             None => Some(format!(
-                " {} | bass {} mid {} treble {} beat {} | gain {:.2} | {shown_fps:.0} fps | {}",
+                " {} | bass {} mid {} treble {} beat {} drop {} | gain {:.2} | {shown_fps:.0} fps | {}",
                 capture.source.label(),
                 meter(levels.bass),
                 meter(levels.mid),
                 meter(levels.treble),
                 if levels.beat > 0.4 { '●' } else { '·' },
+                match levels.primed {
+                    _ if levels.drop > 0.2 => '●',
+                    true => '○',
+                    false => '·',
+                },
                 analyser.gain,
                 rack.auto_status(),
             )),

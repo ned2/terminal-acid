@@ -7,6 +7,7 @@ use std::sync::Arc;
 use realfft::{RealFftPlanner, RealToComplex};
 
 use crate::audio::RATE;
+use crate::hits::Hits;
 
 /// Compares each stretch of sound with the one just before it, about 21 ms each.
 const HALF: usize = 1024;
@@ -19,6 +20,8 @@ const EDGES: [usize; 21] = [
 ];
 /// Bands from here up (above 4 kHz) count for less, so hi-hats don't drown out drums.
 const HIGH_BAND: usize = 16;
+/// Bands below this one, up to about 200 Hz, are the bass.
+const BASS_BANDS: usize = 4;
 
 /// Rises up to this many times a band's usual flicker are ignored.
 const FLICKER: f32 = 3.0;
@@ -42,6 +45,7 @@ pub struct BeatDetector {
     since: f32,
     /// False until the rise that caused the last beat is over.
     armed: bool,
+    pub hits: Hits,
 }
 
 impl BeatDetector {
@@ -57,6 +61,7 @@ impl BeatDetector {
             average: 0.0,
             since: GAP,
             armed: true,
+            hits: Hits::default(),
         }
     }
 
@@ -64,6 +69,7 @@ impl BeatDetector {
     /// latest sound, and `peak` the loudest sample recently.
     pub fn update(&mut self, samples: &[f32], peak: f32, gain: f32, dt: f32) -> bool {
         self.pending += dt * RATE as f32;
+        self.hits.begin();
         let mut beat = false;
         while self.pending >= HOP as f32 {
             self.pending -= HOP as f32;
@@ -76,19 +82,22 @@ impl BeatDetector {
     }
 
     fn step(&mut self, samples: &[f32], peak: f32, gain: f32) -> bool {
-        let old = self.loudness(&samples[..HALF], peak);
-        let new = self.loudness(&samples[HALF..], peak);
+        let before = self.sizes(&samples[..HALF], peak);
+        let after = self.sizes(&samples[HALF..], peak);
         let settle = 1.0 - (-STEP / 1.0).exp();
         let mut rise = 0.0;
         let mut total = 0.0;
-        for (band, (new, old)) in new.iter().zip(old).enumerate() {
+        let mut jump = 0.0;
+        for (band, (new, old)) in after.iter().zip(before).enumerate() {
             let weight = if band >= HIGH_BAND { 0.4 } else { 1.0 };
             // Hiss flickers all the time; count only what is more than usual.
-            let up = (new - old).max(0.0);
+            let up = (loudness(*new) - loudness(old)).max(0.0);
             rise += weight * (up - FLICKER * self.flicker[band]).max(0.0);
             self.flicker[band] += (up - self.flicker[band]) * settle;
             total += weight;
+            jump += weight * (new - old).max(0.0).powi(2);
         }
+        let bass: f32 = after[..BASS_BANDS].iter().map(|b| b * b).sum();
         rise = rise / total * gain;
 
         self.since += STEP;
@@ -101,11 +110,13 @@ impl BeatDetector {
             self.armed = true;
         }
         self.average += (rise - self.average) * settle;
+        self.hits
+            .step(beat, jump.sqrt() * peak, bass.sqrt() * peak, STEP);
         beat
     }
 
-    /// Loudness of each band on a roughly logarithmic scale, as we hear it.
-    fn loudness(&self, samples: &[f32], peak: f32) -> [f32; EDGES.len() - 1] {
+    /// How much there is of each band, compared with the peak.
+    fn sizes(&self, samples: &[f32], peak: f32) -> [f32; EDGES.len() - 1] {
         let mut input: Vec<f32> = samples
             .iter()
             .zip(&self.window)
@@ -120,9 +131,14 @@ impl BeatDetector {
                 .iter()
                 .map(|c| c.norm_sqr())
                 .sum();
-            (1.0 + 60.0 * power.sqrt() * 4.0 / HALF as f32).ln()
+            power.sqrt() * 4.0 / HALF as f32
         })
     }
+}
+
+/// On a roughly logarithmic scale, as we hear it.
+fn loudness(size: f32) -> f32 {
+    (1.0 + 60.0 * size).ln()
 }
 
 #[cfg(test)]

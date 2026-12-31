@@ -13,7 +13,7 @@ use super::evolve::Moment;
 use super::{Knob, Link, MAX_SLOTS, Menu, Rack, Signal, Slot};
 use crate::config::write;
 
-/// Auto mode starts switched off, so as not to replace your patch unasked.
+/// Auto mode always starts with surprises, however it was left.
 const NOT_KEPT: &str = "auto";
 
 pub const MAX_NAME: usize = 30;
@@ -529,13 +529,7 @@ mod tests {
     }
 
     fn settle(r: &mut Rack) {
-        let quiet = crate::audio::Levels {
-            bass: 0.0,
-            mid: 0.0,
-            treble: 0.0,
-            beat: 0.0,
-            beats: 0.0,
-        };
+        let quiet = crate::audio::Levels::default();
         (0..40).for_each(|_| r.update(&quiet, 0.0, 1.0 / 60.0));
     }
 
@@ -589,17 +583,7 @@ mod tests {
         let mut r = folder.rack(Some("orb"));
         press(&mut r, "sround\n");
         press(&mut r, "l^\n"); // the last in the list is the starter
-        r.update(
-            &crate::audio::Levels {
-                bass: 0.0,
-                mid: 0.0,
-                treble: 0.0,
-                beat: 0.0,
-                beats: 0.0,
-            },
-            0.0,
-            0.1,
-        );
+        r.update(&crate::audio::Levels::default(), 0.0, 0.1);
         let mid: Vec<_> = r.layers().iter().map(|l| l.component.to_owned()).collect();
         settle(&mut r);
         assert_eq!(playing(&r), ["hexagons", "cube", "trails"]);
@@ -625,7 +609,7 @@ mod tests {
         let mut r = folder.rack(Some("orb"));
         let first = r.beat_threshold();
         r.set_patch_fade(1.25);
-        r.shared[super::super::AUTO].param.set(1.0); // always off at first
+        r.shared[super::super::AUTO].param.set(0.0); // not kept
         r.keep();
         let mut r = folder.rack(Some("cube"));
         assert_eq!((r.beat_threshold(), r.patch_fade()), (first, 1.25));

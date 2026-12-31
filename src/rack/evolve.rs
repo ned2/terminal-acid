@@ -361,10 +361,10 @@ impl Slot {
         match &mut knob.link {
             Some(_) if spare && rng.chance(0.3) => knob.connect(None),
             Some(link) if rng.chance(0.5) => link.depth = depth(rng),
-            Some(link) => link.signal = rng.pick(&Signal::ALL).unwrap(),
+            Some(link) => link.signal = rng.pick(&Signal::LIVELY).unwrap(),
             None => {
                 let value = knob.param.value;
-                let signal = rng.pick(&Signal::ALL).unwrap();
+                let signal = rng.pick(&Signal::LIVELY).unwrap();
                 knob.link = Some(Link {
                     signal,
                     depth: depth(rng),
@@ -615,13 +615,7 @@ mod tests {
     }
 
     fn settle(r: &mut Rack) {
-        let quiet = Levels {
-            bass: 0.0,
-            mid: 0.0,
-            treble: 0.0,
-            beat: 0.0,
-            beats: 0.0,
-        };
+        let quiet = Levels::default();
         (0..60).for_each(|_| r.update(&quiet, 0.0, 1.0 / 60.0));
     }
 

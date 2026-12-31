@@ -71,8 +71,7 @@ const MAX_SLOTS: usize = 48;
 const THRESHOLD: usize = 0;
 const FADE_TIME: usize = 1;
 const AUTO: usize = 2;
-const AUTO_EVERY: usize = 3;
-const AUTO_TIMING: usize = 4;
+const AUTO_PACE: usize = 3;
 /// Seconds for a single component to come in or go out.
 const FADE: f32 = 0.35;
 /// Seconds for the slow wave to go up and down.
@@ -80,13 +79,12 @@ const WAVE_PERIOD: f32 = 8.0;
 /// Every component has this slider first; the rest come from its shader.
 const AMOUNT: &str = "amount: f32, // slider: Amount, 0 to 1, step 0.05, default 1";
 /// These are the same whatever is playing.
-const SHARED: [&str; 5] = [
+const SHARED: [&str; 4] = [
     "beat_threshold: f32, // slider: Beat threshold, 0.02 to 0.6, step 0.02, default 0.12",
     "patch_fade: f32, // slider: Patch fade, 0 to 8, step 0.25, default 3",
     // These two have names for their positions, in auto.rs.
-    "auto: f32, // slider: Auto, 0 to 2, step 1, default 0",
-    "auto_every: f32, // slider: Auto every, 5 to 120, step 5, default 20",
-    "auto_timing: f32, // slider: Auto timing, 0 to 1, step 1, default 0",
+    "auto: f32, // slider: Auto, 0 to 2, step 1, default 1",
+    "auto_pace: f32, // slider: Auto pace, 0 to 3, step 1, default 2",
 ];
 
 /// The whole shader for a component. It comes first, to keep its line numbers.
@@ -105,14 +103,34 @@ enum Signal {
     Mid,
     Treble,
     Beat,
+    Hit,
+    Drop,
     Wave,
 }
 
 impl Signal {
-    const ALL: [Self; 5] = [Self::Bass, Self::Mid, Self::Treble, Self::Beat, Self::Wave];
+    const ALL: [Self; 7] = [
+        Self::Bass,
+        Self::Mid,
+        Self::Treble,
+        Self::Beat,
+        Self::Hit,
+        Self::Drop,
+        Self::Wave,
+    ];
+    /// The ones that keep a picture moving, for making patches up. Drops are
+    /// too rare for that.
+    const LIVELY: [Self; 6] = [
+        Self::Bass,
+        Self::Mid,
+        Self::Treble,
+        Self::Beat,
+        Self::Hit,
+        Self::Wave,
+    ];
 
     fn name(self) -> &'static str {
-        ["bass", "mid", "treble", "beat", "wave"][self as usize]
+        ["bass", "mid", "treble", "beat", "hit", "drop", "wave"][self as usize]
     }
 
     fn named(name: &str) -> Option<Self> {
@@ -126,6 +144,8 @@ impl Signal {
             Self::Mid => (l.mid / 2.0).min(1.0),
             Self::Treble => (l.treble / 2.0).min(1.0),
             Self::Beat => l.beat,
+            Self::Hit => l.hit,
+            Self::Drop => l.drop,
             Self::Wave => 0.5 - 0.5 * (time * std::f32::consts::TAU / WAVE_PERIOD).cos(),
         }
     }
@@ -421,7 +441,7 @@ pub struct Rack {
     shaders: u32,
     slots: Vec<Slot>,
     /// In the order of `SHARED`.
-    shared: [Knob; 5],
+    shared: [Knob; 4],
     auto: Auto,
     /// The settings file, by name.
     settings: BTreeMap<String, f32>,
@@ -679,7 +699,6 @@ impl Rack {
             advance(&mut gallery.slots, levels, time, dt);
             return;
         }
-        self.run_auto(levels, dt);
         advance(&mut self.slots, levels, time, dt);
         while let Some(i) = self.slots.iter().position(|s| s.leaving && s.fade == 0.0) {
             self.slots.remove(i);
@@ -1221,7 +1240,7 @@ mod tests {
             mid: 1.0,
             treble: 1.0,
             beat,
-            beats: 0.0,
+            ..Levels::default()
         }
     }
 
@@ -1376,8 +1395,9 @@ mod tests {
         assert_eq!((amount(&mut r, 0.0), amount(&mut r, 1.0)), (0.5, 1.0));
         press(&mut r, KeyCode::Char(','));
         assert!((amount(&mut r, 1.0) - 0.9).abs() < 1e-5);
-        press(&mut r, KeyCode::Char('c')); // wave
-        press(&mut r, KeyCode::Char('c')); // nothing
+        for _ in 0..4 {
+            press(&mut r, KeyCode::Char('c')); // hit, drop, wave, nothing
+        }
         assert_eq!(
             (amount(&mut r, 1.0), r.slots[0].knobs[0].link.is_none()),
             (1.0, true)
@@ -1402,8 +1422,8 @@ mod tests {
             r.slots[0].knobs[1].live
         };
         assert!((tear(&mut r) - 0.65).abs() < 1e-5);
-        for _ in 0..2 {
-            press(&mut r, KeyCode::Char('c')); // wave, then nothing
+        for _ in 0..4 {
+            press(&mut r, KeyCode::Char('c')); // hit, drop, wave, nothing
         }
         assert!((tear(&mut r) - 0.05).abs() < 1e-5);
         // Loading keeps it disconnected, and a reset connects it again.

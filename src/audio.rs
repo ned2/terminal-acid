@@ -188,6 +188,14 @@ pub struct Levels {
     pub beat: f32,
     /// Beats so far.
     pub beats: f32,
+    /// Like `beat`, but jumps only as high as the beat was strong.
+    pub hit: f32,
+    /// Jumps to 1 when the music drops, then decays slowly.
+    pub drop: f32,
+    /// The strength of a beat that is just starting; 0 at other times.
+    pub strike: f32,
+    /// Whether a drop may be coming, as the bass has gone.
+    pub primed: bool,
 }
 
 pub struct Analyser {
@@ -198,6 +206,8 @@ pub struct Analyser {
     peak: f32,
     beat: f32,
     count: f32,
+    hit: f32,
+    drop: f32,
     pub beats: BeatDetector,
     /// User sensitivity; 1.0 is neutral.
     pub gain: f32,
@@ -227,6 +237,8 @@ impl Analyser {
             peak: PEAK_FLOOR,
             beat: 0.0,
             count: 0.0,
+            hit: 0.0,
+            drop: 0.0,
             beats: BeatDetector::new(),
             gain: 1.0,
             wave: [0.0; WAVE_POINTS],
@@ -290,6 +302,12 @@ impl Analyser {
             self.beat = 1.0;
             self.count += 1.0;
         }
+        let hits = &self.beats.hits;
+        self.hit = (self.hit * (-dt * 5.0).exp()).max(hits.strike);
+        self.drop *= (-dt * 1.2).exp();
+        if hits.dropped {
+            self.drop = 1.0;
+        }
         let [bass, mid, treble] = self.smooth;
         Levels {
             bass,
@@ -297,6 +315,10 @@ impl Analyser {
             treble,
             beat: self.beat,
             beats: self.count,
+            hit: self.hit,
+            drop: self.drop,
+            strike: hits.strike,
+            primed: hits.primed,
         }
     }
 

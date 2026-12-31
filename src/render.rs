@@ -427,13 +427,7 @@ mod tests {
         r.load_component("spot", &crate::rack::complete(source))
             .unwrap();
         let frame = |r: &mut Renderer, phase| {
-            let levels = Levels {
-                bass: 0.0,
-                mid: 0.0,
-                treble: 0.0,
-                beat: 0.0,
-                beats: 0.0,
-            };
+            let levels = Levels::default();
             let size = r.size();
             let u = Uniforms::new(size, 0.0, 0.01, levels, 0.0);
             let layer = Layer {

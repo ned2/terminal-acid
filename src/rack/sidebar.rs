@@ -2,8 +2,8 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
-use super::auto::{MODES, TIMINGS};
-use super::{AUTO, AUTO_EVERY, AUTO_TIMING, Knob, Menu, Rack, THRESHOLD};
+use super::auto::{MODES, PACES};
+use super::{AUTO, AUTO_PACE, Knob, Menu, Rack, THRESHOLD};
 
 pub const WIDTH: u16 = 42;
 
@@ -158,7 +158,7 @@ impl Rack {
                     Some(THRESHOLD) if self.beat_light => (&[], "●"),
                     Some(THRESHOLD) => (&[], "·"),
                     Some(AUTO) => (&MODES, ""),
-                    Some(AUTO_TIMING) => (&TIMINGS, ""),
+                    Some(AUTO_PACE) => (&PACES, ""),
                     _ => (&[], "sec"),
                 };
                 let knob = self.knob_at(i);
@@ -248,11 +248,14 @@ impl Rack {
             _ if self.shared_at(self.knob) == Some(AUTO) => {
                 "changes the patch by itself. Key: A".into()
             }
-            _ if self.shared_at(self.knob) == Some(AUTO_EVERY) => {
-                "from one automatic change to the next".into()
-            }
-            _ if self.shared_at(self.knob) == Some(AUTO_TIMING) => {
-                "beat: on the next beat. fixed: on time".into()
+            _ if self.shared_at(self.knob) == Some(AUTO_PACE) => {
+                match self.shared[AUTO_PACE].param.value as usize {
+                    0 => "changes only when the music drops",
+                    1 => "changes on drops and the hardest hits",
+                    2 => "changes on drops and hard hits",
+                    _ => "changes on drops and most solid hits",
+                }
+                .into()
             }
             _ if self.shared_at(self.knob).is_some() => {
                 "for g, v, undo and loading. 0: at once".into()
@@ -546,10 +549,9 @@ mod tests {
             Row::Knob(8),
             Row::Knob(9),
             Row::Knob(10),
-            Row::Knob(11),
             Row::Info,
         ];
-        assert_eq!(r.rows(40)[end - 7..=end], expected);
+        assert_eq!(r.rows(40)[end - 6..=end], expected);
         let row = r.rows(40).iter().position(|x| *x == Row::Knob(7)).unwrap() as u16;
         mouse(&mut r, left, (TRACK_START + WIDER + TRACK - 1) as i32, row);
         assert!((r.beat_threshold() - 0.6).abs() < 1e-5);
