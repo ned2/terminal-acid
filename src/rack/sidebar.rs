@@ -42,6 +42,8 @@ enum Row {
     Slot(usize),
     /// The name of whatever is listed below it.
     Heading,
+    /// The start of the sliders that don't belong to a component.
+    Global,
     Knob(usize),
     Pick(usize),
     Patch(usize),
@@ -57,7 +59,12 @@ impl Rack {
         let rows = rows as usize;
         let mut lines = vec![Row::Title];
         let (items, at, help): (Vec<Row>, _, &[&'static str]) = match self.menu {
-            Menu::Closed => ((0..self.knobs()).map(Row::Knob).collect(), self.knob, &HELP),
+            Menu::Closed => {
+                let own = self.knobs() - self.shared.len();
+                let mut list: Vec<Row> = (0..self.knobs()).map(Row::Knob).collect();
+                list.insert(own, Row::Global);
+                (list, self.knob + usize::from(self.knob >= own), &HELP)
+            }
             Menu::Add(at) => {
                 let list = sections(
                     (0..self.components.len())
@@ -94,10 +101,11 @@ impl Rack {
         let visible = room - help.len();
         let first = (at + 1).saturating_sub(visible);
         lines.extend(items.into_iter().skip(first).take(visible));
-        lines.resize(
-            rows.saturating_sub(1 + help.len()).max(lines.len()),
-            Row::Blank,
-        );
+        // The global sliders stay at the bottom, away from the component's own.
+        let spare = rows.saturating_sub(1 + help.len() + lines.len());
+        let end = lines.iter().position(|r| *r == Row::Global);
+        let end = end.unwrap_or(lines.len());
+        lines.splice(end..end, vec![Row::Blank; spare]);
         lines.push(Row::Info);
         lines.extend(help.iter().map(|h| Row::Help(h)));
         lines.truncate(rows);
@@ -168,6 +176,7 @@ impl Rack {
                 };
                 format!("\x1b[38;5;80m ── {:<w$.w$} ", text, w = W - 5)
             }
+            Row::Global => format!("\x1b[38;5;80m ── {:<w$}", "Global", w = W - 4),
             Row::Knob(i) if self.shared_at(i).is_some() => {
                 let tag = match self.shared_at(i) {
                     Some(THRESHOLD) if self.beat_light => "●",
@@ -492,7 +501,16 @@ mod tests {
             (5, "waveform")
         );
         mouse(&mut r, left, -4, 1); // outside
-        // The waveform has seven sliders, and then there is the shared one.
+        // The waveform has seven sliders, and the global ones are at the bottom.
+        let end = 40 - HELP.len() - 1;
+        let expected = [
+            Row::Blank,
+            Row::Global,
+            Row::Knob(7),
+            Row::Knob(8),
+            Row::Info,
+        ];
+        assert_eq!(r.rows(40)[end - 4..=end], expected);
         let row = r.rows(40).iter().position(|x| *x == Row::Knob(7)).unwrap() as u16;
         mouse(&mut r, left, (TRACK_START + WIDER + TRACK - 1) as i32, row);
         assert!((r.beat_threshold() - 0.6).abs() < 1e-5);

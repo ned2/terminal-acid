@@ -56,7 +56,7 @@ a slow wave.
 | `b` | look through the gallery |
 
 A new patch fades in over the old one, or the sliders glide if nothing else is
-different. **Patch fade**, below the other sliders, sets how many seconds that
+different. **Patch fade**, under Global in the sidebar, sets how many seconds that
 takes; at 0 it changes at once.
 
 The rest are shown in the sidebar. Settings and patches are kept in
