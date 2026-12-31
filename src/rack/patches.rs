@@ -43,7 +43,7 @@ impl Store {
         Self { folder }
     }
 
-    fn patch(&self, name: &str) -> PathBuf {
+    pub fn patch(&self, name: &str) -> PathBuf {
         self.folder.join("patches").join(format!("{name}.txt"))
     }
 
@@ -59,6 +59,27 @@ impl Store {
     /// Where the taste test keeps its patches and your answers.
     pub fn taste(&self) -> PathBuf {
         self.folder.join("taste")
+    }
+
+    /// Where a sweep leaves the patches it found.
+    pub fn gallery(&self) -> PathBuf {
+        self.folder.join("gallery")
+    }
+
+    /// Everything you saved, as text.
+    pub fn saved(&self) -> Vec<String> {
+        let names = self.names().into_iter();
+        names
+            .filter_map(|n| fs::read_to_string(self.patch(&n)).ok())
+            .collect()
+    }
+
+    /// This name, or one like it that isn't in use.
+    pub fn free_name(&self, name: &str) -> String {
+        std::iter::once(name.to_owned())
+            .chain((2..).map(|i| format!("{name} ({i})")))
+            .find(|n| !self.patch(n).exists())
+            .expect("there is always another number")
     }
 
     fn names(&self) -> Vec<String> {

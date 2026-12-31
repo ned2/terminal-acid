@@ -69,7 +69,7 @@ impl Rng {
         self.unit() < p
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
 
@@ -166,6 +166,9 @@ impl Rack {
     /// Does what was asked for since the last frame.
     pub fn grant(&mut self, renderer: &mut Renderer) {
         self.next_pair(renderer);
+        if self.on_stage() {
+            return;
+        }
         let Some(wish) = self.wish.take() else { return };
         let begun = Instant::now();
         for tried in 1..=TRIES {
@@ -209,7 +212,7 @@ impl Rack {
 
     /// A random patch around whatever is locked. Everything keeps its place in
     /// the list; only what is switched on changes, and how it is set.
-    fn surprise(&mut self) -> Vec<Slot> {
+    pub(super) fn surprise(&mut self) -> Vec<Slot> {
         let mut rng = std::mem::replace(&mut self.rng, Rng(0));
         let mut slots: Vec<Slot> = self.slots.iter().filter(|s| !s.leaving).cloned().collect();
         for name in self.in_order() {
@@ -267,7 +270,7 @@ impl Rack {
     }
 
     /// The current patch with a few small changes, and what they were.
-    fn vary(&mut self) -> Option<(Vec<Slot>, String)> {
+    pub(super) fn vary(&mut self) -> Option<(Vec<Slot>, String)> {
         let rng = &mut self.rng;
         let mut slots: Vec<Slot> = self.slots.iter().filter(|s| !s.leaving).cloned().collect();
         let mut done: Vec<String> = Vec::new();
@@ -442,14 +445,22 @@ impl Slot {
     }
 }
 
-const SMALL: (u32, u32) = (64, 36);
+pub const SMALL: (u32, u32) = (64, 36);
+/// Seconds that an idea plays for while you wait.
+const GLIMPSE: f32 = 1.6;
 /// Quiet enough that only the kicks are beats: two a second, as in most music.
 /// With more, anything that pulses would count as flashing.
 const HATS: f32 = 0.03;
 
-/// Plays a patch on a tiny picture for a second and a half, and returns the
-/// frames. The start is left out, while trails build up.
-fn film(renderer: &mut Renderer, slots: &[Slot], sound: bool, fps: usize) -> Option<Vec<Vec<u8>>> {
+/// Plays a patch on a tiny picture, and returns the frames. The start is left
+/// out, while trails build up.
+fn film(
+    renderer: &mut Renderer,
+    slots: &[Slot],
+    sound: bool,
+    fps: usize,
+    seconds: f32,
+) -> Option<Vec<Vec<u8>>> {
     let mut slots: Vec<Slot> = slots
         .iter()
         .filter(|s| s.on)
@@ -465,7 +476,7 @@ fn film(renderer: &mut Renderer, slots: &[Slot], sound: bool, fps: usize) -> Opt
         let mut samples = vec![0.0; BUFFER];
         let mut film = Vec::new();
         let dt = 1.0 / fps as f32;
-        for i in 0..fps * 8 / 5 {
+        for i in 0..(fps as f32 * seconds).round() as usize {
             let time = i as f32 * dt;
             if sound {
                 demo_with(time, HATS, &mut samples);
@@ -485,9 +496,22 @@ fn film(renderer: &mut Renderer, slots: &[Slot], sound: bool, fps: usize) -> Opt
     })
 }
 
-/// Tries a patch out, once with a beat and once in silence.
+/// What is wrong with a patch, from a glimpse of it.
 fn judge(renderer: &mut Renderer, slots: &[Slot]) -> Option<Dud> {
-    let film60 = film(renderer, slots, true, 60)?;
+    audition(renderer, slots, GLIMPSE).err()
+}
+
+/// Tries a patch out, once with a beat and once in silence, and returns the
+/// frames of the first at 60 a second.
+pub fn audition(
+    renderer: &mut Renderer,
+    slots: &[Slot],
+    seconds: f32,
+) -> Result<Vec<Vec<u8>>, Dud> {
+    let film60 = film(renderer, slots, true, 60, seconds).unwrap_or_default();
+    if film60.is_empty() {
+        return Err(Dud::Dark); // it could not be drawn
+    }
     // Every other frame is enough for everything but flashing.
     let loud: Vec<&Vec<u8>> = film60.iter().step_by(2).collect();
 
@@ -512,17 +536,20 @@ fn judge(renderer: &mut Renderer, slots: &[Slot]) -> Option<Dud> {
     let white = share(&|p| p.iter().all(|c| *c > 200));
     let full = share(&|p| p.iter().any(|c| *c > 225));
     if lit < 0.05 {
-        return Some(Dud::Dark);
+        return Err(Dud::Dark);
     } else if white > 0.3 || full > 0.75 {
-        return Some(Dud::Washed);
+        return Err(Dud::Washed);
     } else if average(&mut loud.windows(2).map(|w| difference(w[0], w[1]))) < 0.5 {
-        return Some(Dud::Frozen);
+        return Err(Dud::Frozen);
     } else if flashes(&film60, 60) {
-        return Some(Dud::Flashing);
+        return Err(Dud::Flashing);
     }
-    let quiet = film(renderer, slots, false, 30)?;
+    let quiet = film(renderer, slots, false, 30, seconds).unwrap_or_default();
     let hearing = average(&mut loud.iter().zip(&quiet).map(|(a, b)| difference(a, b)));
-    (hearing < 1.5).then_some(Dud::Deaf)
+    if hearing < 1.5 {
+        return Err(Dud::Deaf);
+    }
+    Ok(film60)
 }
 
 /// Whether a large enough part of the picture flashes more than three times in

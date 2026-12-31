@@ -53,9 +53,24 @@ a slow wave.
 | `c` | choose what a slider follows |
 | `,` `.` | how strongly it follows |
 | `s` `l` | save or load a patch |
+| `b` | look through the gallery |
 
 The rest are shown in the sidebar. Settings and patches are kept in
 `~/.config/terminal-acid/`.
+
+## The gallery
+
+The program can look for patches by itself:
+
+```
+cargo run --release -- --sweep        # search for 10 minutes; --sweep=30 for 30
+cargo run --release -- --gallery      # look through what it found
+```
+
+A sweep invents patches, throws out the duds, and fills a gallery with the 48
+that look least alike. In the gallery, `←` `→` go through them, `s` keeps one as
+a patch, `x` throws it away and `o` opens it in the rack. The next sweep replaces
+some of what is left, and uses the patches you saved as parents for new ones.
 
 ## Adding your own
 

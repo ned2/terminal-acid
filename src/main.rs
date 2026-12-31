@@ -37,6 +37,8 @@ Usage: terminal-acid [options]
   --auto             change effect by itself
   --rack[=PATCH]     start in the rack, optionally with a patch you saved or a
                      list of components, such as --rack=cube,kaleidoscope,trails
+  --sweep[=MINUTES]  look for good patches by itself, for 10 minutes by default
+  --gallery          look through what the sweeps found, and keep what you like
   --graphics KIND    kitty or blocks (default: whichever the terminal supports)
   --snapshot FILE    render 5 seconds of the demo and save the last frame as a PNG
   -h, --help         show this help
@@ -63,6 +65,9 @@ struct Options {
     auto: bool,
     /// Start in the rack, with these components if any are named.
     rack: Option<String>,
+    /// Fill the gallery for this many minutes, without showing anything.
+    sweep: Option<f32>,
+    gallery: bool,
 }
 
 fn options() -> Result<Option<Options>> {
@@ -73,6 +78,8 @@ fn options() -> Result<Option<Options>> {
         effect: None,
         auto: false,
         rack: None,
+        sweep: None,
+        gallery: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -91,8 +98,18 @@ fn options() -> Result<Option<Options>> {
                 }
             }
             "--snapshot" => o.snapshot = Some(args.next().context("--snapshot needs a file name")?),
+            "--sweep" => o.sweep = Some(10.0),
+            "--gallery" => o.gallery = true,
             "-h" | "--help" => return Ok(None),
             other if other.starts_with("--rack=") => o.rack = Some(other[7..].to_owned()),
+            other if other.starts_with("--sweep=") => {
+                let minutes = other[8..].parse().ok();
+                o.sweep = Some(
+                    minutes
+                        .filter(|m| (0.0..=10_000.0).contains(m))
+                        .context("--sweep= needs a number of minutes")?,
+                );
+            }
             other => bail!("unknown option {other} (try --help)"),
         }
     }
@@ -123,8 +140,18 @@ fn main() -> Result<()> {
         );
     }
     let mut rack = Rack::load();
+    if let Some(minutes) = options.sweep {
+        let mut renderer = Renderer::new(16, 16)?;
+        let time = Duration::from_secs_f32(minutes * 60.0);
+        return rack
+            .sweep(&mut renderer, time, &*stop_signals()?)
+            .map_err(anyhow::Error::msg);
+    }
     rack.start(options.rack.as_deref())
         .map_err(anyhow::Error::msg)?;
+    if options.gallery {
+        rack.open_gallery().map_err(anyhow::Error::msg)?;
+    }
     match &options.snapshot {
         Some(path) => snapshot(path, &effects, options.rack.is_some().then_some(rack)),
         None => {
@@ -137,6 +164,15 @@ fn main() -> Result<()> {
     }
 }
 
+/// Set when being killed, or when the window closes, to stop in an orderly way.
+fn stop_signals() -> Result<Arc<AtomicBool>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGTERM, SIGHUP, SIGINT] {
+        signal_hook::flag::register(signal, stop.clone())?;
+    }
+    Ok(stop)
+}
+
 fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Rack) -> Result<()> {
     // Open the GPU before touching the terminal, so errors print normally.
     let mut renderer = Renderer::new(16, 16)?;
@@ -146,17 +182,13 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
     let mut travelled = 0.0;
     let mut capture = Capture::start(options.source);
     let mut analyser = Analyser::new();
-    // Being killed, or the window closing, quits like the q key does.
-    let stop = Arc::new(AtomicBool::new(false));
-    for signal in [SIGTERM, SIGHUP, SIGINT] {
-        signal_hook::flag::register(signal, stop.clone())?;
-    }
+    let stop = stop_signals()?;
     let mut screen = Screen::open(options.graphics)?;
     let (w, h) = screen.picture_size();
     renderer.resize(w, h);
     // Whether the rack is showing instead of the effects, and whether the
     // sidebar was open before it was.
-    let (mut in_rack, mut was_open) = (options.rack.is_some(), false);
+    let (mut in_rack, mut was_open) = (options.rack.is_some() || options.gallery, false);
     if in_rack {
         toggle(panel, &mut screen, &mut renderer);
     }
@@ -195,7 +227,7 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         quit = true
                     }
-                    _ if in_rack && rack.taste_key(key) => {}
+                    _ if in_rack && rack.stage_key(key) => {}
                     // Before anything else, or typing a "q" would quit.
                     _ if in_rack && panel.open && rack.typing() => {
                         rack.key(key);
@@ -281,11 +313,11 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
         if !panel.open {
             rack.close_menu();
         }
-        // The taste test hides the sidebar, which would give things away.
-        if rack.tasting() && panel.open {
+        // The taste test and the gallery hide the sidebar, which is about the rack.
+        if rack.on_stage() && panel.open {
             toggle(panel, &mut screen, &mut renderer);
             reopen = true;
-        } else if !rack.tasting() && std::mem::take(&mut reopen) && !panel.open {
+        } else if !rack.on_stage() && std::mem::take(&mut reopen) && !panel.open {
             toggle(panel, &mut screen, &mut renderer);
         }
 
@@ -350,7 +382,7 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
         };
         let status = match (show_status, capture.error()) {
             _ if let Some(e) = error => Some(format!(" shader error: {e}")),
-            _ if in_rack && rack.tasting() => rack.taste_status(),
+            _ if in_rack && rack.on_stage() => rack.stage_status(show_status),
             (_, Some(e)) => Some(format!(
                 " {}: {e}  (m to switch source, q to quit)",
                 capture.source.label()

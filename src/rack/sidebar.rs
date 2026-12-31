@@ -22,8 +22,8 @@ const HELP: [&str; 7] = [
     " ↑↓ pick   ←→ change   0 reset",
     " c connect to the music   , . how much",
     " g surprise me   v vary it   k lock this",
-    " u undo   U redo   s save   l load patch",
-    " t taste test   r presets   e hide this",
+    " u undo  U redo  s save  l load  e hide",
+    " b gallery   t taste test   r presets",
 ];
 const PICK_HELP: [&str; 1] = [" ↑↓ enter/1-9 add   tab kind   esc cancel"];
 const PATCH_HELP: [&str; 2] = [" ↑↓ enter/1-9 load   esc cancel", " n rename   x delete"];

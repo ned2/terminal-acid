@@ -176,19 +176,11 @@ impl Taste {
 }
 
 impl Rack {
-    pub fn tasting(&self) -> bool {
-        self.taste.is_some()
-    }
-
     pub(super) fn start_tasting(&mut self) {
         match &self.store {
             Some(store) => self.taste = Some(Taste::open(store.taste())),
             None => self.message = "no home folder to keep answers in".into(),
         }
-    }
-
-    pub fn taste_status(&self) -> Option<String> {
-        self.taste.as_ref().map(Taste::status)
     }
 
     /// The keys during a taste test. Quitting and the sound keys still work.
@@ -297,7 +289,7 @@ impl Rack {
     }
 
     /// Only what plays, at full strength, and not confused with anything else.
-    fn ready(&mut self, slots: Vec<Slot>) -> Vec<Slot> {
+    pub(super) fn ready(&mut self, slots: Vec<Slot>) -> Vec<Slot> {
         let playing = slots.into_iter().filter(|s| s.on);
         playing
             .map(|s| {
@@ -312,7 +304,7 @@ impl Rack {
     }
 
     /// Does something with the same components in an empty rack.
-    fn aside<T>(&mut self, run: impl FnOnce(&mut Rack) -> T) -> T {
+    pub(super) fn aside<T>(&mut self, run: impl FnOnce(&mut Rack) -> T) -> T {
         let components = std::mem::take(&mut self.components);
         let mut other = Rack {
             components,
@@ -384,7 +376,7 @@ mod tests {
         for i in 0..ROUND {
             if i == 20 {
                 press(&mut r, &mut renderer, KeyCode::Esc);
-                assert!(!r.tasting() && r.message.contains("20 to go"));
+                assert!(!r.on_stage() && r.message.contains("20 to go"));
                 r.start_tasting();
                 r.grant(&mut renderer);
             }
@@ -397,7 +389,7 @@ mod tests {
             press(&mut r, &mut renderer, KeyCode::Enter);
         }
         assert!(
-            !r.tasting() && r.message.contains("8 times out of 8"),
+            !r.on_stage() && r.message.contains("8 times out of 8"),
             "{}",
             r.message
         );

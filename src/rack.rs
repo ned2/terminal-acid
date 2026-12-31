@@ -3,8 +3,10 @@
 //! slider can follow the music.
 
 mod evolve;
+mod gallery;
 mod patches;
 mod sidebar;
+mod sweep;
 mod taste;
 
 use std::path::Path;
@@ -17,6 +19,7 @@ use crate::effects::{COMMON, FOLDER, INTERVAL, read, read_all};
 use crate::panel::{self, Param};
 use crate::render::{Layer, Renderer};
 use evolve::{Moment, Rng, Wish};
+use gallery::Gallery;
 use patches::{Entry, Store};
 use taste::Taste;
 
@@ -390,6 +393,8 @@ pub struct Rack {
     rng: Rng,
     /// Set during a taste test, which shows its own patches instead.
     taste: Option<Taste>,
+    /// Set while looking through the gallery.
+    gallery: Option<Gallery>,
     dragging: Option<usize>,
     message: String,
     checked: Option<Instant>,
@@ -430,6 +435,7 @@ impl Rack {
             redo: Vec::new(),
             rng: Rng::new(),
             taste: None,
+            gallery: None,
             dragging: None,
             message: String::new(),
             checked: None,
@@ -600,6 +606,10 @@ impl Rack {
                 .for_each(|slots| advance(slots, levels, time, dt));
             return;
         }
+        if let Some(gallery) = &mut self.gallery {
+            advance(&mut gallery.slots, levels, time, dt);
+            return;
+        }
         advance(&mut self.slots, levels, time, dt);
         while let Some(i) = self.slots.iter().position(|s| s.leaving && s.fade == 0.0) {
             self.slots.remove(i);
@@ -611,7 +621,27 @@ impl Rack {
     }
 
     pub fn layers(&self) -> Vec<Layer<'_>> {
-        layers(self.taste.as_ref().map_or(&self.slots, |t| t.slots()))
+        layers(match (&self.taste, &self.gallery) {
+            (Some(taste), _) => taste.slots(),
+            (_, Some(gallery)) => &gallery.slots,
+            _ => &self.slots,
+        })
+    }
+
+    /// Whether a taste test or the gallery has the whole screen, and the keys.
+    pub fn on_stage(&self) -> bool {
+        self.taste.is_some() || self.gallery.is_some()
+    }
+
+    pub fn stage_key(&mut self, key: KeyEvent) -> bool {
+        self.taste_key(key) || self.gallery_key(key)
+    }
+
+    /// The status line can be hidden in the gallery, but the taste test needs it.
+    pub fn stage_status(&self, show: bool) -> Option<String> {
+        let gallery = self.gallery.as_ref().filter(|_| show);
+        let taste = self.taste.as_ref().map(Taste::status);
+        taste.or_else(|| gallery.map(Gallery::status))
     }
 
     /// Keeps the sources together before the operators, in the order they were.
@@ -792,6 +822,11 @@ impl Rack {
             KeyCode::Char('g') => self.wish = Some(Wish::Surprise),
             KeyCode::Char('v') => self.wish = Some(Wish::Vary),
             KeyCode::Char('t') => self.start_tasting(),
+            KeyCode::Char('b') => {
+                if let Err(e) = self.open_gallery() {
+                    self.message = e;
+                }
+            }
             KeyCode::Char('u') => self.go_back(),
             KeyCode::Char('U') => self.go_forward(),
             KeyCode::Char(c @ '1'..='9') => self.toggle(c as usize - '1' as usize),
