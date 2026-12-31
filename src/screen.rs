@@ -1,0 +1,221 @@
+//! Puts frames on the terminal, as Kitty graphics or as half blocks.
+
+use std::collections::VecDeque;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::PathBuf;
+
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::{cursor, execute, terminal};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Graphics {
+    /// Real pixels through the Kitty graphics protocol.
+    Kitty,
+    /// Two pixels per character; works in any truecolor terminal.
+    Blocks,
+}
+
+impl Graphics {
+    pub fn detect() -> Self {
+        let var = |name| std::env::var(name).unwrap_or_default().to_lowercase();
+        // tmux keeps the outer terminal's variables but blocks its graphics.
+        let multiplexed = !var("TMUX").is_empty() || !var("STY").is_empty();
+        let known = ["kitty", "ghostty", "wezterm"];
+        let supported = known.iter().any(|k| var("TERM").contains(k) || var("TERM_PROGRAM").contains(k));
+        if supported && !multiplexed { Graphics::Kitty } else { Graphics::Blocks }
+    }
+}
+
+/// Clickable, at the right end of the status line.
+const BUTTON: &str = "[e controls]";
+
+/// Longest side of a Kitty frame. The terminal scales it up to fit.
+const MAX_SIDE: f32 = 1280.0;
+/// Frames the terminal may have waiting before we drop new ones.
+const MAX_PENDING: usize = 2;
+
+pub struct Screen {
+    graphics: Graphics,
+    pub cols: u16,
+    pub rows: u16,
+    /// Columns taken by the sidebar on the right; 0 when it is closed.
+    sidebar: u16,
+    clear: bool,
+    frame: u64,
+    /// Files sent to the terminal, which deletes each one once it is read.
+    pending: VecDeque<PathBuf>,
+}
+
+impl Screen {
+    pub fn open(graphics: Graphics) -> io::Result<Self> {
+        terminal::enable_raw_mode()?;
+        execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide, EnableMouseCapture)?;
+        // Leave the alternate screen first, or a panic message is lost with it.
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore();
+            default_hook(info);
+        }));
+        let (cols, rows) = terminal::size()?;
+        Ok(Self { graphics, cols, rows, sidebar: 0, clear: false, frame: 0, pending: VecDeque::new() })
+    }
+
+    pub fn resized(&mut self) -> io::Result<()> {
+        (self.cols, self.rows) = terminal::size()?;
+        self.clear = true;
+        Ok(())
+    }
+
+    pub fn set_sidebar(&mut self, width: u16) {
+        self.clear |= width != self.sidebar;
+        self.sidebar = width;
+    }
+
+    fn picture_cols(&self) -> u16 {
+        self.cols.saturating_sub(self.sidebar).max(1)
+    }
+
+    pub fn on_button(&self, column: u16, row: u16) -> bool {
+        row + 1 == self.rows && column + BUTTON.len() as u16 >= self.cols
+    }
+
+    /// Rows for the picture; the last row is the status line.
+    pub fn picture_rows(&self) -> u16 {
+        self.rows.saturating_sub(1).max(1)
+    }
+
+    /// The best render size for this terminal.
+    pub fn picture_size(&self) -> (u32, u32) {
+        let (cols, rows) = (self.picture_cols() as u32, self.picture_rows() as u32);
+        if self.graphics == Graphics::Blocks {
+            return (cols, rows * 2);
+        }
+        let (cell_w, cell_h) = match terminal::window_size() {
+            Ok(w) if w.width > 0 && w.height > 0 => {
+                (w.width as f32 / w.columns as f32, w.height as f32 / w.rows as f32)
+            }
+            _ => (8.0, 16.0),
+        };
+        let (w, h) = (cols as f32 * cell_w, rows as f32 * cell_h);
+        let scale = (MAX_SIDE / w.max(h)).min(1.0);
+        (((w * scale) as u32).max(1), ((h * scale) as u32).max(1))
+    }
+
+    /// Shows a frame. Returns false if the terminal is behind and it was dropped.
+    pub fn show(&mut self, pixels: &[u8], width: u32, height: u32, sidebar: &[String], status: Option<&str>) -> io::Result<bool> {
+        let mut out = Vec::new();
+        // Synchronized update: the terminal applies it all at once.
+        out.extend(b"\x1b[?2026h\x1b[H");
+        if self.clear {
+            out.extend(b"\x1b[0m\x1b[2J");
+        }
+        match self.graphics {
+            Graphics::Kitty => {
+                self.pending.retain(|p| p.exists());
+                if self.pending.len() >= MAX_PENDING {
+                    return Ok(false);
+                }
+                self.kitty(&mut out, pixels, width, height)?;
+            }
+            Graphics::Blocks => blocks(&mut out, pixels, width as usize),
+        }
+        for (i, line) in sidebar.iter().enumerate() {
+            write!(out, "\x1b[{};{}H{line}", i + 1, self.picture_cols() + 1)?;
+        }
+        write!(out, "\x1b[{};1H\x1b[0m\x1b[K", self.rows)?;
+        if let Some(status) = status {
+            let room = (self.cols as usize).saturating_sub(BUTTON.len());
+            let status: String = status.chars().take(room.saturating_sub(1)).collect();
+            write!(out, "\x1b[2m{status:<room$}\x1b[0;7m{BUTTON}\x1b[0m")?;
+        }
+        out.extend(b"\x1b[?2026l");
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(&out)?;
+        stdout.flush()?;
+        self.clear = false;
+        Ok(true)
+    }
+
+    fn kitty(&mut self, out: &mut Vec<u8>, pixels: &[u8], width: u32, height: u32) -> io::Result<()> {
+        self.frame += 1;
+        // The protocol only lets terminals delete files with this name part.
+        let path = PathBuf::from(format!(
+            "/dev/shm/tty-graphics-protocol-terminal-acid-{}-{}", std::process::id(), self.frame
+        ));
+        OpenOptions::new().write(true).create_new(true).open(&path)?.write_all(pixels)?;
+        // Two image ids take turns, so the old frame stays until the new one is up.
+        let (id, old) = (1 + self.frame % 2, 1 + (self.frame + 1) % 2);
+        write!(
+            out,
+            "\x1b_Ga=T,q=2,f=32,t=t,s={width},v={height},i={id},c={},r={},C=1;{}\x1b\\\x1b_Ga=d,d=I,i={old},q=2\x1b\\",
+            self.picture_cols(), self.picture_rows(), base64(path.to_str().unwrap().as_bytes()),
+        )?;
+        self.pending.push_back(path);
+        Ok(())
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        if self.graphics == Graphics::Kitty {
+            print!("\x1b_Ga=d,d=A,q=2\x1b\\");
+        }
+        restore();
+        for path in &self.pending {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn restore() {
+    let _ = execute!(io::stdout(), DisableMouseCapture, cursor::Show, terminal::LeaveAlternateScreen);
+    let _ = terminal::disable_raw_mode();
+}
+
+fn blocks(out: &mut Vec<u8>, pixels: &[u8], width: usize) {
+    for (y, rows) in pixels.chunks_exact(width * 4 * 2).enumerate() {
+        if y > 0 {
+            out.extend(b"\r\n");
+        }
+        let (top, bottom) = rows.split_at(width * 4);
+        let mut last = None;
+        for (t, b) in top.chunks_exact(4).zip(bottom.chunks_exact(4)) {
+            // Only send colours when they change: far less for tmux to parse.
+            if last != Some((t, b)) {
+                let _ = write!(
+                    out, "\x1b[38;2;{};{};{};48;2;{};{};{}m", t[0], t[1], t[2], b[0], b[1], b[2]
+                );
+                last = Some((t, b));
+            }
+            out.extend("▀".as_bytes());
+        }
+        out.extend(b"\x1b[0m");
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in bytes.chunks(3) {
+        let n = u32::from_be_bytes([0, c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)]);
+        for i in 0..4 {
+            if i <= c.len() {
+                s.push(ABC[(n >> (18 - 6 * i)) as usize & 63] as char);
+            } else {
+                s.push('=');
+            }
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_matches_rfc_4648() {
+        for (raw, want) in [("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(super::base64(raw.as_bytes()), want);
+        }
+    }
+}

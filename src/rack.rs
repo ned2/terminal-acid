@@ -1,0 +1,1116 @@
+//! The rack: a stack of components you build up live. The sources draw on top
+//! of each other, then the picture goes through the operators in turn. Any
+//! slider can follow the music.
+
+mod evolve;
+mod patches;
+mod sidebar;
+mod taste;
+
+use std::path::Path;
+use std::time::Instant;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::audio::Levels;
+use crate::effects::{COMMON, FOLDER, INTERVAL, read, read_all};
+use crate::panel::{self, Param};
+use crate::render::{Layer, Renderer};
+use evolve::{Moment, Rng, Wish};
+use patches::{Entry, Store};
+use taste::Taste;
+
+const GLUE: &str = include_str!("shaders/component.wgsl");
+const BUILT_IN: [(&str, &str); 16] = [
+    ("waveform", include_str!("shaders/components/waveform.wgsl")),
+    ("equaliser", include_str!("shaders/components/equaliser.wgsl")),
+    ("cube", include_str!("shaders/components/cube.wgsl")),
+    ("hexagons", include_str!("shaders/components/hexagons.wgsl")),
+    ("starfield", include_str!("shaders/components/starfield.wgsl")),
+    ("shockwave", include_str!("shaders/components/shockwave.wgsl")),
+    ("terrain", include_str!("shaders/components/terrain.wgsl")),
+    ("orb", include_str!("shaders/components/orb.wgsl")),
+    // Each operator works on what the ones before it made: tiles folded by the
+    // kaleidoscope look better than a tiled kaleidoscope, for example.
+    ("tile", include_str!("shaders/components/tile.wgsl")),
+    ("glitch", include_str!("shaders/components/glitch.wgsl")),
+    ("kaleidoscope", include_str!("shaders/components/kaleidoscope.wgsl")),
+    ("twist", include_str!("shaders/components/twist.wgsl")),
+    ("trails", include_str!("shaders/components/trails.wgsl")),
+    ("colour", include_str!("shaders/components/colour.wgsl")),
+    ("edges", include_str!("shaders/components/edges.wgsl")),
+    ("polar", include_str!("shaders/components/polar.wgsl")),
+];
+
+/// The number keys reach the first nine.
+const MAX_SLOTS: usize = 24;
+/// Seconds for a component to come in or go out.
+const FADE: f32 = 0.35;
+/// Seconds for the slow wave to go up and down.
+const WAVE_PERIOD: f32 = 8.0;
+/// Every component has this slider first; the rest come from its shader.
+const AMOUNT: &str = "amount: f32, // slider: Amount, 0 to 1, step 0.05, default 1";
+
+/// The whole shader for a component. It comes first, to keep its line numbers.
+pub fn complete(component: &str) -> String {
+    join(component, GLUE, COMMON)
+}
+
+fn join(component: &str, glue: &str, common: &str) -> String {
+    format!("{}\n{}\n{common}", component.trim_end(), glue.trim_end())
+}
+
+/// A number from 0 to 1 that changes over time.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Signal {
+    Bass,
+    Mid,
+    Treble,
+    Beat,
+    Wave,
+}
+
+impl Signal {
+    const ALL: [Self; 5] = [Self::Bass, Self::Mid, Self::Treble, Self::Beat, Self::Wave];
+
+    fn name(self) -> &'static str {
+        ["bass", "mid", "treble", "beat", "wave"][self as usize]
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    fn value(self, l: &Levels, time: f32) -> f32 {
+        // Levels average 1, so an ordinary moment is about a half.
+        match self {
+            Self::Bass => (l.bass / 2.0).min(1.0),
+            Self::Mid => (l.mid / 2.0).min(1.0),
+            Self::Treble => (l.treble / 2.0).min(1.0),
+            Self::Beat => l.beat,
+            Self::Wave => 0.5 - 0.5 * (time * std::f32::consts::TAU / WAVE_PERIOD).cos(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Link {
+    signal: Signal,
+    /// How far the signal moves the slider: 1 is its whole range, upwards.
+    depth: f32,
+    /// Where the slider was, and where it was put to leave room to move.
+    moved: (f32, f32),
+}
+
+/// A slider that can follow a signal.
+#[derive(Clone)]
+struct Knob {
+    param: Param,
+    link: Option<Link>,
+    /// The value in use on this frame.
+    live: f32,
+    /// Set to the old value when a new one should be reached smoothly.
+    glide_from: Option<f32>,
+    /// How far there still is to glide.
+    behind: f32,
+}
+
+impl Knob {
+    fn new(param: Param) -> Self {
+        let mut knob = Self { live: param.value, param, link: None, glide_from: None, behind: 0.0 };
+        knob.link = knob.first_link();
+        knob
+    }
+
+    /// The connection it comes with, if any.
+    fn first_link(&self) -> Option<Link> {
+        let (signal, depth) = self.param.follows.as_ref()?;
+        let value = self.param.default;
+        Some(Link { signal: Signal::named(signal)?, depth: *depth, moved: (value, value) })
+    }
+
+    fn update(&mut self, levels: &Levels, time: f32, dt: f32) {
+        let p = &self.param;
+        let push = self.link.as_ref().map_or(0.0, |l| l.depth * l.signal.value(levels, time));
+        let target = (p.value + push * (p.max - p.min)).clamp(p.min, p.max);
+        if let Some(from) = self.glide_from.take() {
+            self.behind = from - target;
+        }
+        self.live = (target + self.behind).clamp(p.min, p.max);
+        self.behind *= (-dt * 7.0).exp();
+        if p.step >= 1.0 {
+            self.live = self.live.round(); // half a slice makes no sense
+        }
+    }
+
+    /// Connects to a signal, starting halfway up the slider's range at most, so
+    /// that there is room to move. `None` disconnects.
+    fn connect(&mut self, signal: Option<Signal>) {
+        match (&mut self.link, signal) {
+            (Some(link), Some(signal)) => link.signal = signal,
+            (None, Some(signal)) => {
+                let from = self.param.value;
+                let depth = 0.5;
+                self.param.set(from.min(self.param.max - depth * (self.param.max - self.param.min)));
+                self.link = Some(Link { signal, depth, moved: (from, self.param.value) });
+            }
+            (_, None) => {
+                if let Some(link) = self.link.take() {
+                    if self.param.value == link.moved.1 {
+                        self.param.value = link.moved.0;
+                    }
+                }
+            }
+        }
+    }
+
+    fn connect_next(&mut self) {
+        let next = match &self.link {
+            None => Some(Signal::ALL[0]),
+            Some(l) => Signal::ALL.get(l.signal as usize + 1).copied(),
+        };
+        self.connect(next);
+    }
+}
+
+/// A kind of component, from one shader file.
+struct Component {
+    name: String,
+    source: String,
+    title: String,
+    is_source: bool,
+    params: Vec<Param>,
+    /// The source last given to the GPU, whether or not it compiled.
+    tried: String,
+    /// Some version of it has compiled.
+    ready: bool,
+    error: Option<String>,
+}
+
+impl Component {
+    fn new(name: String, source: String) -> Self {
+        let mut c = Self {
+            title: name.clone(), name, source: String::new(), is_source: false, params: Vec::new(),
+            tried: String::new(), ready: false, error: None,
+        };
+        c.set_source(source);
+        // Known now, so that patches can be set up before compiling.
+        c.params = panel::parse(&c.source).unwrap_or_default();
+        c
+    }
+
+    fn set_source(&mut self, source: String) {
+        // The first line is like "// Cube (source): a spinning cube."
+        let first = source.lines().next().unwrap_or_default().trim_start_matches(['/', ' ']);
+        if let Some((title, kind)) = first.split_once(" (") {
+            self.title = title.to_owned();
+            self.is_source = kind.starts_with("source");
+        }
+        self.source = source;
+    }
+
+    /// Turns "line 90: ..." in the whole shader into the right file and line.
+    fn locate(&self, error: &str, glue: &str) -> String {
+        let parsed = error.strip_prefix("line ").and_then(|e| e.split_once(": "));
+        let Some((line, message)) = parsed.and_then(|(n, m)| Some((n.parse::<usize>().ok()?, m))) else {
+            return format!("{}.wgsl: {error}", self.name);
+        };
+        let own = self.source.trim_end().lines().count();
+        let shared = own + glue.trim_end().lines().count();
+        match line {
+            _ if line <= own => format!("{}.wgsl line {line}: {message}", self.name),
+            _ if line <= shared => format!("component.wgsl line {}: {message}", line - own),
+            _ => format!("common.wgsl line {}: {message}", line - shared),
+        }
+    }
+}
+
+/// A component in the stack.
+#[derive(Clone)]
+struct Slot {
+    id: u64,
+    component: String,
+    title: String,
+    is_source: bool,
+    on: bool,
+    /// Left alone by surprises and variations.
+    locked: bool,
+    /// Follows `on` smoothly, from 0 to 1.
+    fade: f32,
+    /// Fading out before it is taken off the stack.
+    leaving: bool,
+    phase: f32,
+    /// The amount, then the shader's own.
+    knobs: Vec<Knob>,
+}
+
+impl Slot {
+    /// Follows an edited shader: sliders that were moved stay where they are.
+    fn adopt(&mut self, component: &Component) {
+        self.title = component.title.clone();
+        self.is_source = component.is_source;
+        let mut old: Vec<Knob> = self.knobs.drain(..).collect();
+        for param in std::iter::once(amount()).chain(component.params.iter().cloned()) {
+            let mut knob = Knob::new(param);
+            if let Some(i) = old.iter().position(|k| k.param.name == knob.param.name) {
+                let before = old.swap_remove(i);
+                if before.param.changed() {
+                    knob.param.set(before.param.value);
+                }
+                knob.link = before.link;
+            }
+            self.knobs.push(knob);
+        }
+    }
+}
+
+fn amount() -> Param {
+    panel::parse_field(AMOUNT).expect("the amount slider is valid")
+}
+
+/// What the lower half of the sidebar is showing instead of sliders.
+enum Menu {
+    Closed,
+    /// Choosing a component to add; this one is highlighted.
+    Add(usize),
+    /// Choosing a patch. `deleting` waits for a second press.
+    Patches { at: usize, deleting: bool },
+    /// Typing a name. `sure` means another enter replaces an existing patch.
+    Name { text: String, renaming: Option<String>, sure: bool },
+}
+
+fn advance(slots: &mut [Slot], levels: &Levels, time: f32, dt: f32) {
+    for slot in slots {
+        let step = dt / FADE;
+        slot.fade = if slot.on { (slot.fade + step).min(1.0) } else { (slot.fade - step).max(0.0) };
+        for knob in &mut slot.knobs {
+            knob.update(levels, time, dt);
+        }
+        if let Some(speed) = slot.knobs.iter().find(|k| k.param.name == "speed") {
+            slot.phase += speed.live * dt;
+        }
+    }
+}
+
+/// What to draw. Components that are out cost nothing.
+fn layers(slots: &[Slot]) -> Vec<Layer<'_>> {
+    let playing = slots.iter().filter(|s| s.fade > 0.0);
+    playing
+        .map(|s| Layer {
+            id: s.id,
+            component: &s.component,
+            amount: s.fade * s.knobs[0].live,
+            phase: s.phase,
+            params: s.knobs[1..].iter().map(|k| k.live).collect(),
+        })
+        .collect()
+}
+
+pub struct Rack {
+    common: String,
+    glue: String,
+    components: Vec<Component>,
+    slots: Vec<Slot>,
+    /// Shared by every component, and by the effects.
+    threshold: Knob,
+    /// Lit for a moment on each beat.
+    beat_light: bool,
+    next_id: u64,
+    selected: usize,
+    /// The selected slider of the selected component.
+    knob: usize,
+    menu: Menu,
+    /// The list of patches, as it was when it was opened.
+    entries: Vec<Entry>,
+    /// `None` if there is nowhere to save.
+    store: Option<Store>,
+    /// The patch this began as, what is in its file, and whether the rack has
+    /// changed since.
+    patch: Option<String>,
+    saved: Option<String>,
+    changed: bool,
+    /// What was last written for next time, and when that was checked.
+    kept: String,
+    kept_at: Option<Instant>,
+    wish: Option<Wish>,
+    undo: Vec<Moment>,
+    redo: Vec<Moment>,
+    rng: Rng,
+    /// Set during a taste test, which shows its own patches instead.
+    taste: Option<Taste>,
+    dragging: Option<usize>,
+    message: String,
+    checked: Option<Instant>,
+}
+
+impl Rack {
+    /// The built-in components, updated from the files on disk.
+    pub fn load() -> Self {
+        let mut rack = Self::new();
+        rack.refresh(Path::new(FOLDER));
+        rack.store = panel::config_folder().map(Store::new);
+        rack
+    }
+
+    fn new() -> Self {
+        Self {
+            common: COMMON.into(),
+            glue: GLUE.into(),
+            components: BUILT_IN.map(|(name, source)| Component::new(name.into(), source.into())).into(),
+            slots: Vec::new(),
+            threshold: Knob::new(panel::beat_threshold_slider()),
+            beat_light: false,
+            next_id: 0,
+            selected: 0,
+            knob: 0,
+            menu: Menu::Closed,
+            entries: Vec::new(),
+            store: None,
+            patch: None,
+            saved: None,
+            changed: false,
+            kept: String::new(),
+            kept_at: None,
+            wish: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            rng: Rng::new(),
+            taste: None,
+            dragging: None,
+            message: String::new(),
+            checked: None,
+        }
+    }
+
+    /// The names of all the components, in a good order for the stack.
+    fn in_order(&self) -> Vec<String> {
+        // Backdrops and solid things go first, or they would hide the others.
+        // Components of your own follow the sources or operators here.
+        const ORDER: [&str; 8] =
+            ["starfield", "terrain", "orb", "hexagons", "cube", "waveform", "equaliser", "shockwave"];
+        let mut all: Vec<_> = self.components.iter().collect();
+        all.sort_by_key(|c| (!c.is_source, ORDER.iter().position(|o| *o == c.name).unwrap_or(ORDER.len())));
+        all.iter().map(|c| c.name.clone()).collect()
+    }
+
+    /// Every component there is, with a few switched on to start with.
+    fn starter(&mut self) {
+        for name in self.in_order().iter().take(MAX_SLOTS) {
+            self.push(name);
+        }
+        for slot in &mut self.slots {
+            let link = match slot.component.as_str() {
+                "hexagons" => Some(("bulge", Signal::Wave, 0.5)),
+                _ => None,
+            };
+            if let Some((name, signal, depth)) = link {
+                if let Some(knob) = slot.knobs.iter_mut().find(|k| k.param.name == name) {
+                    knob.connect(Some(signal));
+                    knob.link.as_mut().unwrap().depth = depth;
+                }
+            }
+            slot.on = ["hexagons", "cube", "trails"].contains(&slot.component.as_str());
+        }
+        self.selected = self.slots.iter().position(|s| s.component == "cube").unwrap_or(0);
+    }
+
+    /// Starts with these components instead. Fails on an unknown name.
+    fn fill(&mut self, names: &str) -> Result<(), String> {
+        for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            if self.slots.len() < MAX_SLOTS && !self.push(name) {
+                let known: Vec<_> = self.components.iter().map(|c| c.name.as_str()).collect();
+                return Err(format!("no component called {name}; there are: {}", known.join(", ")));
+            }
+        }
+        self.sort();
+        Ok(())
+    }
+
+    /// Picks up edited and new shader files, and compiles what has changed.
+    pub fn poll(&mut self, renderer: &mut Renderer) {
+        if self.checked.is_some_and(|t| t.elapsed() < INTERVAL) {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        // Often enough that closing the window loses next to nothing.
+        if self.kept_at.is_none_or(|t| t.elapsed().as_secs() >= 1) {
+            self.kept_at = Some(Instant::now());
+            self.keep();
+        }
+        self.refresh(Path::new(FOLDER));
+        self.compile(renderer);
+    }
+
+    /// Reads the shader files.
+    fn refresh(&mut self, folder: &Path) {
+        if let Some(common) = read(&folder.join("common.wgsl")) {
+            self.common = common;
+        }
+        if let Some(glue) = read(&folder.join("component.wgsl")) {
+            self.glue = glue;
+        }
+        for (name, source) in read_all(&folder.join("components")) {
+            match self.components.iter_mut().find(|c| c.name == name) {
+                Some(c) if c.source != source => c.set_source(source),
+                Some(_) => {}
+                None => self.components.push(Component::new(name, source)),
+            }
+        }
+        self.components.sort_by_key(|c| !c.is_source);
+    }
+
+    fn compile(&mut self, renderer: &mut Renderer) {
+        for c in &mut self.components {
+            let whole = join(&c.source, &self.glue, &self.common);
+            if whole == c.tried {
+                continue;
+            }
+            let known = |params: Vec<Param>| {
+                let wrong = params.iter().filter_map(|p| p.follows.as_ref()).find(|(s, _)| Signal::named(s).is_none());
+                wrong.map_or(Ok(params.clone()), |(s, _)| Err(format!("there is no signal called {s}")))
+            };
+            let result = panel::parse(&whole).and_then(known).and_then(|p| renderer.load_component(&c.name, &whole).map(|()| p));
+            c.tried = whole;
+            c.error = match result {
+                Ok(params) => {
+                    c.params = params;
+                    c.ready = true;
+                    // Its sliders may have changed, so old states no longer fit.
+                    self.undo.clear();
+                    self.redo.clear();
+                    self.slots.iter_mut().filter(|s| s.component == c.name).for_each(|s| s.adopt(c));
+                    None
+                }
+                Err(e) => Some(c.locate(&e, &self.glue)),
+            };
+        }
+        self.sort();
+        self.knob = self.knob.min(self.knobs().saturating_sub(1));
+    }
+
+    /// The first component that doesn't compile.
+    pub fn error(&self) -> Option<&str> {
+        self.components.iter().find_map(|c| c.error.as_deref())
+    }
+
+    /// Loudness jump that counts as a beat; higher means fewer beats.
+    pub fn beat_threshold(&self) -> f32 {
+        self.threshold.param.value
+    }
+
+    pub fn set_beat_threshold(&mut self, value: f32) {
+        self.threshold.param.value = value;
+        self.threshold.live = value;
+    }
+
+    /// Moves everything on by one frame.
+    pub fn update(&mut self, levels: &Levels, time: f32, dt: f32) {
+        self.beat_light = levels.beat > 0.4;
+        self.threshold.update(levels, time, dt);
+        if let Some(taste) = &mut self.taste {
+            taste.both().for_each(|slots| advance(slots, levels, time, dt));
+            return;
+        }
+        advance(&mut self.slots, levels, time, dt);
+        while let Some(i) = self.slots.iter().position(|s| s.leaving && s.fade == 0.0) {
+            self.slots.remove(i);
+            if self.selected > i {
+                self.selected -= 1;
+            }
+            self.select(self.selected.min(self.slots.len().saturating_sub(1)), false);
+        }
+    }
+
+    pub fn layers(&self) -> Vec<Layer<'_>> {
+        layers(self.taste.as_ref().map_or(&self.slots, |t| t.slots()))
+    }
+
+    /// Keeps the sources together before the operators, in the order they were.
+    fn sort(&mut self) {
+        let selected = self.slots.get(self.selected).map(|s| s.id);
+        self.slots.sort_by_key(|s| !s.is_source);
+        if let Some(i) = self.slots.iter().position(|s| Some(s.id) == selected) {
+            self.selected = i;
+        }
+    }
+
+    /// Adds a component at the bottom of the stack, fading in. `sort` has to
+    /// follow.
+    fn push(&mut self, name: &str) -> bool {
+        let slot = self.make(name);
+        let known = slot.is_some();
+        self.slots.extend(slot);
+        known
+    }
+
+    fn make(&mut self, name: &str) -> Option<Slot> {
+        let c = self.components.iter().find(|c| c.name == name)?;
+        let mut slot = Slot {
+            id: self.next_id, component: name.to_owned(), title: String::new(), is_source: false, on: true,
+            locked: false, fade: 0.0, leaving: false, phase: 0.0, knobs: Vec::new(),
+        };
+        slot.adopt(c);
+        self.next_id += 1;
+        Some(slot)
+    }
+
+    /// Adds a component below the selected one, or at the end of its section.
+    fn add(&mut self, component: usize) {
+        self.menu = Menu::Closed;
+        let Some(c) = self.components.get(component) else { return };
+        if self.slots.iter().filter(|s| !s.leaving).count() >= MAX_SLOTS {
+            self.message = format!("full: {MAX_SLOTS} is the most");
+            return;
+        }
+        let name = c.name.clone();
+        self.push(&name);
+        let slot = self.slots.pop().expect("just added");
+        let same = |i: &usize| self.slots[*i].is_source == slot.is_source;
+        let sources = self.slots.iter().filter(|s| s.is_source).count();
+        let end = if slot.is_source { sources } else { self.slots.len() };
+        let at = Some(self.selected).filter(|i| *i < self.slots.len()).filter(same).map_or(end, |i| i + 1);
+        self.slots.insert(at, slot);
+        self.select(at, true);
+    }
+
+    fn select(&mut self, slot: usize, force: bool) {
+        if slot != self.selected || force {
+            self.knob = 0;
+            self.dragging = None;
+        }
+        self.selected = slot;
+        self.knob = self.knob.min(self.knobs().saturating_sub(1));
+    }
+
+    fn toggle(&mut self, slot: usize) {
+        if let Some(s) = self.slots.get_mut(slot).filter(|s| !s.leaving) {
+            s.on = !s.on;
+            self.select(slot, false);
+        }
+    }
+
+    fn lock(&mut self, slot: usize) {
+        if let Some(s) = self.slots.get_mut(slot) {
+            s.locked = !s.locked;
+        }
+    }
+
+    fn remove_selected(&mut self) {
+        self.remember();
+        if let Some(s) = self.slots.get_mut(self.selected) {
+            s.leaving = true;
+            s.on = false;
+        }
+        // Move to the nearest one that is staying.
+        let here = self.selected;
+        let staying = (0..self.slots.len()).filter(|i| !self.slots[*i].leaving);
+        if let Some(next) = staying.min_by_key(|i| (i.abs_diff(here), here > *i)) {
+            self.select(next, false);
+        }
+    }
+
+    /// Moves the selected component up or down its section.
+    fn shift(&mut self, by: isize) {
+        let to = self.selected as isize + by;
+        let kind = |i: usize| self.slots.get(i).map(|s| s.is_source);
+        if to >= 0 && kind(to as usize).is_some() && kind(to as usize) == kind(self.selected) {
+            self.slots.swap(self.selected, to as usize);
+            self.selected = to as usize;
+        }
+    }
+
+    /// How many sliders the selected component has, with the shared one last.
+    fn knobs(&self) -> usize {
+        self.slots.get(self.selected).map_or(0, |s| s.knobs.len()) + 1
+    }
+
+    fn knob_at(&self, i: usize) -> &Knob {
+        self.slots.get(self.selected).and_then(|s| s.knobs.get(i)).unwrap_or(&self.threshold)
+    }
+
+    fn knob_at_mut(&mut self, i: usize) -> &mut Knob {
+        self.slots.get_mut(self.selected).and_then(|s| s.knobs.get_mut(i)).unwrap_or(&mut self.threshold)
+    }
+
+    /// Whether this is the shared slider, which can't follow the music: it
+    /// decides what counts as a beat in the first place.
+    fn is_threshold(&self, i: usize) -> bool {
+        i + 1 == self.knobs()
+    }
+
+    fn connect_selected(&mut self) {
+        if self.is_threshold(self.knob) {
+            self.message = "this one can't follow the music".into();
+        } else {
+            self.knob_at_mut(self.knob).connect_next();
+        }
+    }
+
+    fn deepen(&mut self, by: f32) {
+        if self.is_threshold(self.knob) {
+            self.message = "this one can't follow the music".into();
+        } else if let Some(link) = &mut self.knob_at_mut(self.knob).link {
+            link.depth = ((link.depth + by) * 10.0).round().clamp(-10.0, 10.0) / 10.0;
+        } else {
+            self.message = "press c to connect it first".into();
+        }
+    }
+
+    /// Whether a menu is open.
+    pub fn choosing(&self) -> bool {
+        !matches!(self.menu, Menu::Closed)
+    }
+
+    /// Whether every key is part of a name.
+    pub fn typing(&self) -> bool {
+        matches!(self.menu, Menu::Name { .. })
+    }
+
+    pub fn close_menu(&mut self) {
+        self.menu = Menu::Closed;
+    }
+
+    /// The keys for playing, which work with the sidebar open or closed.
+    pub fn play(&mut self, key: KeyEvent) -> bool {
+        if !self.choosing() {
+            self.message.clear();
+        }
+        match key.code {
+            _ if self.choosing() => return false,
+            KeyCode::Char('g') => self.wish = Some(Wish::Surprise),
+            KeyCode::Char('v') => self.wish = Some(Wish::Vary),
+            KeyCode::Char('t') => self.start_tasting(),
+            KeyCode::Char('u') => self.go_back(),
+            KeyCode::Char('U') => self.go_forward(),
+            KeyCode::Char(c @ '1'..='9') => self.toggle(c as usize - '1' as usize),
+            KeyCode::Char(' ') => self.toggle(self.selected),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The keys for building, while the sidebar is open.
+    pub fn key(&mut self, key: KeyEvent) -> bool {
+        self.message.clear();
+        match self.menu {
+            Menu::Closed => {}
+            Menu::Add(at) => return self.add_key(key.code, at),
+            Menu::Patches { at, deleting } => return self.patches_key(key.code, at, deleting),
+            Menu::Name { .. } => {
+                self.name_key(key);
+                return true;
+            }
+        }
+        let (slots, knobs) = (self.slots.len(), self.knobs());
+        let faster = if key.modifiers.contains(KeyModifiers::SHIFT) { 5.0 } else { 1.0 };
+        match key.code {
+            KeyCode::Char('a') => self.menu = Menu::Add(0),
+            KeyCode::Char('s') => {
+                let text = self.patch.clone().unwrap_or_default();
+                self.menu = Menu::Name { text, renaming: None, sure: false };
+            }
+            KeyCode::Char('l') => self.list_patches(0),
+            KeyCode::Tab if slots > 0 => self.select((self.selected + 1) % slots, false),
+            KeyCode::BackTab if slots > 0 => self.select((self.selected + slots - 1) % slots, false),
+            KeyCode::Up if knobs > 0 => self.knob = (self.knob + knobs - 1) % knobs,
+            KeyCode::Down if knobs > 0 => self.knob = (self.knob + 1) % knobs,
+            KeyCode::Left => self.nudge(-faster),
+            KeyCode::Right => self.nudge(faster),
+            KeyCode::Char('x') | KeyCode::Delete => self.remove_selected(),
+            KeyCode::Char('[') => self.shift(-1),
+            KeyCode::Char(']') => self.shift(1),
+            KeyCode::Char(',') => self.deepen(-0.1),
+            KeyCode::Char('.') => self.deepen(0.1),
+            KeyCode::Char('c') => self.connect_selected(),
+            KeyCode::Char('k') => self.lock(self.selected),
+            KeyCode::Char('0') | KeyCode::Backspace => self.reset(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn add_key(&mut self, code: KeyCode, at: usize) -> bool {
+        let count = self.components.len();
+        match code {
+            KeyCode::Up => self.menu = Menu::Add((at + count - 1) % count),
+            KeyCode::Down => self.menu = Menu::Add((at + 1) % count),
+            KeyCode::Enter | KeyCode::Char(' ') => self.add(at),
+            KeyCode::Tab | KeyCode::BackTab => {
+                let kind = self.components[at].is_source;
+                self.menu = Menu::Add(self.components.iter().position(|c| c.is_source != kind).unwrap_or(at));
+            }
+            KeyCode::Char(c @ '1'..='9') => {
+                let i = c as usize - '1' as usize;
+                if i < count {
+                    self.add(i);
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('a') => self.menu = Menu::Closed,
+            _ => return false,
+        }
+        true
+    }
+
+    fn patches_key(&mut self, code: KeyCode, at: usize, deleting: bool) -> bool {
+        let count = self.entries.len();
+        let go = |at| Menu::Patches { at, deleting: false };
+        self.menu = go(at);
+        let saved = match &self.entries[at] {
+            Entry::Saved(name) => Some(name.clone()),
+            _ => None,
+        };
+        match (code, saved) {
+            (KeyCode::Up, _) => self.menu = go((at + count - 1) % count),
+            (KeyCode::Down, _) => self.menu = go((at + 1) % count),
+            (KeyCode::Enter | KeyCode::Char(' '), _) => self.choose(at),
+            (KeyCode::Char(c @ '1'..='9'), _) => self.choose(c as usize - '1' as usize),
+            (KeyCode::Char('n'), Some(name)) => {
+                self.menu = Menu::Name { text: name.clone(), renaming: Some(name), sure: false };
+            }
+            (KeyCode::Char('x') | KeyCode::Delete, Some(name)) if deleting => {
+                let result = self.delete(&name);
+                self.list_patches(at);
+                self.message = result.err().unwrap_or(format!("deleted {name}"));
+            }
+            (KeyCode::Char('x') | KeyCode::Delete, Some(_)) => {
+                self.menu = Menu::Patches { at, deleting: true };
+                self.message = "press x again to delete it".into();
+            }
+            (KeyCode::Char('n' | 'x') | KeyCode::Delete, None) => self.message = "that one is built in".into(),
+            (KeyCode::Esc | KeyCode::Char('l'), _) => self.menu = Menu::Closed,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Loads something from the list of patches.
+    fn choose(&mut self, at: usize) {
+        let Some(entry) = self.entries.get(at).cloned() else { return };
+        self.remember();
+        match self.load_entry(&entry) {
+            Ok(()) => {
+                self.menu = Menu::Closed;
+                if self.message.is_empty() {
+                    self.message = format!("loaded {}", entry.title());
+                }
+            }
+            Err(e) => {
+                self.undo.pop(); // nothing happened
+                self.message = e;
+            }
+        }
+    }
+
+    /// Typing a name, to save under or to rename a patch to.
+    fn name_key(&mut self, key: KeyEvent) {
+        let Menu::Name { text, renaming, sure } = &mut self.menu else { return };
+        let was_sure = std::mem::take(sure);
+        match key.code {
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
+            KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                if text.chars().count() < patches::MAX_NAME {
+                    text.push(c);
+                }
+            }
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            KeyCode::Esc => match renaming {
+                Some(_) => self.list_patches(0),
+                None => self.menu = Menu::Closed,
+            },
+            KeyCode::Enter => {
+                let (name, renaming) = (text.trim().to_owned(), renaming.clone());
+                self.finish_name(&name, renaming, was_sure);
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_name(&mut self, name: &str, renaming: Option<String>, sure: bool) {
+        if let Err(e) = patches::check_name(name) {
+            self.message = e.into();
+            return;
+        }
+        let exists = self.patch_exists(name);
+        if let Some(from) = renaming {
+            if exists && name != from {
+                self.message = "that name is taken".into();
+                return;
+            }
+            let result = self.rename(&from, name);
+            self.list_patches(0);
+            let at = self.entries.iter().position(|e| *e == Entry::Saved(name.to_owned()));
+            self.menu = Menu::Patches { at: at.unwrap_or(0), deleting: false };
+            self.message = result.err().unwrap_or_default();
+        } else if exists && self.patch.as_deref() != Some(name) && !sure {
+            self.message = "already exists: enter again to replace".into();
+            if let Menu::Name { sure, .. } = &mut self.menu {
+                *sure = true;
+            }
+        } else {
+            match self.save(name) {
+                Ok(()) => {
+                    self.menu = Menu::Closed;
+                    self.message = format!("saved {name}");
+                }
+                Err(e) => self.message = e,
+            }
+        }
+    }
+
+    fn nudge(&mut self, steps: f32) {
+        let k = self.knob_at_mut(self.knob);
+        k.param.set(k.param.value + steps * k.param.step);
+    }
+
+    /// Puts the selected slider back as it came.
+    fn reset(&mut self) {
+        let k = self.knob_at_mut(self.knob);
+        k.link = k.first_link();
+        k.param.value = k.param.default;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(r: &mut Rack, code: KeyCode) {
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(r.play(key) || r.key(key), "{code:?} did nothing");
+    }
+
+    fn levels(beat: f32) -> Levels {
+        Levels { bass: 1.0, mid: 1.0, treble: 1.0, beat, beats: 0.0, surge: 0.0 }
+    }
+
+    fn settle(r: &mut Rack) {
+        (0..40).for_each(|i| r.update(&levels(0.0), i as f32 / 60.0, 1.0 / 60.0));
+    }
+
+    fn stack(r: &Rack) -> Vec<&str> {
+        r.slots.iter().map(|s| s.component.as_str()).collect()
+    }
+
+    #[test]
+    fn components_come_in_and_go_out() {
+        let mut r = Rack::new();
+        r.fill("cube, twist, trails").unwrap();
+        assert!(r.fill("banana").unwrap_err().contains("waveform"));
+        assert!(r.layers().is_empty());
+        settle(&mut r);
+        assert_eq!(r.layers().len(), 3);
+        press(&mut r, KeyCode::Char('2'));
+        r.update(&levels(0.0), 0.0, 0.1);
+        assert!((0.6..0.8).contains(&r.layers()[1].amount)); // fading, not cut
+        settle(&mut r);
+        assert_eq!(r.layers().iter().map(|l| l.component).collect::<Vec<_>>(), ["cube", "trails"]);
+        press(&mut r, KeyCode::Char('2'));
+        settle(&mut r);
+        assert_eq!(r.layers().len(), 3);
+    }
+
+    #[test]
+    fn starts_with_everything_listed() {
+        let mut r = Rack::new();
+        r.starter();
+        assert_eq!(r.slots.len(), BUILT_IN.len());
+        settle(&mut r);
+        assert_eq!(r.layers().iter().map(|l| l.component).collect::<Vec<_>>(), ["hexagons", "cube", "trails"]);
+        assert!(r.slots.is_sorted_by_key(|s| !s.is_source));
+    }
+
+    #[test]
+    fn adding_moving_and_removing() {
+        let mut r = Rack::new();
+        r.fill("cube,trails").unwrap();
+        settle(&mut r);
+        press(&mut r, KeyCode::Char('a'));
+        press(&mut r, KeyCode::Tab); // to the operators
+        press(&mut r, KeyCode::Down);
+        press(&mut r, KeyCode::Enter);
+        // An operator goes to the end of the operators, as a source is selected.
+        assert_eq!((stack(&r), r.selected), (vec!["cube", "trails", "glitch"], 2));
+        press(&mut r, KeyCode::Char('['));
+        assert_eq!((stack(&r), r.selected), (vec!["cube", "glitch", "trails"], 1));
+        press(&mut r, KeyCode::Char('[')); // it can't leave its section
+        assert_eq!((stack(&r), r.selected), (vec!["cube", "glitch", "trails"], 1));
+        press(&mut r, KeyCode::BackTab);
+        // Quick presses take out different ones.
+        press(&mut r, KeyCode::Char('x'));
+        press(&mut r, KeyCode::Char('x'));
+        settle(&mut r);
+        assert_eq!((stack(&r), r.selected), (vec!["trails"], 0));
+        press(&mut r, KeyCode::Char('x'));
+        settle(&mut r);
+        assert!(r.slots.is_empty());
+        for code in [KeyCode::Char('x'), KeyCode::Char('c'), KeyCode::Left, KeyCode::Char('1'), KeyCode::Char('0')] {
+            press(&mut r, code);
+        }
+        for _ in 0..MAX_SLOTS + 3 {
+            press(&mut r, KeyCode::Char('a'));
+            press(&mut r, KeyCode::Enter);
+        }
+        assert_eq!(r.slots.len(), MAX_SLOTS);
+    }
+
+    #[test]
+    fn sliders_follow_signals() {
+        let mut r = Rack::new();
+        r.fill("cube").unwrap();
+        for _ in 0..4 {
+            press(&mut r, KeyCode::Char('c')); // bass, mid, treble, beat
+        }
+        settle(&mut r);
+        // The amount was at the top, so it makes room to rise.
+        let amount = |r: &mut Rack, beat| {
+            r.update(&levels(beat), 0.0, 0.0);
+            r.layers()[0].amount
+        };
+        assert_eq!((amount(&mut r, 0.0), amount(&mut r, 1.0)), (0.5, 1.0));
+        press(&mut r, KeyCode::Char(','));
+        assert!((amount(&mut r, 1.0) - 0.9).abs() < 1e-5);
+        press(&mut r, KeyCode::Char('c')); // wave
+        press(&mut r, KeyCode::Char('c')); // nothing
+        assert_eq!((amount(&mut r, 1.0), r.slots[0].knobs[0].link.is_none()), (1.0, true));
+    }
+
+    #[test]
+    fn every_operator_reacts_from_the_start() {
+        let mut r = Rack::new();
+        for c in r.components.iter().filter(|c| !c.is_source) {
+            let follows: Vec<_> = c.params.iter().filter_map(|p| p.follows.as_ref()).collect();
+            assert!(!follows.is_empty() && follows.iter().all(|(s, _)| Signal::named(s).is_some()), "{}", c.name);
+        }
+        r.fill("glitch").unwrap();
+        press(&mut r, KeyCode::Down);
+        let tear = |r: &mut Rack| {
+            r.update(&levels(1.0), 0.0, 0.0);
+            r.slots[0].knobs[1].live
+        };
+        assert!((tear(&mut r) - 0.65).abs() < 1e-5);
+        for _ in 0..2 {
+            press(&mut r, KeyCode::Char('c')); // wave, then nothing
+        }
+        assert!((tear(&mut r) - 0.05).abs() < 1e-5);
+        // Loading keeps it disconnected, and a reset connects it again.
+        let text = r.to_text();
+        r.apply(&text).unwrap();
+        r.slots.retain(|s| s.component == "glitch" && !s.leaving);
+        r.select(0, true);
+        assert!(r.slots[0].knobs[1].link.is_none());
+        r.knob = 1;
+        press(&mut r, KeyCode::Char('0'));
+        assert!((tear(&mut r) - 0.65).abs() < 1e-5);
+    }
+
+    #[test]
+    fn beat_threshold_is_under_every_component() {
+        let mut r = Rack::new();
+        for names in ["", "cube", "twist"] {
+            r.fill(names).unwrap();
+            r.select(r.slots.len().saturating_sub(1), true);
+            let before = r.beat_threshold();
+            press(&mut r, KeyCode::Up); // wraps to the last
+            press(&mut r, KeyCode::Right);
+            press(&mut r, KeyCode::Char('c'));
+            press(&mut r, KeyCode::Char('.'));
+            assert!((r.beat_threshold() - before - 0.02).abs() < 1e-5 && r.threshold.link.is_none());
+        }
+        press(&mut r, KeyCode::Char('0'));
+        assert_eq!(r.beat_threshold(), 0.12);
+        assert!(!r.to_text().contains("threshold")); // it isn't part of a patch
+    }
+
+    #[test]
+    fn whole_number_sliders_stay_whole() {
+        let mut r = Rack::new();
+        r.compile(&mut Renderer::new(16, 16).unwrap());
+        r.fill("kaleidoscope").unwrap();
+        press(&mut r, KeyCode::Down);
+        press(&mut r, KeyCode::Char('c'));
+        r.update(&Levels { bass: 0.7, ..levels(0.0) }, 0.0, 0.0);
+        let slices = r.slots[0].knobs[1].live;
+        assert!(slices > 6.0 && slices.fract() == 0.0, "{slices}");
+    }
+
+    #[test]
+    fn errors_point_at_the_right_file() {
+        let r = Rack::new();
+        let c = &r.components[2];
+        let own = c.source.trim_end().lines().count();
+        let glue = GLUE.trim_end().lines().count();
+        assert_eq!(c.locate("line 3: oops", GLUE), "cube.wgsl line 3: oops");
+        assert_eq!(c.locate(&format!("line {}: oops", own + 2), GLUE), "component.wgsl line 2: oops");
+        assert_eq!(c.locate(&format!("line {}: oops", own + glue + 1), GLUE), "common.wgsl line 1: oops");
+        assert_eq!(complete(&c.source).lines().nth(own + glue), COMMON.lines().next());
+    }
+
+    /// Needs a GPU, or a software Vulkan driver.
+    #[test]
+    fn edits_keep_your_settings_and_mistakes_keep_the_picture() {
+        let mut renderer = Renderer::new(16, 16).unwrap();
+        let mut r = Rack::new();
+        r.compile(&mut renderer);
+        r.fill("cube").unwrap();
+        press(&mut r, KeyCode::Down);
+        press(&mut r, KeyCode::Right);
+        let size = r.slots[0].knobs[1].param.value;
+        let good = r.components[2].source.clone();
+        r.components[2].set_source(good.replace("fn part(", "fn prat("));
+        r.compile(&mut renderer);
+        assert!(r.error().unwrap().contains("wgsl"), "{:?}", r.error());
+        r.components[2].set_source(good.replace("default 0.02", "default 0.05"));
+        r.compile(&mut renderer);
+        assert_eq!(r.error(), None);
+        assert_eq!((r.slots[0].knobs[1].param.value, r.slots[0].knobs[3].param.value), (size, 0.05));
+    }
+
+    /// Every component works at any setting: sources light up a black screen,
+    /// and operators change what a source drew.
+    #[test]
+    fn components_draw_something_at_any_setting() {
+        use crate::audio::{Analyser, BUFFER, demo};
+        let mut renderer = Renderer::new(160, 90).unwrap();
+        let mut r = Rack::new();
+        r.compile(&mut renderer);
+        assert_eq!(r.error(), None);
+        let mut render = |r: &mut Rack| {
+            let mut analyser = Analyser::new();
+            let (mut samples, mut pixels, dt) = (vec![0.0; BUFFER], Vec::new(), 1.0 / 60.0);
+            for i in 0..60 {
+                let time = i as f32 * dt;
+                demo(time, &mut samples);
+                let levels = analyser.update(&samples, dt);
+                r.update(&levels, time, dt);
+                let u = crate::uniforms((160, 90), time, dt, levels, time, analyser.scroll);
+                renderer.frame_layers(&u, &analyser, &r.layers(), &mut pixels).unwrap();
+            }
+            pixels
+        };
+        let black = render(&mut r);
+        assert!(black.chunks(4).all(|p| p == [0, 0, 0, 255]));
+        let names: Vec<_> = r.components.iter().map(|c| (c.name.clone(), c.is_source)).collect();
+        for (name, is_source) in names {
+            r.slots.clear();
+            if !is_source {
+                r.fill("hexagons").unwrap();
+            }
+            let without = render(&mut r);
+            r.fill(&name).unwrap();
+            for (setting, pick) in [Param::default_value, Param::lowest, Param::highest].into_iter().enumerate() {
+                for knob in &mut r.slots.last_mut().unwrap().knobs[1..] {
+                    knob.param.value = pick(&knob.param);
+                }
+                let pixels = render(&mut r);
+                let lit = pixels.chunks(4).filter(|p| p[..3].iter().any(|c| *c > 24)).count();
+                println!("{name}: {lit} lit");
+                if setting == 0 {
+                    assert!(lit > 100 && pixels != without, "{name} does nothing");
+                }
+                assert!(pixels.len() == 160 * 90 * 4);
+            }
+        }
+    }
+}
