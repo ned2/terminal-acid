@@ -26,7 +26,7 @@ const HELP: [&str; 7] = [
     " 0 reset   c connect to music  , . amount",
     " g surprise me   v vary it   k lock this",
     " u undo  U redo  s save  l load  e hide",
-    " b gallery   t taste test",
+    " b gallery   t taste test   F11 full",
 ];
 const PICK_HELP: [&str; 1] = [" ↑↓ ←→   enter/1-9 add   esc cancel"];
 const PATCH_HELP: [&str; 2] = [" ↑↓ enter/1-9 load   esc cancel", " n rename   x delete"];
@@ -498,7 +498,9 @@ mod tests {
         mouse(&mut r, left, other + 1, 2); // the kaleidoscope's light
         assert!(r.slots[2].on && r.selected == 2);
         mouse(&mut r, right, other + 9, 3); // the trails
-        assert!(r.slots[3].locked && r.selected == 2);
+        assert!(r.slots[3].locked && r.selected == 3);
+        r.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert!(!r.slots[3].locked && r.message == "unlocked Zoom trails");
         mouse(&mut r, left, 12, 3); // the cube's name
         assert!(r.slots[1].on && r.selected == 1);
         // Title, column names, two rows, heading, amount, then the cube's own sliders.

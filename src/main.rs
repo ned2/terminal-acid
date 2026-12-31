@@ -47,6 +47,7 @@ Keys: shift with an arrow  select a component    space  bring it in or out
       e  open or close the controls, which show the other keys
       m  switch between microphone and system audio
       +/-  sensitivity    h  hide the status line    q  quit
+      F11  full screen: only the picture, until F11 or esc
 
 Edits in src/shaders show up as soon as you save, and a new file in
 src/shaders/components becomes a new component.";
@@ -167,6 +168,9 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     let mut show_status = true;
     let mut quit = false;
     let mut reopen = false;
+    // Whether the picture has the whole screen, and the sidebar was open before.
+    let mut full = false;
+    let mut open_before = false;
     let (mut shown, mut shown_since, mut shown_fps) = (0u32, start, 0.0);
 
     loop {
@@ -183,6 +187,20 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         quit = true
+                    }
+                    // Even in the gallery, but not while typing a name.
+                    KeyCode::F(11) if !(open && rack.typing()) => {
+                        full = !full;
+                        if full {
+                            open_before = open || std::mem::take(&mut reopen);
+                            if open {
+                                toggle(&mut open, &mut screen, &mut renderer);
+                            }
+                        } else if open_before && rack.on_stage() {
+                            reopen = true;
+                        } else if open_before && !open {
+                            toggle(&mut open, &mut screen, &mut renderer);
+                        }
                     }
                     _ if rack.stage_key(key) => {}
                     // Before anything else, or typing a "q" would quit.
@@ -202,6 +220,12 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     KeyCode::Char('e') => toggle(&mut open, &mut screen, &mut renderer),
                     KeyCode::Esc if open => toggle(&mut open, &mut screen, &mut renderer),
                     _ if open && rack.key(key) => {}
+                    KeyCode::Esc if full => {
+                        full = false;
+                        if open_before {
+                            toggle(&mut open, &mut screen, &mut renderer);
+                        }
+                    }
                     KeyCode::Char('q') | KeyCode::Esc => quit = true,
                     KeyCode::Char('m') => {
                         let source = if capture.source == Source::Mic {
@@ -265,6 +289,13 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         analyser.beats.margin = rack.beat_threshold();
         let levels = analyser.update(&samples, dt);
 
+        // Full screen has no status line, unless something needs saying.
+        let needed = rack.error().is_some() || capture.error().is_some() || rack.tasting();
+        if screen.set_status_row(!full || needed) {
+            let (w, h) = screen.picture_size();
+            renderer.resize(w, h);
+        }
+
         let size = renderer.size();
         let time = (now - start).as_secs_f32();
         let uniforms = Uniforms::new(size, time, dt, levels, analyser.scroll);
@@ -283,7 +314,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             )),
             (false, None) => None,
             (true, None) => Some(format!(
-                " {} | bass {} mid {} treble {} beat {} | gain {:.2} | {shown_fps:.0} fps | space in/out  g surprise  v vary  u undo  m source  +/- gain  q quit",
+                " {} | bass {} mid {} treble {} beat {} | gain {:.2} | {shown_fps:.0} fps | space in/out  g surprise  v vary  u undo  m source  +/- gain  F11 full screen  q quit",
                 capture.source.label(),
                 meter(levels.bass),
                 meter(levels.mid),

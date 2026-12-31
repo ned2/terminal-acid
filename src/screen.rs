@@ -50,6 +50,8 @@ pub struct Screen {
     pub rows: u16,
     /// Columns taken by the sidebar on the right; 0 when it is closed.
     sidebar: u16,
+    /// Whether the last row is kept for the status line.
+    status_row: bool,
     clear: bool,
     frame: u64,
     /// Files sent to the terminal, which deletes each one once it is read.
@@ -65,6 +67,7 @@ impl Screen {
             cols: 0,
             rows: 0,
             sidebar: 0,
+            status_row: true,
             clear: false,
             frame: 0,
             pending: VecDeque::new(),
@@ -96,17 +99,25 @@ impl Screen {
         self.sidebar = width;
     }
 
+    /// Returns whether this changed the size of the picture.
+    pub fn set_status_row(&mut self, on: bool) -> bool {
+        let changed = on != self.status_row;
+        self.clear |= changed;
+        self.status_row = on;
+        changed
+    }
+
     fn picture_cols(&self) -> u16 {
         self.cols.saturating_sub(self.sidebar).max(1)
     }
 
     pub fn on_button(&self, column: u16, row: u16) -> bool {
-        row + 1 == self.rows && column + BUTTON.len() as u16 >= self.cols
+        self.status_row && row + 1 == self.rows && column + BUTTON.len() as u16 >= self.cols
     }
 
-    /// Rows for the picture; the last row is the status line.
+    /// Rows for the picture: all but the status line.
     pub fn picture_rows(&self) -> u16 {
-        self.rows.saturating_sub(1).max(1)
+        self.rows.saturating_sub(self.status_row as u16).max(1)
     }
 
     /// The best render size for this terminal.
@@ -155,8 +166,10 @@ impl Screen {
         for (i, line) in sidebar.iter().enumerate() {
             write!(out, "\x1b[{};{}H{line}", i + 1, self.picture_cols() + 1)?;
         }
-        write!(out, "\x1b[{};1H\x1b[0m\x1b[K", self.rows)?;
-        if let Some(status) = status {
+        if self.status_row {
+            write!(out, "\x1b[{};1H\x1b[0m\x1b[K", self.rows)?;
+        }
+        if let Some(status) = status.filter(|_| self.status_row) {
             let room = (self.cols as usize).saturating_sub(BUTTON.len());
             let status: String = status.chars().take(room.saturating_sub(1)).collect();
             write!(out, "\x1b[2m{status:<room$}\x1b[0;7m{BUTTON}\x1b[0m")?;

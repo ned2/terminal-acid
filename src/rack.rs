@@ -705,6 +705,10 @@ impl Rack {
         self.taste.is_some() || self.gallery.is_some()
     }
 
+    pub fn tasting(&self) -> bool {
+        self.taste.is_some()
+    }
+
     pub fn stage_key(&mut self, key: KeyEvent) -> bool {
         self.taste_key(key) || self.gallery_key(key)
     }
@@ -807,6 +811,10 @@ impl Rack {
     fn lock(&mut self, slot: usize) {
         if let Some(s) = self.slots.get_mut(slot) {
             s.locked = !s.locked;
+            let now = if s.locked { "locked" } else { "unlocked" };
+            self.message = format!("{now} {}", s.title);
+            // So that the key and the mouse go on with the same one.
+            self.select(slot, false);
         }
     }
 
