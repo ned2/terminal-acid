@@ -11,6 +11,9 @@ use crate::render::Renderer;
 const TRIES: usize = 12;
 /// ...or this many seconds, as the picture stands still meanwhile.
 const PATIENCE: f32 = 0.3;
+/// Always this many, however slow the machine: most ideas are good, so it's rare
+/// for them all to be rejected.
+const FEWEST_TRIES: usize = 3;
 const UNDOS: usize = 100;
 /// At most this many components play at once after a change.
 const BUSY: usize = 6;
@@ -165,7 +168,7 @@ impl Rack {
         self.next_pair(renderer);
         let Some(wish) = self.wish.take() else { return };
         let begun = Instant::now();
-        for _ in 0..TRIES {
+        for tried in 1..=TRIES {
             let (slots, message) = match wish {
                 Wish::Surprise => (self.surprise(), String::new()),
                 Wish::Vary => match self.vary() {
@@ -190,7 +193,7 @@ impl Rack {
                 self.select(self.selected.min(self.slots.len().saturating_sub(1)), false);
                 return;
             }
-            if begun.elapsed().as_secs_f32() > PATIENCE {
+            if tried >= FEWEST_TRIES && begun.elapsed().as_secs_f32() > PATIENCE {
                 break;
             }
         }
