@@ -59,8 +59,9 @@ impl Ideas {
         }
     }
 
-    /// Drops the ideas that no longer fit.
-    fn check(&mut self, basis: [String; 2]) {
+    /// Drops the ideas that no longer fit. Returns whether the patch has changed.
+    fn check(&mut self, basis: [String; 2]) -> bool {
+        let changed = self.basis[Wish::Vary as usize] != basis[Wish::Vary as usize];
         for (wish, new) in [Wish::Surprise, Wish::Vary].into_iter().zip(basis) {
             let old = &mut self.basis[wish as usize];
             if *old != new {
@@ -71,6 +72,7 @@ impl Ideas {
                 self.trying.take_if(|(_, i)| i.wish == wish);
             }
         }
+        changed
     }
 
     /// Hears from the helper. Fails if it has stopped.
@@ -111,8 +113,13 @@ impl Ideas {
 }
 
 impl Rack {
+    pub(super) fn has_idea(&self, wish: Wish) -> bool {
+        self.ideas.ready.iter().any(|i| i.wish == wish)
+    }
+
     pub(super) fn ask(&mut self, wish: Wish) {
         self.wish = Some(wish);
+        self.changes.on_beat = false;
         self.ideas.duds[wish as usize] = 0;
     }
 
@@ -130,7 +137,9 @@ impl Rack {
             self.send(Vec::new());
         }
         let basis = self.basis();
-        self.ideas.check(basis);
+        if self.ideas.check(basis) {
+            self.auto.restart();
+        }
         if self.ideas.listen().is_err() {
             if self.wish.take().is_some() {
                 self.message = "could not try out any ideas".into();

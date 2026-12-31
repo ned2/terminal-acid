@@ -48,6 +48,7 @@ a slow wave.
 | `space` | bring the selected component in or out |
 | `g` | surprise me: a random patch |
 | `v` | vary the current patch a little |
+| `A` | auto mode: let it surprise you or vary by itself, or switch that off |
 | `k` | lock a component, so that `g` and `v` leave it alone |
 | `u` `U` | undo, redo |
 | `0` | reset a slider |
@@ -61,6 +62,12 @@ A new patch fades in over the old one, or the sliders glide if nothing else is
 different. **Patch fade**, under Global in the sidebar, sets how many seconds that
 takes; at 0 it changes at once. The old patch plays on while it fades, even if you
 change again before it has gone.
+
+In auto mode, the patch changes on the first beat after 20 seconds. **Auto every**
+and **Auto timing**, also under Global, set the time and whether to wait for a
+beat. Any change of your own starts the time again. A change on a beat
+hits at once, with only a short ghost of the old patch. Set **Patch fade** to 0 for
+a clean cut.
 
 Press `?` for the rest. Settings and patches are kept in
 `~/.config/terminal-acid/`.

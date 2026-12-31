@@ -2,7 +2,8 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
-use super::{Knob, Menu, Rack, THRESHOLD};
+use super::auto::{MODES, TIMINGS};
+use super::{AUTO, AUTO_EVERY, AUTO_TIMING, Knob, Menu, Rack, THRESHOLD};
 
 pub const WIDTH: u16 = 42;
 
@@ -153,12 +154,15 @@ impl Rack {
             }
             Row::Global => format!("\x1b[38;5;80m ── {:<w$}", "Global", w = W - 4),
             Row::Knob(i) if self.shared_at(i).is_some() => {
-                let tag = match self.shared_at(i) {
-                    Some(THRESHOLD) if self.beat_light => "●",
-                    Some(THRESHOLD) => "·",
-                    _ => "sec",
+                let (names, tag): (&[&str], _) = match self.shared_at(i) {
+                    Some(THRESHOLD) if self.beat_light => (&[], "●"),
+                    Some(THRESHOLD) => (&[], "·"),
+                    Some(AUTO) => (&MODES, ""),
+                    Some(AUTO_TIMING) => (&TIMINGS, ""),
+                    _ => (&[], "sec"),
                 };
-                draw_knob(self.knob_at(i), i == self.knob, LABEL + WIDER, tag)
+                let knob = self.knob_at(i);
+                draw_knob(knob, i == self.knob, LABEL + WIDER, names, tag)
             }
             Row::Knob(i) => {
                 let k = self.knob_at(i);
@@ -166,6 +170,7 @@ impl Rack {
                     k,
                     i == self.knob,
                     LABEL,
+                    &[],
                     k.link.as_ref().map_or("", |l| l.signal.name()),
                 )
             }
@@ -239,6 +244,15 @@ impl Rack {
         match &k.link {
             _ if self.shared_at(self.knob) == Some(THRESHOLD) => {
                 "higher: fewer beats. Shared by everything".into()
+            }
+            _ if self.shared_at(self.knob) == Some(AUTO) => {
+                "changes the patch by itself. Key: A".into()
+            }
+            _ if self.shared_at(self.knob) == Some(AUTO_EVERY) => {
+                "from one automatic change to the next".into()
+            }
+            _ if self.shared_at(self.knob) == Some(AUTO_TIMING) => {
+                "beat: on the next beat. fixed: on time".into()
             }
             _ if self.shared_at(self.knob).is_some() => {
                 "for g, v, undo and loading. 0: at once".into()
@@ -352,7 +366,8 @@ fn digit(row: Option<usize>) -> char {
 /// The dot is where you set the slider. When it follows a signal, the bright
 /// line shows where the signal has taken it.
 /// `tag` goes at the end.
-fn draw_knob(k: &Knob, selected: bool, label: usize, tag: &str) -> String {
+/// `names` are for the positions, if they mean something other than a number.
+fn draw_knob(k: &Knob, selected: bool, label: usize, names: &[&str], tag: &str) -> String {
     let p = &k.param;
     let column =
         |value: f32| ((value - p.min) / (p.max - p.min) * (TRACK - 1) as f32).round() as usize;
@@ -376,10 +391,16 @@ fn draw_knob(k: &Knob, selected: bool, label: usize, tag: &str) -> String {
         .collect();
     let (mark, style) = if selected { (">", BRIGHT) } else { (" ", "") };
     let value_style = if p.changed() { "\x1b[1;38;5;215m" } else { "" };
-    let value = format!("{:.*}", p.decimals, k.live);
     let end = LABEL + TAG - label;
+    let value = match names.get(k.live as usize) {
+        Some(name) => format!("{value_style}  {name:<w$}{BASE}", w = 5 + end),
+        None => {
+            let value = format!("{:.*}", p.decimals, k.live);
+            format!("{value_style}{value:>6.6} {BASE}\x1b[38;5;215m{tag:<end$}")
+        }
+    };
     format!(
-        "{style} {mark} {:<label$.label$}{BASE}{track}{BASE}{value_style}{value:>6.6} {BASE}\x1b[38;5;215m{tag:<end$} ",
+        "{style} {mark} {:<label$.label$}{BASE}{track}{BASE}{value} ",
         p.label,
     )
 }
@@ -523,9 +544,12 @@ mod tests {
             Row::Global,
             Row::Knob(7),
             Row::Knob(8),
+            Row::Knob(9),
+            Row::Knob(10),
+            Row::Knob(11),
             Row::Info,
         ];
-        assert_eq!(r.rows(40)[end - 4..=end], expected);
+        assert_eq!(r.rows(40)[end - 7..=end], expected);
         let row = r.rows(40).iter().position(|x| *x == Row::Knob(7)).unwrap() as u16;
         mouse(&mut r, left, (TRACK_START + WIDER + TRACK - 1) as i32, row);
         assert!((r.beat_threshold() - 0.6).abs() < 1e-5);

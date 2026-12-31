@@ -38,6 +38,7 @@ const GROUPS: [Group; 7] = [
         &[
             ("g", "surprise me"),
             ("v", "vary it a little"),
+            ("A", "auto: surprise, vary"),
             ("u U", "undo, redo"),
         ],
     ),

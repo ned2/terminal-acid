@@ -44,6 +44,7 @@ their sliders to the music.
 
 Keys: shift with an arrow  select a component    space  bring it in or out
       g  surprise me    v  vary it    u  undo
+      A  let it change by itself: surprise, vary or off
       s  save a patch   l  load one   b  look through the gallery
       e  open or close the controls    ?  show all the keys
       m  switch between microphone and system audio
@@ -331,13 +332,14 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 capture.source.label()
             )),
             None => Some(format!(
-                " {} | bass {} mid {} treble {} beat {} | gain {:.2} | {shown_fps:.0} fps",
+                " {} | bass {} mid {} treble {} beat {} | gain {:.2} | {shown_fps:.0} fps | {}",
                 capture.source.label(),
                 meter(levels.bass),
                 meter(levels.mid),
                 meter(levels.treble),
                 if levels.beat > 0.4 { '●' } else { '·' },
                 analyser.gain,
+                rack.auto_status(),
             )),
         };
         let sidebar = if open {

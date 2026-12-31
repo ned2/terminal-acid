@@ -33,6 +33,15 @@ pub struct Blend<'a> {
     /// How much is left of it and all before it, from 1 to 0, once the next one
     /// is over it.
     pub left: f32,
+    /// Whether its light goes behind the next one, which is then there in full.
+    pub ghost: bool,
+}
+
+/// What there is of the earlier patches together, as in `Blend`.
+struct Old {
+    view: wgpu::TextureView,
+    left: f32,
+    ghost: bool,
 }
 
 /// Must match `Me` in common.wgsl.
@@ -91,7 +100,9 @@ impl Layers {
             compile(&r.device, &layout, &source, pass, format).map_err(anyhow::Error::msg)
         };
         let finish = compile("under(p)", "display", OUTPUT_FORMAT)?;
-        let mixer = compile("before(p)", "feedback", FEEDBACK_FORMAT)?;
+        // With a phase, it is a ghost: never brighter than the two already are.
+        let mix = "select(before(p), max(under(p), before(p) * me.phase), me.phase > 0.0)";
+        let mixer = compile(mix, "feedback", FEEDBACK_FORMAT)?;
         let old =
             "textureSampleLevel(previous, smp, p / vec2f(params.aspect, 1.0) * 0.5 + 0.5, 0.0).rgb";
         let resizer = compile(old, "feedback", FEEDBACK_FORMAT)?;
@@ -219,7 +230,7 @@ impl Renderer {
             self.resize_layers(&mut layers, &mut encoder);
         }
         // What there is to see so far, and how much of it the next one leaves.
-        let mut old: Option<(wgpu::TextureView, f32)> = None;
+        let mut old: Option<Old> = None;
         let mut fades = 0;
         for blend in &blend {
             let view = match (blend.plays, blend.stack.last()) {
@@ -230,7 +241,11 @@ impl Renderer {
                 },
             };
             let view = self.mix(&mut layers, &mut encoder, view, old, &mut fades);
-            old = Some((view, blend.left));
+            old = Some(Old {
+                view,
+                left: blend.left,
+                ghost: blend.ghost,
+            });
         }
         let picture = self.draw_stack(&mut layers, &mut encoder, stack);
         let picture = self.mix(&mut layers, &mut encoder, picture, old, &mut fades);
@@ -281,16 +296,18 @@ impl Renderer {
         layers: &mut Layers,
         encoder: &mut wgpu::CommandEncoder,
         new: wgpu::TextureView,
-        old: Option<(wgpu::TextureView, f32)>,
+        old: Option<Old>,
         fades: &mut usize,
     ) -> wgpu::TextureView {
-        let Some((old, left)) = old else { return new };
+        let Some(Old { view, left, ghost }) = old else {
+            return new;
+        };
         let Some(me) = layers.mixer_me.get(*fades) else {
             return new;
         };
         let amount = Me {
-            amount: left,
-            phase: 0.0,
+            amount: if ghost { 1.0 } else { left },
+            phase: if ghost { left } else { 0.0 },
             unused: [0.0; 2],
         };
         self.queue.write_buffer(me, 0, bytemuck::bytes_of(&amount));
@@ -299,7 +316,7 @@ impl Renderer {
             .get_or_insert_with(|| [(); 2].map(|_| self.new_picture()));
         let into = &pictures[*fades % 2]; // `old` may be the other
         *fades += 1;
-        let bind = self.bind(&layers.layout, &old, &layers.no_params, (&new, me));
+        let bind = self.bind(&layers.layout, &view, &layers.no_params, (&new, me));
         super::draw(encoder, &layers.mixer, &bind, into);
         into.clone()
     }

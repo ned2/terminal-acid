@@ -13,6 +13,9 @@ use super::evolve::Moment;
 use super::{Knob, Link, MAX_SLOTS, Menu, Rack, Signal, Slot};
 use crate::config::write;
 
+/// Auto mode starts switched off, so as not to replace your patch unasked.
+const NOT_KEPT: &str = "auto";
+
 pub const MAX_NAME: usize = 30;
 
 /// Where patches are kept.
@@ -354,6 +357,9 @@ impl Rack {
         });
         self.settings = settings.collect();
         for Knob { param, .. } in &mut self.shared {
+            if param.name == NOT_KEPT {
+                continue;
+            }
             if let Some(value) = self.settings.get(&param.name) {
                 param.set(*value);
             }
@@ -363,7 +369,7 @@ impl Rack {
     fn keep_settings(&mut self) {
         let mut settings = self.settings.clone();
         for Knob { param, .. } in &self.shared {
-            if param.changed() {
+            if param.changed() && param.name != NOT_KEPT {
                 let rounded = format!("{:.*}", param.decimals, param.value);
                 let value = rounded.parse().unwrap_or(param.value);
                 settings.insert(param.name.clone(), value);
@@ -619,6 +625,7 @@ mod tests {
         let mut r = folder.rack(Some("orb"));
         let first = r.beat_threshold();
         r.set_patch_fade(1.25);
+        r.shared[super::super::AUTO].param.set(1.0); // always off at first
         r.keep();
         let mut r = folder.rack(Some("cube"));
         assert_eq!((r.beat_threshold(), r.patch_fade()), (first, 1.25));

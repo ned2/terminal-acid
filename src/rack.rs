@@ -2,6 +2,7 @@
 //! of each other, then the picture goes through the operators in turn. Any
 //! slider can follow the music.
 
+mod auto;
 mod change;
 mod evolve;
 mod gallery;
@@ -20,6 +21,7 @@ use crate::audio::Levels;
 use crate::render::{Blend, Layer, Renderer};
 use crate::shaders::{FOLDER, INTERVAL, read, read_all};
 use crate::slider::{self, Param};
+use auto::Auto;
 use change::Changes;
 use evolve::{Moment, Rng};
 use gallery::Gallery;
@@ -68,6 +70,9 @@ const MAX_SLOTS: usize = 48;
 /// The places of the sliders that every component shows.
 const THRESHOLD: usize = 0;
 const FADE_TIME: usize = 1;
+const AUTO: usize = 2;
+const AUTO_EVERY: usize = 3;
+const AUTO_TIMING: usize = 4;
 /// Seconds for a single component to come in or go out.
 const FADE: f32 = 0.35;
 /// Seconds for the slow wave to go up and down.
@@ -75,9 +80,13 @@ const WAVE_PERIOD: f32 = 8.0;
 /// Every component has this slider first; the rest come from its shader.
 const AMOUNT: &str = "amount: f32, // slider: Amount, 0 to 1, step 0.05, default 1";
 /// These are the same whatever is playing.
-const SHARED: [&str; 2] = [
+const SHARED: [&str; 5] = [
     "beat_threshold: f32, // slider: Beat threshold, 0.02 to 0.6, step 0.02, default 0.12",
     "patch_fade: f32, // slider: Patch fade, 0 to 8, step 0.25, default 3",
+    // These two have names for their positions, in auto.rs.
+    "auto: f32, // slider: Auto, 0 to 2, step 1, default 0",
+    "auto_every: f32, // slider: Auto every, 5 to 120, step 5, default 20",
+    "auto_timing: f32, // slider: Auto timing, 0 to 1, step 1, default 0",
 ];
 
 /// The whole shader for a component. It comes first, to keep its line numbers.
@@ -411,8 +420,9 @@ pub struct Rack {
     /// Goes up with each component that is compiled.
     shaders: u32,
     slots: Vec<Slot>,
-    /// The beat threshold, and the time to change patches.
-    shared: [Knob; 2],
+    /// In the order of `SHARED`.
+    shared: [Knob; 5],
+    auto: Auto,
     /// The settings file, by name.
     settings: BTreeMap<String, f32>,
     changes: Changes,
@@ -466,6 +476,7 @@ impl Rack {
             slots: Vec::new(),
             shared: SHARED
                 .map(|s| Knob::new(slider::parse_field(s).expect("shared sliders are valid"))),
+            auto: Auto::default(),
             settings: BTreeMap::new(),
             changes: Changes::new(),
             beat_light: false,
@@ -668,6 +679,7 @@ impl Rack {
             advance(&mut gallery.slots, levels, time, dt);
             return;
         }
+        self.run_auto(levels, dt);
         advance(&mut self.slots, levels, time, dt);
         while let Some(i) = self.slots.iter().position(|s| s.leaving && s.fade == 0.0) {
             self.slots.remove(i);
@@ -924,6 +936,7 @@ impl Rack {
             _ if self.choosing() => return false,
             KeyCode::Char('g') => self.ask(Wish::Surprise),
             KeyCode::Char('v') => self.ask(Wish::Vary),
+            KeyCode::Char('A') => self.switch_auto(),
             KeyCode::Char('b') => {
                 if let Err(e) = self.open_gallery() {
                     self.message = e;
@@ -1411,8 +1424,9 @@ mod tests {
             r.fill(names).unwrap();
             r.select(r.slots.len().saturating_sub(1), true);
             let before = (r.beat_threshold(), r.patch_fade());
+            r.knob = r.knobs() - r.shared.len() + 2;
             for _ in 0..2 {
-                press(&mut r, KeyCode::Up); // wraps to the last
+                press(&mut r, KeyCode::Up);
                 press(&mut r, KeyCode::Right);
                 press(&mut r, KeyCode::Char('c'));
                 press(&mut r, KeyCode::Char('.'));

@@ -11,6 +11,12 @@ const RUSH: f32 = 0.35;
 /// ...so those always fade for at least this long.
 const RUSHED_FADE: f32 = 0.75;
 
+/// A change on a beat has to hit at once: the new patch is there in full, with
+/// what was bright in the old one dying away behind it. This is for how many
+/// seconds at most, and how bright it starts.
+const GHOST: f32 = 0.6;
+const GHOST_LIGHT: f32 = 0.5;
+
 /// How many old patches play on at once. Each has to be drawn...
 const PLAYING: usize = 2;
 /// ...and how many can be seen at all.
@@ -23,11 +29,16 @@ pub struct Outgoing {
     plays: bool,
     passed: f32,
     over: f32,
+    /// Whether it only adds some light to the next one, instead of covering it.
+    ghost: bool,
 }
 
 impl Outgoing {
     /// How much of it, and of all before it, the next patch leaves to be seen.
     fn left(&self) -> f32 {
+        if self.ghost {
+            return GHOST_LIGHT * (1.0 - self.passed / self.over).max(0.0).powi(2);
+        }
         1.0 - smooth(self.passed / self.over)
     }
 
@@ -48,6 +59,8 @@ pub struct Changes {
     pub outgoing: Vec<Outgoing>,
     /// Seconds since the last one.
     since: f32,
+    /// Whether the next one is on a beat.
+    pub on_beat: bool,
 }
 
 impl Changes {
@@ -55,6 +68,7 @@ impl Changes {
         Self {
             outgoing: Vec::new(),
             since: f32::MAX,
+            on_beat: false,
         }
     }
 
@@ -79,6 +93,7 @@ impl Changes {
                 stack: layers(&o.slots),
                 plays: o.plays,
                 left: o.left(),
+                ghost: o.ghost,
             })
             .collect()
     }
@@ -94,16 +109,23 @@ impl Rack {
             self.remember();
         }
         let mut over = self.shared[FADE_TIME].param.value;
+        let mut ghost = std::mem::take(&mut self.changes.on_beat);
         if self.changes.since < RUSH {
             over = over.max(RUSHED_FADE);
+            ghost = false;
+        }
+        if ghost {
+            over = over.min(GHOST);
         }
         self.changes.since = 0.0;
         let mut old = std::mem::take(&mut self.slots);
         let mut slots = to.slots;
         let glide = glides(&old, &slots);
-        if !glide {
+        if glide && ghost {
+            over /= 2.0; // most of the way in a tenth of a second
+        } else if !glide {
             let playing: Vec<Slot> = old.iter().filter(|s| s.fade > 0.0).cloned().collect();
-            self.changes.fade_from(playing, over);
+            self.changes.fade_from(playing, over, ghost);
         }
         for slot in &mut slots {
             slot.leaving = false;
@@ -132,19 +154,20 @@ impl Rack {
 }
 
 impl Changes {
-    fn fade_from(&mut self, slots: Vec<Slot>, over: f32) {
+    fn fade_from(&mut self, slots: Vec<Slot>, over: f32, ghost: bool) {
         if over <= 0.0 {
             self.outgoing.clear();
             return;
         }
         match self.outgoing.last_mut() {
             // Nothing of the patch in between was ever drawn.
-            Some(o) if o.passed == 0.0 => o.over = over,
+            Some(o) if o.passed == 0.0 => (o.over, o.ghost) = (over, ghost),
             _ => self.outgoing.push(Outgoing {
                 slots,
                 plays: true,
                 passed: 0.0,
                 over,
+                ghost,
             }),
         }
         if self.outgoing.iter().filter(|o| o.plays).count() > PLAYING {
@@ -158,6 +181,7 @@ impl Changes {
             if i > 0 {
                 let before = &mut self.outgoing[i - 1];
                 (before.passed, before.over) = (gone.passed, gone.over);
+                before.ghost = gone.ghost;
             }
         }
     }
@@ -265,6 +289,38 @@ mod tests {
             r.go_back();
             assert!(r.blend().is_empty());
         }
+    }
+
+    #[test]
+    fn a_change_on_a_beat_hits_at_once() {
+        let mut r = rack("cube", 3.0);
+        let to = patch(&mut r, "orb");
+        r.changes.on_beat = true;
+        r.change(to, true);
+        let b = &r.blend()[0];
+        assert!(b.ghost && b.left == GHOST_LIGHT);
+        run(&mut r, 0.3);
+        assert!(left(&r).unwrap() < 0.15);
+        run(&mut r, 0.35);
+        assert!(r.blend().is_empty());
+        // Sliders get there quickly too.
+        let mut to = patch(&mut r, "orb");
+        to.slots[0].knobs[0].param.set(0.0);
+        r.changes.on_beat = true;
+        r.change(to, true);
+        run(&mut r, 0.2);
+        assert!(r.slots[0].knobs[0].live < 0.2);
+        // The next one is an ordinary change again.
+        run(&mut r, 1.0);
+        let to = patch(&mut r, "cube");
+        r.change(to, true);
+        assert!(!r.blend()[0].ghost && left(&r) == Some(1.0));
+        // Without any fade, it is a clean cut.
+        let mut r = rack("cube", 0.0);
+        let to = patch(&mut r, "orb");
+        r.changes.on_beat = true;
+        r.change(to, true);
+        assert!(r.blend().is_empty());
     }
 
     #[test]
@@ -447,6 +503,47 @@ mod tests {
     }
 
     /// Black and bright patches in turn, as when holding down undo.
+    #[test]
+    fn a_ghost_never_hides_or_outshines_the_new_patch() {
+        let mut renderer = Renderer::new(SMALL.0, SMALL.1).unwrap();
+        let analyser = Analyser::new();
+        // Frames just before and after changing from the first to the second.
+        let mut film_of = |from: &str, to: &str, on_beat: bool| {
+            let mut r = rack(from, if on_beat { 3.0 } else { 0.0 });
+            r.compile(&mut renderer);
+            let mut film = Vec::new();
+            for i in 0..50 {
+                if i == 1 {
+                    let to = patch(&mut r, to);
+                    r.changes.on_beat = on_beat;
+                    r.change(to, false);
+                }
+                r.update(&Levels::default(), 0.0, DT);
+                let u = Uniforms::new(SMALL, 0.0, DT, Levels::default(), 0.0);
+                let mut pixels = Vec::new();
+                renderer
+                    .frame_rack(&u, &analyser, &r.layers(), r.blend(), &mut pixels)
+                    .unwrap();
+                film.push(pixels);
+            }
+            film
+        };
+        let ghost = film_of("orb", "cube", true);
+        let cut = film_of("orb", "cube", false);
+        let old = &ghost[0];
+        assert_ne!(ghost[1], cut[1]); // something is left of the old one
+        for (i, (with, without)) in ghost.iter().zip(&cut).enumerate().skip(1) {
+            for ((a, new), old) in with.iter().zip(without).zip(old) {
+                let most = (*new).max(*old);
+                assert!(
+                    *a >= new.saturating_sub(1) && *a <= most.saturating_add(1),
+                    "{i}"
+                );
+            }
+        }
+        assert_eq!(ghost[45], cut[45]);
+    }
+
     #[test]
     fn holding_a_key_does_not_flash() {
         let mut renderer = Renderer::new(SMALL.0, SMALL.1).unwrap();
