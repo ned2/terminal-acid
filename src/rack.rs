@@ -185,10 +185,10 @@ impl Knob {
                 });
             }
             (_, None) => {
-                if let Some(link) = self.link.take() {
-                    if self.param.value == link.moved.1 {
-                        self.param.value = link.moved.0;
-                    }
+                if let Some(link) = self.link.take()
+                    && self.param.value == link.moved.1
+                {
+                    self.param.value = link.moved.0;
                 }
             }
         }
@@ -290,7 +290,7 @@ impl Slot {
     fn adopt(&mut self, component: &Component) {
         self.title = component.title.clone();
         self.is_source = component.is_source;
-        let mut old: Vec<Knob> = self.knobs.drain(..).collect();
+        let mut old: Vec<Knob> = std::mem::take(&mut self.knobs);
         for param in std::iter::once(amount()).chain(component.params.iter().cloned()) {
             let mut knob = Knob::new(param);
             if let Some(i) = old.iter().position(|k| k.param.name == knob.param.name) {
@@ -473,11 +473,11 @@ impl Rack {
                 "hexagons" => Some(("bulge", Signal::Wave, 0.5)),
                 _ => None,
             };
-            if let Some((name, signal, depth)) = link {
-                if let Some(knob) = slot.knobs.iter_mut().find(|k| k.param.name == name) {
-                    knob.connect(Some(signal));
-                    knob.link.as_mut().unwrap().depth = depth;
-                }
+            if let Some((name, signal, depth)) = link
+                && let Some(knob) = slot.knobs.iter_mut().find(|k| k.param.name == name)
+            {
+                knob.connect(Some(signal));
+                knob.link.as_mut().unwrap().depth = depth;
             }
             slot.on = ["hexagons", "cube", "trails"].contains(&slot.component.as_str());
         }
@@ -1298,7 +1298,14 @@ mod tests {
                 demo(time, &mut samples);
                 let levels = analyser.update(&samples, dt);
                 r.update(&levels, time, dt);
-                let u = crate::uniforms((160, 90), time, dt, levels, time, analyser.scroll);
+                let u = crate::render::Uniforms::new(
+                    (160, 90),
+                    time,
+                    dt,
+                    levels,
+                    time,
+                    analyser.scroll,
+                );
                 renderer
                     .frame_layers(&u, &analyser, &r.layers(), &mut pixels)
                     .unwrap();

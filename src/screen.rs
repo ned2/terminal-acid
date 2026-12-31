@@ -270,7 +270,7 @@ fn blocks(out: &mut Vec<u8>, pixels: &[u8], width: usize) {
         }
         let (top, bottom) = rows.split_at(width * 4);
         let mut last = None;
-        for (t, b) in top.chunks_exact(4).zip(bottom.chunks_exact(4)) {
+        for (t, b) in top.as_chunks::<4>().0.iter().zip(bottom.as_chunks::<4>().0) {
             // Only send colours when they change: far less for tmux to parse.
             if last != Some((t, b)) {
                 let _ = write!(

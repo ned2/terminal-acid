@@ -108,35 +108,19 @@ fn travel(panel: &Panel, l: Levels, dt: f32) -> f32 {
     slider("speed", 1.0) * (steady + slider("surge", 0.0) * l.surge)
 }
 
-fn uniforms(size: (u32, u32), time: f32, dt: f32, l: Levels, travel: f32, scroll: f32) -> Uniforms {
-    Uniforms {
-        resolution: [size.0 as f32, size.1 as f32],
-        time,
-        dt,
-        bass: l.bass,
-        mid: l.mid,
-        treble: l.treble,
-        beat: l.beat,
-        travel,
-        scroll,
-        beats: l.beats,
-        unused: 0.0,
-    }
-}
-
 fn main() -> Result<()> {
     let Some(options) = options()? else {
         println!("{HELP}");
         return Ok(());
     };
     let mut effects = Effects::load();
-    if let Some(name) = &options.effect {
-        if !effects.select_name(name) {
-            bail!(
-                "no effect called {name}; there are: {}",
-                effects.names().collect::<Vec<_>>().join(", ")
-            );
-        }
+    if let Some(name) = &options.effect
+        && !effects.select_name(name)
+    {
+        bail!(
+            "no effect called {name}; there are: {}",
+            effects.names().collect::<Vec<_>>().join(", ")
+        );
     }
     let mut rack = Rack::load();
     rack.start(options.rack.as_deref())
@@ -341,7 +325,7 @@ fn run(options: &Options, mut effects: Effects, panel: &mut Panel, rack: &mut Ra
 
         let size = renderer.size();
         let time = (now - start).as_secs_f32();
-        let uniforms = uniforms(size, time, dt, levels, travelled, analyser.scroll);
+        let uniforms = Uniforms::new(size, time, dt, levels, travelled, analyser.scroll);
         if in_rack {
             rack.poll(&mut renderer);
             rack.grant(&mut renderer);
@@ -463,7 +447,7 @@ fn snapshot(path: &str, effects: &Effects, mut rack: Option<Rack>) -> Result<()>
         audio::demo(time, &mut samples);
         let levels = analyser.update(&samples, dt);
         travelled += travel(&panel, levels, dt);
-        let uniforms = uniforms(size, time, dt, levels, travelled, analyser.scroll);
+        let uniforms = Uniforms::new(size, time, dt, levels, travelled, analyser.scroll);
         if let Some(rack) = &mut rack {
             rack.update(&levels, time, dt);
             renderer.frame_layers(&uniforms, &analyser, &rack.layers(), &mut pixels)?;

@@ -5,7 +5,7 @@ mod layers;
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 
-use crate::audio::{Analyser, SPECTRUM_BANDS, SPECTRUM_HISTORY, WAVE_POINTS};
+use crate::audio::{Analyser, Levels, SPECTRUM_BANDS, SPECTRUM_HISTORY, WAVE_POINTS};
 use crate::panel::MAX_PARAMS;
 pub use layers::Layer;
 
@@ -28,6 +28,24 @@ pub struct Uniforms {
     pub beats: f32,
     /// Keeps the size a multiple of 8 bytes, as WGSL requires.
     pub unused: f32,
+}
+
+impl Uniforms {
+    pub fn new(size: (u32, u32), time: f32, dt: f32, l: Levels, travel: f32, scroll: f32) -> Self {
+        Self {
+            resolution: [size.0 as f32, size.1 as f32],
+            time,
+            dt,
+            bass: l.bass,
+            mid: l.mid,
+            treble: l.treble,
+            beat: l.beat,
+            travel,
+            scroll,
+            beats: l.beats,
+            unused: 0.0,
+        }
+    }
 }
 
 pub struct Renderer {
@@ -100,7 +118,12 @@ impl Renderer {
         });
 
         let targets = Targets::new(
-            &device, &layout, &uniforms, &wave, &params, &spectrum, &sampler, width, height,
+            &device,
+            &layout,
+            [&uniforms, &wave, &params, &spectrum],
+            &sampler,
+            width,
+            height,
         );
         let gpu_name = adapter.get_info().name;
         Ok(Self {
@@ -123,10 +146,7 @@ impl Renderer {
         Targets::new(
             &self.device,
             &self.layout,
-            &self.uniforms,
-            &self.wave,
-            &self.params,
-            &self.spectrum,
+            [&self.uniforms, &self.wave, &self.params, &self.spectrum],
             &self.sampler,
             width,
             height,
@@ -499,10 +519,7 @@ impl Targets {
     fn new(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        uniforms: &wgpu::Buffer,
-        wave: &wgpu::Buffer,
-        params: &wgpu::Buffer,
-        spectrum: &wgpu::Buffer,
+        buffers: [&wgpu::Buffer; 4],
         sampler: &wgpu::Sampler,
         width: u32,
         height: u32,
@@ -514,16 +531,8 @@ impl Targets {
                 | wgpu::TextureUsages::COPY_DST;
             texture(FEEDBACK_FORMAT, usage).create_view(&Default::default())
         });
-        let binds = [0, 1].map(|i: usize| {
-            bind_group(
-                device,
-                layout,
-                [uniforms, wave, params, spectrum],
-                sampler,
-                &views[i],
-                None,
-            )
-        });
+        let binds =
+            [0, 1].map(|i: usize| bind_group(device, layout, buffers, sampler, &views[i], None));
         let padded_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
@@ -604,19 +613,7 @@ mod tests {
                     let (time, dt) = (i as f32 / 60.0, 1.0 / 60.0);
                     crate::audio::demo(time, &mut samples);
                     let l = analyser.update(&samples, dt);
-                    let u = Uniforms {
-                        resolution: [160.0, 90.0],
-                        time,
-                        dt,
-                        bass: l.bass,
-                        mid: l.mid,
-                        treble: l.treble,
-                        beat: l.beat,
-                        travel: time,
-                        scroll: analyser.scroll,
-                        beats: l.beats,
-                        unused: 0.0,
-                    };
+                    let u = Uniforms::new((160, 90), time, dt, l, time, analyser.scroll);
                     r.frame(&u, &analyser, &params, &mut pixels).unwrap();
                     if i == 60 {
                         first = pixels.clone();

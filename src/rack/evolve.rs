@@ -469,7 +469,7 @@ fn film(renderer: &mut Renderer, slots: &[Slot], sound: bool, fps: usize) -> Opt
             }
             let levels: Levels = analyser.update(&samples, dt);
             advance(&mut slots, &levels, time, dt);
-            let u = crate::uniforms(SMALL, time, dt, levels, time, analyser.scroll);
+            let u = crate::render::Uniforms::new(SMALL, time, dt, levels, time, analyser.scroll);
             let mut pixels = Vec::new();
             renderer
                 .frame_layers(&u, &analyser, &layers(&slots), &mut pixels)
@@ -711,7 +711,7 @@ mod tests {
             (0..72).map(frame).collect()
         };
         let white = [255; 4];
-        let blink = |t: usize, hz: usize| (t * hz * 2 / 60) % 2 == 0;
+        let blink = |t: usize, hz: usize| (t * hz * 2 / 60).is_multiple_of(2);
         assert!(flashes(&paint(&|t, _, _| blink(t, 5), white), 60));
         assert!(!flashes(&paint(&|t, _, _| blink(t, 2), white), 60));
         // The two halves take turns, so the average never changes.

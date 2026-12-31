@@ -144,7 +144,7 @@ impl Taste {
         match self.save() {
             Ok(()) => {
                 self.pair = None;
-                self.done = self.answers.len() % ROUND == 0;
+                self.done = self.answers.len().is_multiple_of(ROUND);
             }
             Err(e) => {
                 self.answers.pop();
