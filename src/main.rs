@@ -12,15 +12,14 @@ mod shaders;
 mod slider;
 mod status;
 mod tempo;
+mod view;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use crossterm::event::{
-    self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
-};
+use crossterm::event::{self, Event, MouseButton, MouseEventKind};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use audio::{Analyser, BUFFER, Capture, Source};
@@ -28,6 +27,7 @@ use marks::Notes;
 use rack::Rack;
 use render::{Renderer, Uniforms};
 use screen::{Graphics, Screen, Wait};
+use view::{Action, View};
 
 const HELP: &str = "\
 terminal-acid: a music visualiser for the terminal
@@ -180,8 +180,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     }
     let stop = stop_signals()?;
     let mut screen = Screen::open(options.graphics)?;
-    // Whether the sidebar is showing.
-    let mut open = false;
+    let mut view = View::default();
     let (w, h) = screen.picture_size();
     renderer.resize(w, h);
 
@@ -191,16 +190,10 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     let mut samples = vec![0.0; BUFFER];
     let mut pixels = Vec::new();
     let mut quit = false;
-    let mut reopen = false;
-    // Whether the picture has the whole screen, and the sidebar was open before.
-    let mut full = false;
-    let mut open_before = false;
-    // The list of keys, and whether that was showing before.
-    let mut help = false;
-    let mut help_before = false;
     let (mut shown, mut shown_since, mut shown_fps) = (0u32, start, 0.0);
 
     loop {
+        let mut resized = false;
         while !stop.load(Ordering::Relaxed) {
             match screen::wait(next.saturating_duration_since(Instant::now()))? {
                 Wait::Input => {}
@@ -214,115 +207,51 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             // A click on a button is the same as its key, but isn't typed into a name.
             if let Event::Mouse(mouse) = event
                 && mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                && !(open && rack.typing())
+                && !view.typing(rack)
                 && let Some(key) = screen.button(mouse.column, mouse.row)
             {
                 event = Event::Key(key.into());
             }
             match event {
-                Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        quit = true
-                    }
-                    // Even in the gallery, but not while typing a name.
-                    KeyCode::F(11) if !(open && rack.typing()) => {
-                        full = !full;
-                        if full {
-                            help_before = std::mem::take(&mut help);
-                            open_before = open || std::mem::take(&mut reopen);
-                            if open {
-                                toggle(&mut open, &mut screen, &mut renderer);
+                Event::Key(key) => {
+                    match view.key(key, rack, screen.room(), analyser.beats.notes.is_some()) {
+                        Action::Nothing => {}
+                        Action::Quit => quit = true,
+                        Action::Mark => analyser.beats.notes.iter_mut().for_each(Notes::mark),
+                        Action::SwitchInput => {
+                            let source = if capture.source == Source::Mic {
+                                Source::System
+                            } else {
+                                Source::Mic
+                            };
+                            capture = Capture::start(source);
+                            // The two sources differ hugely in level, so start afresh.
+                            let gain = analyser.gain;
+                            let mut notes = analyser.beats.notes.take();
+                            if let Some(notes) = &mut notes {
+                                notes.start();
                             }
-                        } else {
-                            help |= help_before;
-                            if open_before && rack.in_gallery() {
-                                reopen = true;
-                            } else if open_before && !open {
-                                toggle(&mut open, &mut screen, &mut renderer);
-                            }
+                            analyser = Analyser::new();
+                            analyser.beats.notes = notes;
+                            analyser.gain = gain;
                         }
+                        Action::Louder => analyser.gain = (analyser.gain * 1.25).min(8.0),
+                        Action::Quieter => analyser.gain = (analyser.gain / 1.25).max(0.125),
                     }
-                    _ if rack.gallery_key(key) => {}
-                    // Before anything else, or typing a "q" would quit.
-                    _ if open && rack.typing() => {
-                        rack.key(key);
-                    }
-                    KeyCode::Char('d') if let Some(notes) = &mut analyser.beats.notes => {
-                        notes.mark()
-                    }
-                    _ if rack.play(key) => {}
-                    KeyCode::Char('a' | 's' | 'l') if !open => {
-                        toggle(&mut open, &mut screen, &mut renderer);
-                        if open {
-                            rack.key(key);
-                        }
-                    }
-                    KeyCode::Esc if open && rack.choosing() => {
-                        rack.key(key);
-                    }
-                    KeyCode::Char('?') => {
-                        toggle_help(&mut help, &mut open, &mut screen, &mut renderer)
-                    }
-                    KeyCode::Esc if help => help = false,
-                    KeyCode::Char('e') => toggle(&mut open, &mut screen, &mut renderer),
-                    KeyCode::Esc if open => toggle(&mut open, &mut screen, &mut renderer),
-                    _ if open && rack.key(key) => {}
-                    KeyCode::Esc if full => {
-                        full = false;
-                        help = help_before;
-                        if open_before {
-                            toggle(&mut open, &mut screen, &mut renderer);
-                        }
-                    }
-                    KeyCode::Char('q') | KeyCode::Esc => quit = true,
-                    KeyCode::Char('i') => {
-                        let source = if capture.source == Source::Mic {
-                            Source::System
-                        } else {
-                            Source::Mic
-                        };
-                        capture = Capture::start(source);
-                        // The two sources differ hugely in level, so start afresh.
-                        let gain = analyser.gain;
-                        let mut notes = analyser.beats.notes.take();
-                        if let Some(notes) = &mut notes {
-                            notes.start();
-                        }
-                        analyser = Analyser::new();
-                        analyser.beats.notes = notes;
-                        analyser.gain = gain;
-                    }
-                    KeyCode::Char('+' | '=') => analyser.gain = (analyser.gain * 1.25).min(8.0),
-                    KeyCode::Char('-') => analyser.gain = (analyser.gain / 1.25).max(0.125),
-                    _ => {}
-                },
+                }
                 Event::Mouse(mouse) => {
-                    if open {
+                    if view.controls() {
                         let x = mouse.column as i32 - (screen.cols as i32 - rack::WIDTH as i32);
                         rack.mouse(mouse, x, screen.picture_rows());
                     }
                 }
                 Event::Resize(..) => {
                     screen.resized()?;
-                    if open && !has_room(&screen) {
-                        toggle(&mut open, &mut screen, &mut renderer);
-                    }
-                    let (w, h) = screen.picture_size();
-                    renderer.resize(w, h);
+                    view.resized(screen.room());
+                    resized = true;
                 }
                 _ => {}
             }
-        }
-
-        if !open {
-            rack.controls_closed();
-        }
-        // The gallery hides the sidebar, as its patches aren't in it.
-        if rack.in_gallery() && open {
-            toggle(&mut open, &mut screen, &mut renderer);
-            reopen = true;
-        } else if !rack.in_gallery() && std::mem::take(&mut reopen) && !open {
-            toggle(&mut open, &mut screen, &mut renderer);
         }
 
         let now = Instant::now();
@@ -345,8 +274,11 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             || capture.error().is_some()
             || notes.is_some_and(|n| n.error().is_some())
             || rack.gallery_is_empty();
-        let resized = screen.set_status_row(!full || needed);
-        if screen.check_graphics() || resized {
+        resized |= screen.set_status_row(!view.full() || needed);
+        view.settle(rack, screen.room());
+        resized |= screen.set_sidebar(view.sidebar());
+        resized |= screen.check_graphics();
+        if resized {
             let (w, h) = screen.picture_size();
             renderer.resize(w, h);
         }
@@ -378,15 +310,12 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 screen::status_room(screen.cols),
             )),
         };
-        let sidebar = if open {
+        let sidebar = if view.controls() {
             rack.draw(screen.picture_rows())
         } else {
             Vec::new()
         };
-        help &= !open || help_fits(&screen);
-        // The gallery has keys of its own, in the status line.
-        let panel = (help && !rack.in_gallery())
-            .then(|| help::layout(screen.picture_rows(), screen.picture_cols()).0);
+        let panel = view.help(rack, screen.room());
         if screen.show(
             &mut pixels,
             size.0,
@@ -402,30 +331,6 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             shown_fps = shown as f32 / window;
             (shown, shown_since) = (0, now);
         }
-    }
-}
-
-fn help_fits(screen: &Screen) -> bool {
-    help::layout(screen.picture_rows(), screen.picture_cols()).1
-}
-
-/// The sidebar needs space for itself and a picture worth looking at.
-fn has_room(screen: &Screen) -> bool {
-    screen.cols >= rack::WIDTH + 20
-}
-
-fn toggle(open: &mut bool, screen: &mut Screen, renderer: &mut Renderer) {
-    *open = !*open && has_room(screen);
-    screen.set_sidebar(if *open { rack::WIDTH } else { 0 });
-    let (w, h) = screen.picture_size();
-    renderer.resize(w, h);
-}
-
-fn toggle_help(help: &mut bool, open: &mut bool, screen: &mut Screen, renderer: &mut Renderer) {
-    *help = !*help;
-    // If there isn't space for both, the last one asked for stays.
-    if *help && *open && !help_fits(screen) {
-        toggle(open, screen, renderer);
     }
 }
 

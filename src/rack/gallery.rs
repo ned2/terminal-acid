@@ -90,6 +90,24 @@ impl Rack {
         Ok(())
     }
 
+    /// Starts showing these components, as if a sweep had found them.
+    #[cfg(test)]
+    pub fn show_gallery(&mut self, components: &[&str]) {
+        let pictures = components.iter().enumerate().map(|(number, name)| Picture {
+            number,
+            file: PathBuf::new(),
+            text: format!("[{name}] on\n"),
+        });
+        self.gallery = Some(Gallery {
+            pictures: pictures.collect(),
+            at: 0,
+            slots: Vec::new(),
+            decisions: Vec::new(),
+            note: String::new(),
+        });
+        self.show_picture();
+    }
+
     /// Whether there is nothing but the status line to look at.
     pub fn gallery_is_empty(&self) -> bool {
         self.gallery.as_ref().is_some_and(|g| g.pictures.is_empty())

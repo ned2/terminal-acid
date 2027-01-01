@@ -14,6 +14,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
 use crate::help::Panel;
+use crate::view::Room;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Graphics {
@@ -125,9 +126,12 @@ impl Screen {
         Ok(())
     }
 
-    pub fn set_sidebar(&mut self, width: u16) {
-        self.clear |= width != self.sidebar;
+    /// Returns whether this changed the size of the picture.
+    pub fn set_sidebar(&mut self, width: u16) -> bool {
+        let changed = width != self.sidebar;
+        self.clear |= changed;
         self.sidebar = width;
+        changed
     }
 
     /// Returns whether this changed the size of the picture.
@@ -136,6 +140,13 @@ impl Screen {
         self.clear |= changed;
         self.status_row = on;
         changed
+    }
+
+    pub fn room(&self) -> Room {
+        Room {
+            cols: self.cols,
+            rows: self.picture_rows(),
+        }
     }
 
     pub fn picture_cols(&self) -> u16 {

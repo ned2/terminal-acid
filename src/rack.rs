@@ -500,7 +500,7 @@ impl Rack {
         rack
     }
 
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             common: COMMON.into(),
             components: BUILT_IN
