@@ -37,7 +37,7 @@ const GROUPS: [Group; 7] = [
         "Ideas",
         &[
             ("g", "surprise me"),
-            ("v", "vary it a little"),
+            ("v", "mutate it a little"),
             ("A", "auto mode on or off"),
             ("u U", "undo, redo"),
         ],

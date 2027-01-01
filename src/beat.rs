@@ -8,12 +8,13 @@ use realfft::{RealFftPlanner, RealToComplex};
 
 use crate::audio::RATE;
 use crate::hits::Hits;
+use crate::marks::Notes;
 
 /// Compares each stretch of sound with the one just before it, about 21 ms each.
 const HALF: usize = 1024;
 /// Moves through the sound in steps of about 11 ms, whatever the frame rate.
 const HOP: usize = 512;
-const STEP: f32 = HOP as f32 / RATE as f32;
+pub const STEP: f32 = HOP as f32 / RATE as f32;
 /// Edges of the pitch bands, in FFT bins of about 47 Hz.
 const EDGES: [usize; 21] = [
     1, 2, 3, 4, 5, 6, 8, 10, 13, 16, 20, 26, 33, 42, 54, 68, 87, 110, 140, 178, 226,
@@ -46,6 +47,8 @@ pub struct BeatDetector {
     /// False until the rise that caused the last beat is over.
     armed: bool,
     pub hits: Hits,
+    /// Written down as it goes, if you are marking drops.
+    pub notes: Option<Notes>,
 }
 
 impl BeatDetector {
@@ -62,6 +65,7 @@ impl BeatDetector {
             since: GAP,
             armed: true,
             hits: Hits::new(),
+            notes: None,
         }
     }
 
@@ -110,8 +114,11 @@ impl BeatDetector {
             self.armed = true;
         }
         self.average += (rise - self.average) * settle;
-        self.hits
-            .step(beat, jump.sqrt() * peak, bass.sqrt() * peak, STEP);
+        let (jump, bass) = (jump.sqrt() * peak, bass.sqrt() * peak);
+        self.hits.step(beat, jump, bass, STEP);
+        if let Some(notes) = &mut self.notes {
+            notes.step(beat, jump, bass, &after.map(|size| size * peak));
+        }
         beat
     }
 

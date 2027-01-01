@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use super::evolve::{SMALL, audition};
+use super::ideas::Wish;
 use super::{Rack, Slot, gallery};
 use crate::config::write;
 use crate::render::Renderer;
@@ -244,7 +245,7 @@ impl Sweep {
         Some((spare, apart(i, j)))
     }
 
-    /// Something new, a variation, or the sources of one patch with the
+    /// Something new, a mutation, or the sources of one patch with the
     /// operators of another.
     fn idea(&self, rack: &mut Rack) -> Vec<Slot> {
         let choice = rack.rng.below(3);
@@ -253,7 +254,7 @@ impl Sweep {
             && rack.replace(&first).is_ok()
         {
             if choice == 1 {
-                if let Some((slots, _)) = rack.vary() {
+                if let Some((slots, _)) = rack.mutate(Wish::Mutate) {
                     return slots;
                 }
             } else if let Some(second) = self.parent(rack).filter(|p| *p != first) {

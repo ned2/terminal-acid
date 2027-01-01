@@ -3,6 +3,7 @@
 
 use std::time::SystemTime;
 
+use super::ideas::Wish;
 use super::{Link, MAX_SLOTS, Rack, Signal, Slot, advance, layers};
 use crate::audio::{Analyser, BUFFER, Levels, demo_with};
 use crate::render::Renderer;
@@ -193,16 +194,22 @@ impl Rack {
         slots
     }
 
-    /// The current patch with a few small changes, and what they were.
-    pub(super) fn vary(&mut self) -> Option<(Vec<Slot>, String)> {
+    /// The current patch with a few changes of this kind, and what they were.
+    pub(super) fn mutate(&mut self, wish: Wish) -> Option<(Vec<Slot>, String)> {
         let rng = &mut self.rng;
         let mut slots: Vec<Slot> = self.slots.iter().filter(|s| !s.leaving).cloned().collect();
         let mut done: Vec<String> = Vec::new();
+        if wish == Wish::Swap {
+            done.extend(switch(&mut slots, rng));
+            return (!done.is_empty()).then(|| (slots, brief(&done)));
+        }
+        // Without the last kind of change, it stays recognisable.
+        let kinds = if wish == Wish::Tweak { 0.8 } else { 1.0 };
         for _ in 0..2 + rng.below(3) {
             let playing: Vec<usize> = (0..slots.len())
                 .filter(|i| slots[*i].on && !slots[*i].locked)
                 .collect();
-            let what = match rng.unit() {
+            let what = match kinds * rng.unit() {
                 x if x < 0.55 => rng.pick(&playing).and_then(|i| slots[i].nudge_some(rng)),
                 x if x < 0.80 => rng.pick(&playing).and_then(|i| slots[i].rewire(rng)),
                 _ => switch(&mut slots, rng),
@@ -231,11 +238,20 @@ fn switch(slots: &mut [Slot], rng: &mut Rng) -> Option<String> {
     let on = slots.iter().filter(|s| s.on).count();
     let sources = slots.iter().filter(|s| s.on && s.is_source).count();
     let bring_in = on < 3 || (on < BUSY && rng.chance(0.5));
-    let able = |i: &usize| {
-        let s = &slots[*i];
-        !s.locked && s.on != bring_in && (bring_in || !s.is_source || sources > 1)
+    let able = |bring_in: bool| -> Vec<usize> {
+        let able = |i: &usize| {
+            let s = &slots[*i];
+            !s.locked && s.on != bring_in && (bring_in || !s.is_source || sources > 1)
+        };
+        (0..slots.len()).filter(able).collect()
     };
-    let i = rng.pick(&(0..slots.len()).filter(able).collect::<Vec<_>>())?;
+    // The other way round if there is nothing to bring in, or to take out.
+    let full = on >= BUSY;
+    let (bring_in, i) = match rng.pick(&able(bring_in)) {
+        Some(i) => (bring_in, i),
+        None if full => return None,
+        None => (!bring_in, rng.pick(&able(!bring_in))?),
+    };
     slots[i].on = bring_in;
     Some(format!(
         "{} {}",
@@ -750,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn varying_changes_a_little_and_undo_goes_back() {
+    fn mutating_changes_a_little_and_undo_goes_back() {
         let (mut r, _) = rack("hexagons,cube,twist,trails");
         let mut before = vec![r.to_text()];
         for _ in 0..15 {
@@ -774,7 +790,35 @@ mod tests {
     }
 
     #[test]
-    fn locked_things_do_not_vary() {
+    fn tweaks_keep_the_components_and_swaps_keep_the_rest() {
+        let (mut r, _) = rack("hexagons,cube,twist,trails,terrain");
+        r.slots[1].locked = true;
+        let on = |slots: &[Slot]| slots.iter().map(|s| s.on).collect::<Vec<_>>();
+        let sliders = |slots: &[Slot]| {
+            let mut all = slots.to_vec();
+            all.iter_mut().for_each(|s| s.on = true);
+            all.iter().map(Slot::to_text).collect::<String>()
+        };
+        for _ in 0..40 {
+            let before = r.slots.clone();
+            let (tweaked, _) = r.mutate(Wish::Tweak).unwrap();
+            assert_eq!(on(&tweaked), on(&before));
+            assert_eq!(tweaked[1].to_text(), before[1].to_text());
+            let (swapped, _) = r.mutate(Wish::Swap).unwrap();
+            assert_eq!(sliders(&swapped), sliders(&before));
+            let changed = on(&swapped).into_iter().zip(on(&before));
+            assert_eq!(changed.filter(|(a, b)| a != b).count(), 1);
+            assert!(swapped[1].on && swapped.iter().any(|s| s.on && s.is_source));
+            r.slots = swapped;
+        }
+        r.slots.iter_mut().for_each(|s| s.locked = true);
+        for wish in [Wish::Mutate, Wish::Tweak, Wish::Swap] {
+            assert!(r.mutate(wish).is_none());
+        }
+    }
+
+    #[test]
+    fn locked_things_do_not_mutate() {
         let (mut r, _) = rack("hexagons,cube,twist");
         for i in 0..2 {
             r.select(i, true);

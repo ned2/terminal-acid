@@ -16,16 +16,33 @@ use crate::render::Renderer;
 /// Give up looking for something good after this many duds.
 const TRIES: usize = 12;
 /// How many to have ready, the most urgent first. A surprise stays good until
-/// what is locked changes, but a variation only suits the patch it was made for.
-const STOCK: [(Wish, usize); 3] = [(Wish::Surprise, 1), (Wish::Vary, 1), (Wish::Surprise, 3)];
+/// what is locked changes, but the others only suit the patch they were made for.
+const STOCK: [(Wish, usize); 5] = [
+    (Wish::Surprise, 1),
+    (Wish::Mutate, 1),
+    (Wish::Tweak, 1),
+    (Wish::Swap, 1),
+    (Wish::Surprise, 3),
+];
 /// Don't start on new ones while a slider is still being dragged.
 const SETTLED: Duration = Duration::from_millis(300);
 
-/// Something asked for with a key.
+/// Something asked for with a key, or by a trigger.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Wish {
+    /// A new patch, but for what is locked.
     Surprise,
-    Vary,
+    /// A few small changes of any kind.
+    Mutate,
+    /// One component more or less.
+    Swap,
+    /// Only the sliders, and what they follow.
+    Tweak,
+}
+
+impl Wish {
+    /// In the order of the positions of `Does`.
+    pub const ALL: [Self; 4] = [Self::Surprise, Self::Mutate, Self::Swap, Self::Tweak];
 }
 
 struct Idea {
@@ -42,8 +59,8 @@ pub struct Ideas {
     trying: Option<(u64, Idea)>,
     /// For each kind of wish, what the ideas were based on, and how many duds
     /// there have been in a row.
-    basis: [String; 2],
-    duds: [usize; 2],
+    basis: [String; 4],
+    duds: [usize; 4],
     changed: Instant,
 }
 
@@ -54,15 +71,15 @@ impl Ideas {
             ready: Vec::new(),
             trying: None,
             basis: Default::default(),
-            duds: [0; 2],
+            duds: [0; 4],
             changed: Instant::now(),
         }
     }
 
     /// Drops the ideas that no longer fit. Returns whether the patch has changed.
-    fn check(&mut self, basis: [String; 2]) -> bool {
-        let changed = self.basis[Wish::Vary as usize] != basis[Wish::Vary as usize];
-        for (wish, new) in [Wish::Surprise, Wish::Vary].into_iter().zip(basis) {
+    fn check(&mut self, basis: [String; 4]) -> bool {
+        let changed = self.basis[Wish::Mutate as usize] != basis[Wish::Mutate as usize];
+        for (wish, new) in Wish::ALL.into_iter().zip(basis) {
             let old = &mut self.basis[wish as usize];
             if *old != new {
                 *old = new;
@@ -97,8 +114,9 @@ impl Ideas {
         }
     }
 
-    /// What to look for next, if nobody is waiting.
-    fn missing(&self) -> Option<Wish> {
+    /// What to look for next, if nobody is waiting. Leaves out what nothing
+    /// would ask for.
+    fn missing(&self, useful: impl Fn(Wish) -> bool) -> Option<Wish> {
         let lacking = |(wish, enough): &(Wish, usize)| {
             let ready = self.ready.iter().filter(|i| i.wish == *wish).count();
             ready < *enough && self.duds[*wish as usize] < TRIES
@@ -106,6 +124,7 @@ impl Ideas {
         let settled = self.changed.elapsed() >= SETTLED;
         STOCK
             .into_iter()
+            .filter(|(wish, _)| useful(*wish))
             .find(lacking)
             .filter(|_| settled)
             .map(|s| s.0)
@@ -164,7 +183,7 @@ impl Rack {
     }
 
     /// What the ideas for each wish depend on.
-    fn basis(&mut self) -> [String; 2] {
+    fn basis(&mut self) -> [String; 4] {
         // A surprise replaces everything but what is locked.
         let mut surprise = format!("{}\n", self.shaders);
         for slot in self.whole_list() {
@@ -175,7 +194,8 @@ impl Rack {
                 surprise.push('\n');
             }
         }
-        [surprise, format!("{}\n{}", self.shaders, self.to_text())]
+        let patch = format!("{}\n{}", self.shaders, self.to_text());
+        [surprise, patch.clone(), patch.clone(), patch]
     }
 
     /// Gives the helper something to do, if it should be doing something else.
@@ -185,7 +205,7 @@ impl Rack {
             (None, Some(_)) => return,
             (Some(wish), Some(busy)) if wish == busy => return,
             (Some(wish), _) => wish,
-            (None, None) => match self.ideas.missing() {
+            (None, None) => match self.ideas.missing(|wish| self.is_useful(wish)) {
                 Some(wish) => wish,
                 None => return,
             },
@@ -195,12 +215,12 @@ impl Rack {
                 self.surprise(),
                 "u goes back   k keeps the selected one".into(),
             ),
-            Wish::Vary => match self.vary() {
+            _ => match self.mutate(wish) {
                 Some(changed) => changed,
                 None => {
                     self.ideas.duds[wish as usize] = TRIES;
                     if self.wish.take().is_some() {
-                        self.message = "nothing to vary: it's all locked or out".into();
+                        self.message = "nothing to change: it's all locked or out".into();
                     }
                     return;
                 }
@@ -231,7 +251,7 @@ impl Rack {
     }
 
     fn carry_out(&mut self, idea: Idea) {
-        let named = idea.wish == Wish::Vary;
+        let named = idea.wish != Wish::Surprise;
         let mut slots = idea.slots;
         if !named {
             // What the surprise doesn't use may have been set differently since.
@@ -376,7 +396,7 @@ mod tests {
     }
 
     fn stocked(r: &Rack) -> bool {
-        ready(r, Wish::Surprise) == 3 && ready(r, Wish::Vary) == 1
+        ready(r, Wish::Surprise) == 3 && ready(r, Wish::Mutate) == 1
     }
 
     #[test]
@@ -398,9 +418,9 @@ mod tests {
         press(&mut r, 'v');
         r.grant();
         assert!(r.wish.is_none() && r.to_text() != before);
-        // The next variation has to start from this one.
+        // The next mutation has to start from this one.
         r.grant();
-        assert_eq!((ready(&r, Wish::Vary), ready(&r, Wish::Surprise)), (0, 3));
+        assert_eq!((ready(&r, Wish::Mutate), ready(&r, Wish::Surprise)), (0, 3));
     }
 
     #[test]
@@ -411,7 +431,7 @@ mod tests {
         let max = r.slots[0].knobs[2].param.max;
         r.slots[0].knobs[2].param.set(max);
         r.grant();
-        assert_eq!((ready(&r, Wish::Vary), ready(&r, Wish::Surprise)), (0, 3));
+        assert_eq!((ready(&r, Wish::Mutate), ready(&r, Wish::Surprise)), (0, 3));
         r.ideas.ready.retain(|i| {
             let cube = i.slots.iter().find(|s| s.component == "cube");
             !cube.unwrap().on
@@ -447,7 +467,7 @@ mod tests {
         }
         r.components.retain(|c| !c.is_source);
         wait(&mut r, |r| {
-            r.ideas.trying.is_none() && r.ideas.duds == [TRIES; 2]
+            r.ideas.trying.is_none() && r.ideas.duds[..2] == [TRIES; 2]
         });
         press(&mut r, 'g');
         wait(&mut r, |r| r.wish.is_none());

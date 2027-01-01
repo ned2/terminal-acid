@@ -3,6 +3,7 @@ mod beat;
 mod config;
 mod help;
 mod hits;
+mod marks;
 mod rack;
 mod render;
 mod screen;
@@ -20,6 +21,7 @@ use crossterm::event::{
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use audio::{Analyser, BUFFER, Capture, Source};
+use marks::Notes;
 use rack::Rack;
 use render::{Renderer, Uniforms};
 use screen::{Graphics, Screen, Wait};
@@ -36,6 +38,9 @@ Usage: terminal-acid [options]
                      as cube,kaleidoscope,trails (default: the last one you had)
   --sweep[=MINUTES]  look for good patches by itself, for 10 minutes by default
   --gallery          look through what the sweeps found, and keep what you like
+  --mark FILE        press d whenever you hear a drop, to check the detection;
+                     saves how loud each band is, about 40 MB an hour, not the sound
+  --check FILE       list which of the drops you marked it catches
   --graphics KIND    kitty or blocks (default: whichever the terminal supports)
   --snapshot FILE    play the demo for 5 seconds and save the last frame as a PNG
   -h, --help         show this help
@@ -44,7 +49,7 @@ Build your visuals live: stack up components, bring them in and out, and connect
 their sliders to the music.
 
 Keys: shift with an arrow  select a component    space  bring it in or out
-      g  surprise me    v  vary it    u  undo
+      g  surprise me    v  mutate it    u  undo
       A  let it change by itself, on drops and beats
       s  save a patch   l  load one   b  look through the gallery
       e  open or close the controls    ?  show all the keys
@@ -64,6 +69,9 @@ struct Options {
     /// Fill the gallery for this many minutes, without showing anything.
     sweep: Option<f32>,
     gallery: bool,
+    /// Where to save the drops you mark, and where to read them from.
+    mark: Option<String>,
+    check: Option<String>,
 }
 
 fn options() -> Result<Option<Options>> {
@@ -74,6 +82,8 @@ fn options() -> Result<Option<Options>> {
         patch: None,
         sweep: None,
         gallery: false,
+        mark: None,
+        check: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -91,6 +101,8 @@ fn options() -> Result<Option<Options>> {
             }
             "--snapshot" => o.snapshot = Some(args.next().context("--snapshot needs a file name")?),
             "--sweep" => o.sweep = Some(10.0),
+            "--mark" => o.mark = Some(args.next().context("--mark needs a file name")?),
+            "--check" => o.check = Some(args.next().context("--check needs a file name")?),
             "--gallery" => o.gallery = true,
             "-h" | "--help" => return Ok(None),
             other if other.starts_with("--patch=") => o.patch = Some(other[8..].to_owned()),
@@ -113,6 +125,14 @@ fn main() -> Result<()> {
         println!("{HELP}");
         return Ok(());
     };
+    if let Some(path) = &options.check {
+        let report = marks::check(path.as_ref(), beat::STEP);
+        println!(
+            "{}",
+            report.map_err(anyhow::Error::msg).context(path.clone())?
+        );
+        return Ok(());
+    }
     let mut rack = Rack::load();
     if let Some(minutes) = options.sweep {
         let mut renderer = Renderer::new(16, 16)?;
@@ -150,6 +170,10 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     let mut renderer = Renderer::new(16, 16)?;
     let mut capture = Capture::start(options.source);
     let mut analyser = Analyser::new();
+    if let Some(path) = &options.mark {
+        let notes = Notes::open(path).with_context(|| format!("could not write {path}"))?;
+        analyser.beats.notes = Some(notes);
+    }
     let stop = stop_signals()?;
     let mut screen = Screen::open(options.graphics)?;
     // Whether the sidebar is showing.
@@ -226,6 +250,9 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     _ if open && rack.typing() => {
                         rack.key(key);
                     }
+                    KeyCode::Char('d') if let Some(notes) = &mut analyser.beats.notes => {
+                        notes.mark()
+                    }
                     _ if rack.play(key) => {}
                     KeyCode::Char('a' | 's' | 'l') if !open => {
                         toggle(&mut open, &mut screen, &mut renderer);
@@ -260,7 +287,12 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                         capture = Capture::start(source);
                         // The two sources differ hugely in level, so start afresh.
                         let gain = analyser.gain;
+                        let mut notes = analyser.beats.notes.take();
+                        if let Some(notes) = &mut notes {
+                            notes.start();
+                        }
                         analyser = Analyser::new();
+                        analyser.beats.notes = notes;
                         analyser.gain = gain;
                     }
                     KeyCode::Char('+' | '=') => analyser.gain = (analyser.gain * 1.25).min(8.0),
@@ -336,7 +368,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 capture.source.label()
             )),
             None => Some(format!(
-                " {} | bass {} mid {} treble {} beat {} drop {} | gain {:.2} | {shown_fps:.0} fps | {}",
+                " {} | bass {} mid {} treble {} beat {} drop {} | gain {:.2} | {shown_fps:.0} fps | {}{}",
                 capture.source.label(),
                 meter(levels.bass),
                 meter(levels.mid),
@@ -349,6 +381,10 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 },
                 analyser.gain,
                 rack.auto_status(),
+                match &analyser.beats.notes {
+                    Some(notes) => format!(" | {}", notes.status()),
+                    None => String::new(),
+                },
             )),
         };
         let sidebar = if open {

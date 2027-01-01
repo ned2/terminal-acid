@@ -47,7 +47,7 @@ hard each beat hits, the drops, or a slow wave.
 | `shift` with an arrow, or `tab` | select another component |
 | `space` | bring the selected component in or out |
 | `g` | surprise me: a random patch |
-| `v` | vary the current patch a little |
+| `v` | mutate the current patch a little |
 | `A` | auto mode: let the music change the patch, or not |
 | `k` | lock a component, so that `g` and `v` leave it alone |
 | `u` `U` | undo, redo |
@@ -79,10 +79,16 @@ Two things listen to the music, and they don't affect each other:
 | **Hit** | a hard beat | **Strength**: how hard, where 0.5 is ordinary |
 | **Beat** | any beat | for when nothing else has happened for a while |
 
-**Does** is whether it surprises you or varies the patch, and **Rest** is how many
-seconds must have passed since the last change. When you change something yourself,
-they all wait five seconds. Select a trigger below the components to see what it is
-waiting for, and switch it on or off with `space`.
+**Does** is what the trigger does to the patch:
+
+- **surprise**: a new patch, but for what is locked
+- **mutate**: a few small changes of any kind
+- **swap**: brings one component in, or takes one out
+- **tweak**: moves some sliders or changes what they follow, with the same components
+
+**Rest** is how many seconds must have passed since the last change. When you change
+something yourself, they all wait five seconds. Select a trigger below the components
+to see what it is waiting for, and switch it on or off with `space`.
 
 Auto mode is on at the start; `A` switches it off. These changes hit at once, with
 only a short ghost of the old patch. Set **Patch fade** to 0 for a clean cut.

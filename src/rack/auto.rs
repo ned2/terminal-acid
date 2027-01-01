@@ -9,7 +9,7 @@ use crate::slider;
 
 /// The positions of the slider for auto mode, and of `Does`.
 pub const MODES: [&str; 2] = ["off", "on"];
-pub const DOES: [&str; 2] = ["surprise", "vary"];
+pub const DOES: [&str; 4] = ["surprise", "mutate", "swap", "tweak"];
 
 /// Each with its name, what it listens for, and its sliders. `Does` is always
 /// the first of those, and `Rest` the last, if there is one. If several fire at
@@ -19,7 +19,7 @@ const TRIGGERS: [(&str, &str, &[&str]); 3] = [
         "Drop",
         "the bass comes back",
         &[
-            "does: f32, // slider: Does, 0 to 1, step 1, default 0",
+            "does: f32, // slider: Does, 0 to 3, step 1, default 0",
             "break: f32, // slider: Break, 0.5 to 8, step 0.5, default 3",
         ],
     ),
@@ -27,7 +27,7 @@ const TRIGGERS: [(&str, &str, &[&str]); 3] = [
         "Hit",
         "a hard beat",
         &[
-            "does: f32, // slider: Does, 0 to 1, step 1, default 1",
+            "does: f32, // slider: Does, 0 to 3, step 1, default 1",
             "strength: f32, // slider: Strength, 0.5 to 1, step 0.05, default 0.8",
             "rest: f32, // slider: Rest, 1 to 60, step 1, default 10",
         ],
@@ -36,7 +36,7 @@ const TRIGGERS: [(&str, &str, &[&str]); 3] = [
         "Beat",
         "any beat, after a while",
         &[
-            "does: f32, // slider: Does, 0 to 1, step 1, default 0",
+            "does: f32, // slider: Does, 0 to 3, step 1, default 0",
             "rest: f32, // slider: Rest, 5 to 120, step 5, default 45",
         ],
     ),
@@ -81,10 +81,7 @@ impl Trigger {
     }
 
     fn wish(&self) -> Wish {
-        match DOES[self.knobs[0].param.value as usize] {
-            "vary" => Wish::Vary,
-            _ => Wish::Surprise,
-        }
+        Wish::ALL[self.knobs[0].param.value as usize]
     }
 
     /// What its settings are kept under.
@@ -149,6 +146,12 @@ impl Rack {
     /// Nothing changes under your hands.
     fn auto_paused(&self) -> bool {
         self.choosing() || self.dragging.is_some()
+    }
+
+    /// Whether anything could ask for this, so that it's worth having ready.
+    pub(super) fn is_useful(&self, wish: Wish) -> bool {
+        matches!(wish, Wish::Surprise | Wish::Mutate)
+            || self.auto_on() && self.triggers.iter().any(|t| t.on && t.wish() == wish)
     }
 
     /// Whether a trigger hears what it listens for.
@@ -255,7 +258,7 @@ mod tests {
 
     fn ready(r: &mut Rack) {
         r.grant();
-        while !(r.has_idea(Wish::Surprise) && r.has_idea(Wish::Vary)) {
+        while !(r.has_idea(Wish::Surprise) && r.has_idea(Wish::Mutate)) {
             std::thread::sleep(std::time::Duration::from_millis(1));
             r.grant();
         }
@@ -305,7 +308,7 @@ mod tests {
     fn each_trigger_fires_on_its_own() {
         let mut r = rack();
         assert_eq!(r.auto_status(), "auto on");
-        near(wait(&mut r, 0.9), 10.0, HIT, Wish::Vary);
+        near(wait(&mut r, 0.9), 10.0, HIT, Wish::Mutate);
         assert_eq!(r.auto_status(), "auto hit!");
         near(wait(&mut r, 0.5), 45.0, BEAT, Wish::Surprise);
         assert_eq!((wait(&mut r, 0.2), wait(&mut r, 0.0)), (None, None));
@@ -335,15 +338,15 @@ mod tests {
         r.auto.passed = 20.0;
         r.run_auto(&beat(0.9), DT);
         r.grant();
-        let varied = r.to_text();
-        assert_ne!(varied, before); // in the same frame
+        let mutated = r.to_text();
+        assert_ne!(mutated, before); // in the same frame
         r.update(&Levels::default(), 0.0, DT);
         r.run_auto(&beat(1.0), DT);
         assert!(r.wish.is_none());
         r.grant();
         r.run_auto(&a_drop(), DT);
         r.grant();
-        assert_ne!(r.to_text(), varied);
+        assert_ne!(r.to_text(), mutated);
         // It hits just as hard, and is undone together with the first.
         assert!(r.blend().last().unwrap().ghost);
         assert_eq!((r.undo.len(), r.auto.last), (1, Some(DROP)));
@@ -353,6 +356,30 @@ mod tests {
         assert!(r.wish.is_none());
         r.go_back();
         assert_eq!(r.to_text(), before);
+    }
+
+    #[test]
+    fn swaps_and_tweaks_are_ready_when_a_trigger_wants_them() {
+        let mut r = rack();
+        assert!(!r.has_idea(Wish::Swap) && !r.is_useful(Wish::Tweak));
+        for (i, wish) in [(2.0, Wish::Swap), (3.0, Wish::Tweak)] {
+            r.triggers[HIT].knobs[0].param.set(i);
+            let begun = std::time::Instant::now();
+            while !r.has_idea(wish) {
+                assert!(begun.elapsed().as_secs() < 30, "no {wish:?}");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                r.grant();
+            }
+            let before = r.to_text();
+            r.auto.hold = 0.0;
+            r.auto.passed = 20.0;
+            r.run_auto(&beat(1.0), DT);
+            assert_eq!(r.wish, Some(wish));
+            r.grant();
+            assert_ne!(r.to_text(), before);
+        }
+        r.switch_trigger(HIT);
+        assert!(!r.is_useful(Wish::Tweak));
     }
 
     #[test]

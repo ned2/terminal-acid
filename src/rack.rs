@@ -324,7 +324,7 @@ struct Slot {
     title: String,
     is_source: bool,
     on: bool,
-    /// Left alone by surprises and variations.
+    /// Left alone by surprises and mutations.
     locked: bool,
     /// Follows `on` smoothly, from 0 to 1.
     fade: f32,
@@ -1033,7 +1033,7 @@ impl Rack {
         match key.code {
             _ if self.choosing() => return false,
             KeyCode::Char('g') => self.ask(Wish::Surprise),
-            KeyCode::Char('v') => self.ask(Wish::Vary),
+            KeyCode::Char('v') => self.ask(Wish::Mutate),
             KeyCode::Char('A') => self.switch_auto(),
             KeyCode::Char('b') => {
                 if let Err(e) = self.open_gallery() {
