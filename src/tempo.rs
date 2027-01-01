@@ -52,6 +52,9 @@ pub struct Tempo {
     /// Seconds since there was one like that, and since the last gap.
     quiet: f32,
     going: f32,
+    /// Seconds of gaps since there last was a steady beat. A lone sound doesn't
+    /// start this again.
+    lapse: f32,
     /// How likely each tempo is, adding up to 1.
     odds: Vec<f32>,
     /// Steps in a beat.
@@ -74,6 +77,7 @@ impl Tempo {
             usual: 0.0,
             quiet: 0.0,
             going: 0.0,
+            lapse: 0.0,
             odds: vec![1.0 / TEMPOS as f32; TEMPOS],
             period: 60.0 / 120.0 / STEP,
             count: 0.0,
@@ -86,7 +90,7 @@ impl Tempo {
 
     /// From 0 to 1, how sure it is that there is a steady beat.
     pub fn sure(&self) -> f32 {
-        let over = self.quiet / (self.period * STEP) - HOLD;
+        let over = self.lapse / (self.period * STEP) - HOLD;
         self.sure * (1.0 - over / FADE).clamp(0.0, 1.0)
     }
 
@@ -119,8 +123,13 @@ impl Tempo {
         self.rises.push(rise);
 
         self.usual = (self.usual * (-STEP / 6.0).exp()).max(rise);
-        self.quiet += STEP;
         self.going += STEP;
+        let before = self.quiet;
+        self.quiet += STEP;
+        if self.quiet > GAP {
+            // All of it, once it turns out to be a gap.
+            self.lapse += if before > GAP { STEP } else { self.quiet };
+        }
         if rise > 0.35 * self.usual && rise > 0.5 * FAINT {
             if self.quiet > GAP {
                 self.going = 0.0;
@@ -150,6 +159,7 @@ impl Tempo {
     /// The music has stopped, so what comes next may be something else.
     fn forget(&mut self) {
         self.sure = 0.0;
+        self.lapse = 0.0;
         self.locked = false;
         self.owed = 0.0;
         self.odds.fill(1.0 / TEMPOS as f32);
@@ -189,6 +199,11 @@ impl Tempo {
         let sure = ((fit - 0.1) / 0.2).clamp(0.0, 1.0)
             * ((catch - 1.3) / 0.9).clamp(0.0, 1.0)
             * ((loud / FAINT - 1.0) * 2.0).clamp(0.0, 1.0);
+        if sure > SHOWN {
+            // The beat is back, so go on from what is left.
+            self.sure = self.sure();
+            self.lapse = 0.0;
+        }
         self.sure += (sure - self.sure) * (1.0 - (-(LOOK as f32) * STEP / 1.0).exp());
         if self.sure < 0.05 {
             self.locked = false; // it may as well start anywhere
@@ -557,6 +572,24 @@ mod tests {
             assert!(l.pulse == 0.0 || l.bpm.is_some(), "{t}");
         }
         assert!(close(bpm_at(&film, 54.0), 100.0));
+    }
+
+    #[test]
+    fn sounds_now_and_then_do_not_keep_it_going() {
+        for apart in [1.7, 2.0, 2.9, 4.0, 5.5] {
+            let mut sound = silence(40.0);
+            groove(&mut sound, 0.5, 12.0, HOUSE, |_| 128.0);
+            let mut at = 12.0 + apart;
+            while at < 39.0 {
+                drum(&mut sound, at, 'k', 1.0);
+                at += apart;
+            }
+            let film = listen(&sound, 60.0);
+            assert!(close(bpm_at(&film, 14.0), 128.0), "{apart}");
+            let late = film.iter().filter(|f| f.0 > 20.0);
+            let shown = late.filter(|f| f.1.bpm.is_some() || f.1.pulse > 0.0);
+            assert_eq!(shown.count(), 0, "{apart}");
+        }
     }
 
     #[test]

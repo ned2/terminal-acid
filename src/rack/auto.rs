@@ -421,6 +421,21 @@ mod tests {
     }
 
     #[test]
+    fn your_change_right_after_its_own_is_still_yours() {
+        let mut r = rack();
+        r.auto.passed = 100.0;
+        r.run_auto(&beat(1.0), DT);
+        r.grant();
+        assert!(r.auto.last == Some(HIT) && r.auto.hold <= 0.0);
+        r.slots[0].knobs[1].param.set(2.3);
+        ready(&mut r);
+        let mine = r.to_text();
+        r.run_auto(&a_drop(), DT);
+        r.grant();
+        assert!(r.auto.hold > 4.0 && r.to_text() == mine);
+    }
+
+    #[test]
     fn closing_the_controls_lets_go_of_a_slider() {
         let mut r = rack();
         r.dragging = Some(1);

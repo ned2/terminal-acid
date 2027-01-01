@@ -90,6 +90,11 @@ impl Rack {
         Ok(())
     }
 
+    /// Whether there is nothing but the status line to look at.
+    pub fn gallery_is_empty(&self) -> bool {
+        self.gallery.as_ref().is_some_and(|g| g.pictures.is_empty())
+    }
+
     /// Sets up the current one, if there are any left. If not, the last decision
     /// can still be taken back.
     fn show_picture(&mut self) {
@@ -277,13 +282,14 @@ mod tests {
         }
         // The last one can be brought back as well, whatever it was.
         for code in [KeyCode::Char('x'), KeyCode::Char('s')] {
-            assert!(r.in_gallery() && r.layers().is_empty() && left() == 0);
+            assert!(r.gallery_is_empty() && r.layers().is_empty() && left() == 0);
             for idle in [KeyCode::Right, KeyCode::Left, KeyCode::Char('o'), code] {
                 assert!(press(&mut r, idle));
             }
             assert!(r.gallery_status().unwrap().contains("u undo"));
             press(&mut r, KeyCode::Char('u'));
             assert_eq!((r.layers().len(), left(), patches()), (2, 1, 0));
+            assert!(!r.gallery_is_empty());
             press(&mut r, code);
         }
         press(&mut r, KeyCode::Esc);

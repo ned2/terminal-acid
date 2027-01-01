@@ -353,6 +353,13 @@ impl Rack {
         self.keep_failed = result.is_err();
     }
 
+    /// Leaves it to the next `poll`, so that what goes wrong isn't hidden behind
+    /// what is said about a patch now.
+    fn keep_soon(&mut self) {
+        self.changed = self.is_changed();
+        self.kept_at = None;
+    }
+
     /// Does nothing if there is nowhere to keep things.
     fn write_to(&self, file: fn(&Store) -> PathBuf, text: &str) -> io::Result<()> {
         self.store
@@ -433,7 +440,7 @@ impl Rack {
         write(&store.patch(name), &text).map_err(|e| format!("could not save: {e}"))?;
         self.patch = Some(name.to_owned());
         self.saved = Some(text);
-        self.keep();
+        self.keep_soon();
         Ok(())
     }
 
@@ -472,7 +479,7 @@ impl Rack {
         if let Err(e) = write(&previous, &before) {
             self.message = format!("the old rack was not kept: {e}");
         }
-        self.keep();
+        self.keep_soon();
         Ok(())
     }
 
@@ -752,6 +759,22 @@ mod tests {
         // The others are listed after it, switched off.
         assert!(again.to_text().starts_with(&r.to_text()));
         assert_eq!(again.triggers[1].knobs[1].param.value, 33.0);
+    }
+
+    #[test]
+    fn saving_a_patch_does_not_hide_a_failure() {
+        let folder = Folder::new("half");
+        let mut r = folder.rack(Some("cube"));
+        let mut renderer = crate::render::Renderer::new(16, 16).unwrap();
+        r.poll(&mut renderer);
+        // Patches can be written, but not the last rack.
+        let last = r.store.as_ref().unwrap().last();
+        fs::create_dir_all(&last).unwrap();
+        r.save("mine").unwrap();
+        r.message = "saved mine".into();
+        r.checked = None;
+        r.poll(&mut renderer);
+        assert!(r.patch_exists("mine") && r.message.contains("can't remember"));
     }
 
     #[test]

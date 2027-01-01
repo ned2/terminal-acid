@@ -12,6 +12,7 @@ use crate::hits::Hits;
 /// Begins each part that has nothing to do with what came before it.
 const START: &str = "start";
 const MARK: &str = "drop";
+const CUT: &str = "cut short";
 /// Loudness is written as whole numbers of this size.
 const UNIT: f32 = 1e-6;
 /// You may press the key this many seconds before the drop, or after it.
@@ -31,14 +32,15 @@ impl Notes {
     pub fn open(path: &str) -> io::Result<Self> {
         let mut options = OpenOptions::new();
         let mut file = options.create(true).append(true).read(true).open(path)?;
-        // The last line may have been cut short. Don't go on in the middle of it.
+        // The last line may have been cut short, and still look whole. Spoil it, so
+        // that it isn't taken for a note.
         let mut end = *b"\n";
         if file.metadata()?.len() > 0 {
             file.seek(SeekFrom::End(-1))?;
             file.read_exact(&mut end)?;
         }
         if end != *b"\n" {
-            writeln!(file)?;
+            writeln!(file, " {CUT}")?;
         }
         let mut notes = Self {
             file: BufWriter::new(file),
@@ -266,27 +268,23 @@ fn parts(text: &str, step: f32) -> Result<Vec<Part>, String> {
     let mut steps = 0;
     // Without an end, the last line was cut short.
     let whole = text.rfind('\n').map_or("", |end| &text[..end]);
-    let mut lines = whole.lines().enumerate().peekable();
-    while let Some((i, line)) = lines.next() {
+    for (i, line) in whole.lines().enumerate() {
         if line == START {
             parts.push(Part::default());
             (hits, drops, steps) = (Hits::new(), Drops::new(), 0);
             continue;
         }
         let wrong = || format!("line {} isn't a note of the music", i + 1);
+        if line.ends_with(CUT) {
+            continue;
+        }
         let part = parts.last_mut().ok_or_else(wrong)?;
         let now = steps as f32 * step;
         if line == MARK {
             part.marks.push(now);
             continue;
         }
-        let Some(note) = read(line) else {
-            // So may one have been before the notes went on.
-            if lines.peek().is_none_or(|(_, next)| *next == START) {
-                continue;
-            }
-            return Err(wrong());
-        };
+        let note = read(line).ok_or_else(wrong)?;
         hits.begin();
         drops.begin();
         hits.step(note.beat, note.jump, note.bass, step);
@@ -436,14 +434,22 @@ mod tests {
         }
         assert!(steps("").is_err() && steps(&row(24)).is_err());
 
-        // Going on after one that was cut short starts on a new line.
+        // Going on after one that was cut short leaves it out, wherever that was.
         let path = std::env::temp_dir().join(format!("terminal-acid-cut-{}", std::process::id()));
-        std::fs::write(&path, format!("{good}0 0 0")).unwrap();
-        let mut notes = Notes::open(path.to_str().unwrap()).unwrap();
-        notes.step(false, 0.0, 0.0, &[0.0; BANDS], None);
-        drop(notes);
-        let text = std::fs::read_to_string(&path).unwrap();
+        let whole = format!("0 {}", ["500000"; 23].join(" "));
+        let after = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            let mut notes = Notes::open(path.to_str().unwrap()).unwrap();
+            notes.step(false, 0.0, 0.0, &[0.0; BANDS], None);
+            drop(notes);
+            steps(&std::fs::read_to_string(&path).unwrap())
+        };
+        for end in 1..=whole.len() {
+            let found = after(&format!("{good}{}", &whole[..end]));
+            assert_eq!(found, Ok(vec![2.0, 1.0]), "{end}");
+        }
+        assert_eq!(after(&good), Ok(vec![2.0, 1.0]));
+        assert_eq!(after("sta"), Ok(vec![1.0]));
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(steps(&text), Ok(vec![2.0, 1.0]));
     }
 }

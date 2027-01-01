@@ -167,6 +167,8 @@ impl Rack {
             if let Some(i) = self.ideas.ready.iter().position(|i| i.wish == wish) {
                 let idea = self.ideas.ready.remove(i);
                 self.carry_out(idea);
+                // At once, or what you do next would be taken for a part of this.
+                self.notice_changes();
                 return;
             }
             if self.ideas.duds[wish as usize] >= TRIES {

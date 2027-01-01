@@ -347,7 +347,11 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         let levels = analyser.listen(&samples, fresh, dt);
 
         // Full screen has no status line, unless something needs saying.
-        let needed = rack.error().is_some() || capture.error().is_some();
+        let notes = analyser.beats.notes.as_ref();
+        let needed = rack.error().is_some()
+            || capture.error().is_some()
+            || notes.is_some_and(|n| n.error().is_some())
+            || rack.gallery_is_empty();
         if screen.set_status_row(!full || needed) {
             let (w, h) = screen.picture_size();
             renderer.resize(w, h);
