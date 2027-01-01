@@ -1,6 +1,7 @@
 mod audio;
 mod beat;
 mod config;
+mod drops;
 mod help;
 mod hits;
 mod marks;
@@ -41,7 +42,8 @@ Usage: terminal-acid [options]
   --gallery          look through what the sweeps found, and keep what you like
   --mark FILE        press d whenever you hear a drop, to check the detection;
                      saves how loud each band is, about 40 MB an hour, not the sound
-  --check FILE       list which of the drops you marked it catches
+  --check FILE       list the drops that the old and new ways of detecting them
+                     find, and why, next to those you marked
   --graphics KIND    kitty or blocks (default: whichever the terminal supports)
   --snapshot FILE    play the demo for 5 seconds and save the last frame as a PNG
   -h, --help         show this help
@@ -387,7 +389,15 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 analyser.gain,
                 rack.auto_status(),
                 match &analyser.beats.notes {
-                    Some(notes) => format!(" | {}", notes.status()),
+                    Some(notes) => format!(
+                        " | {} | new drop {}",
+                        notes.status(),
+                        match &analyser.beats.drops {
+                            new if new.since < 0.5 => '●',
+                            new if new.primed => '○',
+                            _ => '·',
+                        }
+                    ),
                     None => String::new(),
                 },
             )),

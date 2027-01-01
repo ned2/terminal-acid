@@ -88,9 +88,14 @@ impl Tempo {
         self.sure * (1.0 - over / FADE).clamp(0.0, 1.0)
     }
 
-    /// Beats a minute, if there is a steady beat.
+    /// Seconds in a beat, if there is a steady one.
+    pub fn beat(&self) -> Option<f32> {
+        (self.sure() >= 0.3).then_some(self.period * STEP)
+    }
+
+    /// Beats a minute.
     pub fn bpm(&self) -> Option<f32> {
-        (self.sure() >= 0.3).then_some(60.0 / (self.period * STEP))
+        self.beat().map(|seconds| 60.0 / seconds)
     }
 
     /// Swells into each beat and out of it again, from 0 to 1.

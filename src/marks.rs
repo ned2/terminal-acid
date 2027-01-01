@@ -1,10 +1,12 @@
 //! Notes of what the music did and where you heard it drop, to check the drop
-//! detector against. They hold how loud each band of pitches was, not the sound.
+//! detectors against. They hold how loud each band of pitches was, not the sound.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
+use crate::beat::{BANDS, above_bass};
+use crate::drops::{Drops, Reasons};
 use crate::hits::Hits;
 
 /// Begins each part that has nothing to do with what came before it.
@@ -15,6 +17,8 @@ const UNIT: f32 = 1e-6;
 /// You may press the key this many seconds before the drop, or after it.
 const EARLY: f32 = 1.0;
 const LATE: f32 = 3.0;
+/// Both found the same one if it was within so many seconds.
+const SAME: f32 = 1.0;
 
 pub struct Notes {
     file: BufWriter<File>,
@@ -58,10 +62,14 @@ impl Notes {
     }
 
     /// One step of the beat detector: whether a beat began, how much louder it
-    /// got, how loud the bass is, and all the bands.
-    pub fn step(&mut self, beat: bool, jump: f32, bass: f32, bands: &[f32]) {
+    /// got, how loud the bass is, all the bands, and how many seconds a beat has.
+    pub fn step(&mut self, beat: bool, jump: f32, bass: f32, bands: &[f32], one: Option<f32>) {
         let mut line = String::from(if beat { "1" } else { "0" });
-        for size in [jump, bass].iter().chain(bands) {
+        for size in [jump, bass]
+            .iter()
+            .chain(bands)
+            .chain([&one.unwrap_or(0.0)])
+        {
             line += &format!(" {}", (size / UNIT).round() as u32);
         }
         self.write(&line);
@@ -76,78 +84,138 @@ impl Notes {
     }
 }
 
-/// Plays the notes to the drop detector, and lists how it did.
+/// Plays the notes to both drop detectors, and lists what they found.
 pub fn check(path: &Path, step: f32) -> Result<String, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut report = String::new();
-    let mut totals = [0; 3];
+    let (mut both, mut old, mut new) = (0, 0, 0);
+    let (mut marks, mut old_right, mut new_right) = (0, 0, 0);
     for part in parts(&text, step)? {
         if part.seconds < 1.0 {
             continue;
         }
         report += &format!("{} of music\n", clock(part.seconds));
-        for (time, what) in part.compare() {
-            totals[what as usize] += 1;
-            let what = ["caught", "missed", "not marked"][what as usize];
-            report += &format!("  {}  {what}\n", clock(time));
+        for row in part.compare() {
+            let who = match (row.old, row.new) {
+                (true, Some(_)) => "both",
+                (true, None) => "old",
+                (false, Some(_)) => "new",
+                (false, None) => "missed",
+            };
+            both += usize::from(who == "both");
+            old += usize::from(who == "old");
+            new += usize::from(who == "new");
+            if row.marked {
+                marks += 1;
+                old_right += usize::from(row.old);
+                new_right += usize::from(row.new.is_some());
+            }
+            let marked = if row.marked { "marked" } else { "" };
+            let why = row.new.map(explain).unwrap_or_default();
+            let line = format!("  {:>7}  {who:6}  {marked:6}  {why}", clock(row.time));
+            report += &format!("{}\n", line.trim_end());
         }
     }
-    let [caught, missed, extra] = totals;
-    Ok(report + &format!("{caught} caught, {missed} missed, {extra} not marked"))
+    report += &format!("{both} found by both, {old} only by the old, {new} only by the new");
+    if marks > 0 {
+        report +=
+            &format!("\nof {marks} marked, the old found {old_right} and the new {new_right}");
+    }
+    Ok(report)
+}
+
+/// What spoke for a drop and against it.
+fn explain(r: Reasons) -> String {
+    let mut why = format!("{:.1} beats {:+.1}", r.beats, r.length);
+    for (name, points) in [
+        ("complete", r.complete),
+        ("build-up", r.build),
+        ("loudness so far", r.louder),
+        ("common", -r.common),
+        ("again", -r.again),
+    ] {
+        if points.abs() >= 0.05 {
+            why += &format!(", {name} {points:+.1}");
+        }
+    }
+    why + &format!(" = {:.1}", r.total())
 }
 
 fn clock(seconds: f32) -> String {
     format!("{}:{:04.1}", seconds as u32 / 60, seconds % 60.0)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Found {
-    Caught,
-    Missed,
-    Extra,
+/// A drop that was marked or found.
+#[derive(Clone, Copy)]
+struct Row {
+    time: f32,
+    old: bool,
+    new: Option<Reasons>,
+    marked: bool,
 }
 
 #[derive(Default)]
 struct Part {
     seconds: f32,
     marks: Vec<f32>,
-    drops: Vec<f32>,
+    old: Vec<f32>,
+    new: Vec<(f32, Reasons)>,
 }
 
 impl Part {
-    /// Each drop that was marked or detected, in order.
-    fn compare(&self) -> Vec<(f32, Found)> {
-        let mut drops = self.drops.clone();
-        let mut all = Vec::new();
-        for mark in &self.marks {
-            let near = |d: &f32| (mark - LATE..=mark + EARLY).contains(d);
-            // The closest, if there are several.
-            let found = (0..drops.len())
-                .filter(|i| near(&drops[*i]))
-                .min_by(|a, b| {
-                    (drops[*a] - mark)
-                        .abs()
-                        .total_cmp(&(drops[*b] - mark).abs())
-                });
-            all.push(match found {
-                Some(i) => (drops.remove(i), Found::Caught),
-                None => (*mark, Found::Missed),
+    fn compare(&self) -> Vec<Row> {
+        // The closest of those that fit, if there are several.
+        fn closest(rows: &mut [Row], to: f32, fits: impl Fn(&Row) -> bool) -> Option<&mut Row> {
+            let away = |r: &Row| (r.time - to).abs();
+            let rows = rows.iter_mut().filter(|r| fits(r));
+            rows.min_by(|a, b| away(a).total_cmp(&away(b)))
+        }
+        let row = |time| Row {
+            time,
+            old: false,
+            new: None,
+            marked: false,
+        };
+        let mut rows: Vec<Row> = Vec::new();
+        for (time, why) in &self.new {
+            rows.push(Row {
+                new: Some(*why),
+                ..row(*time)
             });
         }
-        all.extend(drops.iter().map(|d| (*d, Found::Extra)));
-        all.sort_by(|a, b| a.0.total_cmp(&b.0));
-        all
+        for time in &self.old {
+            let same = |r: &Row| !r.old && (r.time - time).abs() < SAME;
+            match closest(&mut rows, *time, same) {
+                Some(found) => found.old = true,
+                None => rows.push(Row {
+                    old: true,
+                    ..row(*time)
+                }),
+            }
+        }
+        for mark in &self.marks {
+            let near = |r: &Row| !r.marked && (mark - LATE..=mark + EARLY).contains(&r.time);
+            match closest(&mut rows, *mark, near) {
+                Some(found) => found.marked = true,
+                None => rows.push(Row {
+                    marked: true,
+                    ..row(*mark)
+                }),
+            }
+        }
+        rows.sort_by(|a, b| a.time.total_cmp(&b.time));
+        rows
     }
 }
 
 fn parts(text: &str, step: f32) -> Result<Vec<Part>, String> {
     let mut parts = Vec::new();
-    let mut hits = Hits::new();
+    let (mut hits, mut drops) = (Hits::new(), Drops::new());
     let mut steps = 0;
     for (i, line) in text.lines().enumerate() {
         if line == START {
             parts.push(Part::default());
-            (hits, steps) = (Hits::new(), 0);
+            (hits, drops, steps) = (Hits::new(), Drops::new(), 0);
             continue;
         }
         let wrong = || format!("line {} isn't a note of the music", i + 1);
@@ -167,11 +235,20 @@ fn parts(text: &str, step: f32) -> Result<Vec<Part>, String> {
             return Err(wrong());
         };
         hits.begin();
+        drops.begin();
         hits.step(beat == 1, jump as f32 * UNIT, bass as f32 * UNIT, step);
         steps += 1;
         part.seconds = steps as f32 * step;
         if hits.dropped {
-            part.drops.push(now);
+            part.old.push(now);
+        }
+        // Older notes don't have the tempo.
+        let rest: Vec<f32> = numbers.map_while(|n| Some(n? as f32 * UNIT)).collect();
+        let (bands, one) = rest.split_at(rest.len().min(BANDS));
+        let one = one.first().copied().filter(|one| *one > 0.0);
+        drops.step(bass as f32 * UNIT, above_bass(bands), one, step);
+        if let Some(why) = drops.dropped {
+            part.new.push((now, why));
         }
     }
     Ok(parts)
@@ -218,17 +295,19 @@ mod tests {
         }
         assert_eq!(heard.len(), 2, "{heard:?}");
         let found = parts(&std::fs::read_to_string(&path).unwrap(), STEP).unwrap();
-        for (part, (time, what)) in found
-            .iter()
-            .zip([(heard[0], Found::Caught), (heard[1], Found::Extra)])
-        {
+        for (part, time, marked) in [(&found[0], heard[0], true), (&found[1], heard[1], false)] {
             let all = part.compare();
-            assert_eq!((all.len(), all[0].1), (1, what));
-            assert!((all[0].0 - time).abs() < 0.05, "{} for {time}", all[0].0);
+            assert_eq!(all.len(), 1);
+            assert!(all[0].old && all[0].new.is_some() && all[0].marked == marked);
+            assert!(
+                (all[0].time - time).abs() < 0.05,
+                "{} for {time}",
+                all[0].time
+            );
         }
         let report = check(&path, STEP).unwrap();
         assert!(
-            report.ends_with("1 caught, 0 missed, 1 not marked"),
+            report.ends_with("of 1 marked, the old found 1 and the new 1"),
             "{report}"
         );
         std::fs::write(&path, "cube\n").unwrap();
@@ -241,13 +320,23 @@ mod tests {
         let part = Part {
             seconds: 99.0,
             marks: vec![10.0, 50.0],
-            drops: vec![7.5, 9.6, 53.0],
+            old: vec![7.5, 9.6, 53.0],
+            new: vec![(9.7, Reasons::default()), (70.0, Reasons::default())],
         };
         let all = part.compare();
-        use Found::*;
+        let all: Vec<_> = all
+            .iter()
+            .map(|r| (r.time, r.old, r.new.is_some(), r.marked))
+            .collect();
         assert_eq!(
             all,
-            [(7.5, Extra), (9.6, Caught), (50.0, Missed), (53.0, Extra)]
+            [
+                (7.5, true, false, false),
+                (9.7, true, true, true),
+                (50.0, false, false, true),
+                (53.0, true, false, false),
+                (70.0, false, true, false),
+            ]
         );
     }
 }

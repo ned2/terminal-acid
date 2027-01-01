@@ -7,6 +7,7 @@ use std::sync::Arc;
 use realfft::{RealFftPlanner, RealToComplex};
 
 use crate::audio::RATE;
+use crate::drops::Drops;
 use crate::hits::Hits;
 use crate::marks::Notes;
 use crate::tempo::Tempo;
@@ -20,6 +21,7 @@ pub const STEP: f32 = HOP as f32 / RATE as f32;
 const EDGES: [usize; 21] = [
     1, 2, 3, 4, 5, 6, 8, 10, 13, 16, 20, 26, 33, 42, 54, 68, 87, 110, 140, 178, 226,
 ];
+pub const BANDS: usize = EDGES.len() - 1;
 /// Bands from here up (above 4 kHz) count for less, so hi-hats don't drown out drums.
 const HIGH_BAND: usize = 16;
 /// Bands below this one, up to about 200 Hz, are the bass.
@@ -51,6 +53,8 @@ pub struct BeatDetector {
     armed: bool,
     pub hits: Hits,
     pub tempo: Tempo,
+    /// Not in use yet, only compared with the one in `hits`.
+    pub drops: Drops,
     /// Written down as it goes, if you are marking drops.
     pub notes: Option<Notes>,
 }
@@ -70,6 +74,7 @@ impl BeatDetector {
             armed: true,
             hits: Hits::new(),
             tempo: Tempo::new(),
+            drops: Drops::new(),
             notes: None,
         }
     }
@@ -80,6 +85,7 @@ impl BeatDetector {
     pub fn update(&mut self, samples: &[f32], peak: f32, gain: f32, fresh: f32) -> bool {
         self.pending = (self.pending + fresh).min(STALL);
         self.hits.begin();
+        self.drops.begin();
         let mut beat = false;
         while self.pending >= HOP as f32 {
             self.pending -= HOP as f32;
@@ -127,8 +133,11 @@ impl BeatDetector {
         self.hits.step(beat, jump, bass, STEP);
         // All of it, as what is usual matters here, and no slider does.
         self.tempo.step(ups / total);
+        let bands = after.map(|size| size * peak);
+        let one = self.tempo.beat();
+        self.drops.step(bass, above_bass(&bands), one, STEP);
         if let Some(notes) = &mut self.notes {
-            notes.step(beat, jump, bass, &after.map(|size| size * peak));
+            notes.step(beat, jump, bass, &bands, one);
         }
         beat
     }
@@ -152,6 +161,15 @@ impl BeatDetector {
             power.sqrt() * 4.0 / HALF as f32
         })
     }
+}
+
+/// How loud everything but the bass is.
+pub fn above_bass(bands: &[f32]) -> f32 {
+    bands[BASS_BANDS..]
+        .iter()
+        .map(|b| b * b)
+        .sum::<f32>()
+        .sqrt()
 }
 
 /// On a roughly logarithmic scale, as we hear it.
