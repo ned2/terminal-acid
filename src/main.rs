@@ -334,13 +334,13 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         let dt = (now - last).as_secs_f32().min(0.1);
         last = now;
 
-        capture.latest(&mut samples);
+        let fresh = capture.latest(&mut samples);
         if quit || stop.load(Ordering::Relaxed) {
             return Ok(());
         }
         analyser.beats.margin = rack.beat_threshold();
         analyser.beats.hits.long = rack.drop_break();
-        let levels = analyser.update(&samples, dt);
+        let levels = analyser.listen(&samples, fresh, dt);
 
         // Full screen has no status line, unless something needs saying.
         let needed = rack.error().is_some() || capture.error().is_some();

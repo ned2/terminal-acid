@@ -25,10 +25,9 @@ const TRIGGERS: [(&str, &str, &[&str]); 3] = [
     ),
     (
         "Hit",
-        "a hard beat",
+        "one of the hardest beats lately",
         &[
             "does: f32, // slider: Does, 0 to 3, step 1, default 1",
-            "strength: f32, // slider: Strength, 0.5 to 1, step 0.05, default 0.8",
             "rest: f32, // slider: Rest, 1 to 60, step 1, default 10",
         ],
     ),
@@ -158,7 +157,7 @@ impl Rack {
     fn hears(&self, i: usize, levels: &Levels) -> bool {
         match i {
             DROP => levels.drop == 1.0,
-            HIT => levels.strike >= self.triggers[HIT].get("strength").unwrap_or(1.0) - 1e-3,
+            HIT => levels.hard,
             _ => levels.strike >= ORDINARY,
         }
     }
@@ -272,6 +271,7 @@ mod tests {
     fn beat(strike: f32) -> Levels {
         Levels {
             strike,
+            hard: strike >= 0.8,
             ..Levels::default()
         }
     }
@@ -314,9 +314,8 @@ mod tests {
         assert_eq!((wait(&mut r, 0.2), wait(&mut r, 0.0)), (None, None));
         // Their sliders.
         r.triggers[HIT].knobs[0].param.set(0.0);
-        r.triggers[HIT].knobs[1].param.set(0.5);
-        r.triggers[HIT].knobs[2].param.set(3.0);
-        near(wait(&mut r, 0.5), 3.0, HIT, Wish::Surprise);
+        r.triggers[HIT].knobs[1].param.set(3.0);
+        near(wait(&mut r, 0.9), 3.0, HIT, Wish::Surprise);
         // Switched off, the others still work.
         r.switch_trigger(HIT);
         near(wait(&mut r, 1.0), 45.0, BEAT, Wish::Surprise);
@@ -413,10 +412,10 @@ mod tests {
         shift(&mut r, KeyCode::Down); // the cube is the only source
         assert_eq!(r.trigger, Some(DROP));
         shift(&mut r, KeyCode::Right);
-        assert_eq!((r.trigger, r.knobs()), (Some(HIT), 3 + r.shared.len()));
+        assert_eq!((r.trigger, r.knobs()), (Some(HIT), 2 + r.shared.len()));
         r.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         r.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert!((r.triggers[HIT].knobs[1].param.value - 0.85).abs() < 1e-5);
+        assert!(r.triggers[HIT].knobs[1].param.value == 11.0);
         let patch = r.to_text();
         press(&mut r, 'c'); // these follow nothing
         press(&mut r, 'k');
@@ -431,7 +430,7 @@ mod tests {
         assert_ne!(r.to_text(), patch);
         assert_eq!((r.trigger, r.knob), (Some(HIT), 1));
         press(&mut r, 'r');
-        assert!((r.triggers[HIT].knobs[1].param.value - 0.8).abs() < 1e-5);
+        assert!(r.triggers[HIT].knobs[1].param.value == 10.0);
         shift(&mut r, KeyCode::Up);
         assert_eq!((r.trigger, r.knob), (None, 0));
         // All the way round.

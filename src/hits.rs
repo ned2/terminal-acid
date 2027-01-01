@@ -1,10 +1,25 @@
-//! How hard each beat hits, and when the music drops: the bass stays away for a
+//! How hard each beat hits, which are the hardest, and when the music drops: the bass stays away for a
 //! while, and then comes back with a bang.
 
 /// A beat is noticed as it starts, so its strength may still grow for this long.
 const GROWS: f32 = 0.05;
 /// Seconds of beats that a new one is compared with.
 const MEMORY: f32 = 8.0;
+
+/// A hard beat is up with the hardest tenth of the last so many seconds, give
+/// or take a little...
+const LATELY: f32 = 30.0;
+const HARDEST: f32 = 0.9;
+const ABOUT: f32 = 0.1;
+/// ...and stands out from the rest: if more than three in ten are as hard, then
+/// that's just how this music goes.
+const REST: f32 = 0.7;
+const CLEAR: f32 = 0.35;
+/// Until there is more to go by, and mixed in with it after that: how beats tend
+/// to spread around the middle one. All these are on a scale of doublings.
+const TYPICAL: [f32; 10] = [-0.8, -0.5, -0.3, -0.2, -0.1, 0.1, 0.2, 0.3, 0.5, 0.8];
+/// But there have to be this many to know where the middle is.
+const ENOUGH: usize = 8;
 
 /// Bass below this much of the usual is away...
 const AWAY: f32 = 0.4;
@@ -45,6 +60,8 @@ pub struct Hits {
     /// The strength of a beat that is just starting, from 0 to 1. About a half
     /// is ordinary. 0 the rest of the time.
     pub strike: f32,
+    /// Whether that is one of the hardest lately.
+    pub hard: bool,
     /// Whether the music has just dropped.
     pub dropped: bool,
     /// Whether the bass has been away for long enough for a drop.
@@ -52,6 +69,10 @@ pub struct Hits {
     /// The size of recent beats, on a scale of doublings.
     ordinary: Option<f32>,
     since: f32,
+    /// The sizes of the beats lately, and how many seconds ago they were.
+    lately: Vec<(f32, f32)>,
+    /// How big one has to be to count as hard.
+    bar: Option<f32>,
     /// How long the latest beat may still grow, and its size so far.
     growing: f32,
     size: f32,
@@ -84,10 +105,13 @@ impl Hits {
         Self {
             long: 3.0,
             strike: 0.0,
+            hard: false,
             dropped: false,
             primed: false,
             ordinary: None,
             since: 0.0,
+            lately: Vec::new(),
+            bar: None,
             growing: 0.0,
             size: 0.0,
             bass: 0.0,
@@ -109,6 +133,7 @@ impl Hits {
     /// Call before the steps for a new frame.
     pub fn begin(&mut self) {
         self.strike = 0.0;
+        self.hard = false;
         self.dropped = false;
     }
 
@@ -117,9 +142,11 @@ impl Hits {
         self.follow_bass(bass, dt);
         self.look_for_drop(bass, dt);
         self.since += dt;
+        self.lately.iter_mut().for_each(|(_, ago)| *ago += dt);
         if beat {
             self.growing = GROWS;
             self.size = 0.0;
+            self.bar = self.hard_size();
         }
         if self.growing <= 0.0 {
             return;
@@ -130,12 +157,29 @@ impl Hits {
         // Twice as hard as an ordinary one is as strong as it gets.
         let strength = (0.5 + 0.5 * (size - ordinary)).clamp(0.05, 1.0);
         self.strike = self.strike.max(strength);
+        self.hard |= self.bar.is_some_and(|bar| size >= bar);
         self.growing -= dt;
         if self.growing <= 0.0 {
             let share = 1.0 - (-self.since / MEMORY).exp();
             self.ordinary = Some(ordinary + (size - ordinary) * share);
             self.since = 0.0;
+            self.lately.push((size, 0.0));
         }
+    }
+
+    /// How big a beat has to be to count as hard, going by those before it.
+    fn hard_size(&mut self) -> Option<f32> {
+        self.lately.retain(|(_, ago)| *ago < LATELY);
+        if self.lately.len() < ENOUGH {
+            return None;
+        }
+        let mut sizes: Vec<f32> = self.lately.iter().map(|(size, _)| *size).collect();
+        sizes.sort_by(f32::total_cmp);
+        let at = |sizes: &[f32], share: f32| sizes[((sizes.len() - 1) as f32 * share) as usize];
+        let (middle, rest) = (at(&sizes, 0.5), at(&sizes, REST));
+        sizes.extend(TYPICAL.map(|away| middle + away));
+        sizes.sort_by(f32::total_cmp);
+        Some((at(&sizes, HARDEST) - ABOUT).max(rest + CLEAR))
     }
 
     fn follow_bass(&mut self, bass: f32, dt: f32) {
@@ -199,6 +243,7 @@ impl Hits {
         if (self.primed || huge) && apart && self.rising <= SUDDEN && bass > enough {
             self.dropped = true;
             self.strike = 1.0;
+            self.hard = true;
             self.thump = bass;
             self.since_drop = 0.0;
         }
@@ -263,6 +308,39 @@ mod tests {
         // The signal jumps up and fades away.
         let peak = film.iter().map(|(_, l)| l.hit).fold(0.0, f32::max);
         assert!(peak > 0.85 && peak <= 1.0);
+    }
+
+    #[test]
+    fn hard_beats_stand_out_in_any_music() {
+        // Seconds at which there were hard ones, if kicks are this loud.
+        let hard = |volume: &dyn Fn(usize) -> f32| -> Vec<usize> {
+            let film = play(40.0, |t| volume((t / 0.5) as usize) * kicks(t));
+            let mut beats: Vec<usize> = film
+                .iter()
+                .filter(|(_, l)| l.hard)
+                .map(|(t, _)| (t / 0.5) as usize)
+                .collect();
+            beats.dedup();
+            beats
+        };
+        // All alike, or nearly, and at any volume: none.
+        for loud in [1.0, 0.05] {
+            assert_eq!(hard(&|_| loud), []);
+            assert_eq!(hard(&|i| loud * [1.0, 0.9, 1.05, 0.95, 1.1][i % 5]), []);
+        }
+        // Loud and soft in turn: that's how it goes.
+        let turns = hard(&|i| [0.2, 0.8][i % 2]);
+        assert!(turns.len() <= 3, "{turns:?}");
+        // One in eight, from early on.
+        for loud in [1.0, 0.1] {
+            let found = hard(&|i| loud * if i % 8 == 7 { 0.9 } else { 0.4 });
+            assert!(found.iter().all(|i| i % 8 == 7), "{found:?}");
+            assert!(found.len() >= 9, "{found:?}");
+        }
+        // It gets used to louder music, and to softer.
+        let louder = hard(&|i| if i < 40 { 0.3 } else { 0.9 });
+        assert!(!louder.is_empty() && louder.iter().all(|i| (40..64).contains(i)));
+        assert_eq!(hard(&|i| if i < 40 { 0.9 } else { 0.5 }), []);
     }
 
     #[test]

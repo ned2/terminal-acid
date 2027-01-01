@@ -28,6 +28,8 @@ const BASS_BANDS: usize = 4;
 const FLICKER: f32 = 3.0;
 /// The rest must beat the recent average by this factor, plus `margin`.
 const RATIO: f32 = 1.8;
+/// After a longer stall than this many samples, the rest of it is skipped.
+const STALL: f32 = RATE as f32;
 /// Seconds between beats, at least.
 const GAP: f32 = 0.2;
 
@@ -70,17 +72,19 @@ impl BeatDetector {
     }
 
     /// Returns true if a beat started since the last call. `samples` is the
-    /// latest sound, and `peak` the loudest sample recently.
-    pub fn update(&mut self, samples: &[f32], peak: f32, gain: f32, dt: f32) -> bool {
-        self.pending += dt * RATE as f32;
+    /// latest sound, of which so many are `fresh`, and `peak` the loudest sample
+    /// recently.
+    pub fn update(&mut self, samples: &[f32], peak: f32, gain: f32, fresh: f32) -> bool {
+        self.pending = (self.pending + fresh).min(STALL);
         self.hits.begin();
         let mut beat = false;
         while self.pending >= HOP as f32 {
             self.pending -= HOP as f32;
-            // After a long stall the oldest sound is gone; skip to what's left.
-            if let Some(start) = samples.len().checked_sub(self.pending as usize + 2 * HALF) {
-                beat |= self.step(&samples[start..start + 2 * HALF], peak, gain);
-            }
+            // After a stall the oldest sound is gone. The oldest that is left
+            // stands in for it, so that no time is lost.
+            let back = self.pending as usize + 2 * HALF;
+            let start = samples.len().saturating_sub(back);
+            beat |= self.step(&samples[start..start + 2 * HALF], peak, gain);
         }
         beat
     }
@@ -228,6 +232,42 @@ mod tests {
             check("kicks", &every(0.5), |t| {
                 volume * sum_hits(t, 0.5, |at| kick(t, at))
             });
+        }
+    }
+
+    #[test]
+    fn late_frames_lose_no_time() {
+        // Kicks twice a second, with frames of all lengths and a stall of 0.3
+        // seconds in the sixth second, between two kicks.
+        let seconds = 10;
+        let sound = |i: usize| kick(i as f32 / RATE as f32 % 0.5, 0.0);
+        let mut played = vec![0.0; BUFFER];
+        played.extend((0..seconds * RATE as usize).map(sound));
+        let mut a = Analyser::new();
+        let (mut at, mut steps, mut beats) = (0, 0, Vec::new());
+        for frame in 0.. {
+            let fresh = match at {
+                288_000.. if steps == 0 => {
+                    steps = 1;
+                    14_400
+                }
+                _ => 256 * [1, 3, 2, 7, 4][frame % 5],
+            };
+            at += fresh;
+            if at + BUFFER > played.len() {
+                break;
+            }
+            // The frames think that less time has passed.
+            let levels = a.listen(&played[at..at + BUFFER], fresh as f32, 0.01);
+            if levels.strike > 0.0 && levels.beat == 1.0 {
+                beats.push(at as f32 / RATE as f32);
+            }
+        }
+        assert_eq!(beats.len(), 2 * seconds, "{beats:?}");
+        for (i, at) in beats.iter().enumerate() {
+            let late = at - i as f32 * 0.5;
+            let most = if i == 12 { 0.36 } else { 0.08 }; // just after the stall
+            assert!((0.0..most).contains(&late), "{i}: {late}");
         }
     }
 

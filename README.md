@@ -76,7 +76,7 @@ Two things listen to the music, and they don't affect each other:
 | Trigger | Listens for | |
 |---|---|---|
 | **Drop** | the bass coming back with a bang | **Break**: how long it has to be away first. A complete stop counts sooner. |
-| **Hit** | a hard beat | **Strength**: how hard, where 0.5 is ordinary |
+| **Hit** | one of the hardest beats lately | for music where some beats stand out; if they are all alike, it waits |
 | **Beat** | any beat | for when nothing else has happened for a while |
 
 **Does** is what the trigger does to the patch:

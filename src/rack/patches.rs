@@ -642,14 +642,14 @@ mod tests {
         r.load_settings();
         let default = r.shared[1].param.default;
         r.switch_trigger(0);
-        r.triggers[1].knobs[2].param.set(4.0);
+        r.triggers[1].knobs[1].param.set(4.0);
         r.keep();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("drop_on = 0\nhit_rest = 4\n"), "{text}");
         let again = folder.rack(None);
-        assert!(!again.triggers[0].on && again.triggers[1].knobs[2].param.value == 4.0);
+        assert!(!again.triggers[0].on && again.triggers[1].knobs[1].param.value == 4.0);
         r.switch_trigger(0);
-        r.triggers[1].knobs[2].param.set(10.0);
+        r.triggers[1].knobs[1].param.set(10.0);
         r.set_patch_fade(default);
         r.keep();
         assert_eq!(fs::read_to_string(&path).unwrap(), "old.thing = 4\n");

@@ -46,6 +46,8 @@ impl Source {
 
 struct Shared {
     samples: VecDeque<f32>,
+    /// How many have arrived since the last look.
+    fresh: usize,
     last_write: Instant,
     error: Option<String>,
 }
@@ -56,12 +58,15 @@ pub struct Capture {
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
     started: Instant,
+    /// Until when time has been counted without any samples: silence, or the demo.
+    counted: Option<Instant>,
 }
 
 impl Capture {
     pub fn start(source: Source) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
             samples: VecDeque::from(vec![0.0; BUFFER]),
+            fresh: 0,
             last_write: Instant::now(),
             error: None,
         }));
@@ -86,6 +91,7 @@ impl Capture {
             shared,
             stop,
             started: Instant::now(),
+            counted: None,
         }
     }
 
@@ -93,20 +99,29 @@ impl Capture {
         self.shared.lock().unwrap().error.clone()
     }
 
-    /// Copies the newest `BUFFER` samples into `out`.
-    pub fn latest(&self, out: &mut [f32]) {
+    /// Copies the newest `BUFFER` samples into `out`, and returns how many are
+    /// new since the last call. That is the clock for whatever keeps time with
+    /// the music, as frames come late and the sound comes in chunks.
+    pub fn latest(&mut self, out: &mut [f32]) -> f32 {
+        let now = Instant::now();
         if self.source == Source::Demo {
-            demo(self.started.elapsed().as_secs_f32(), out);
-            return;
+            demo((now - self.started).as_secs_f32(), out);
+            let since = self.counted.replace(now).unwrap_or(self.started);
+            return (now - since).as_secs_f32() * RATE as f32;
         }
-        let shared = self.shared.lock().unwrap();
+        let mut shared = self.shared.lock().unwrap();
+        let fresh = std::mem::take(&mut shared.fresh);
         // A suspended device sends nothing: show silence, not a frozen wave.
         if shared.last_write.elapsed() > Duration::from_millis(200) {
             out.fill(0.0);
+            let since = self.counted.replace(now).unwrap_or(shared.last_write);
+            now.saturating_duration_since(since).as_secs_f32() * RATE as f32
         } else {
             for (o, s) in out.iter_mut().zip(&shared.samples) {
                 *o = *s;
             }
+            self.counted = None;
+            fresh as f32
         }
     }
 }
@@ -152,6 +167,7 @@ fn capture_loop(device: &str, shared: &Mutex<Shared>, stop: &AtomicBool) -> Resu
         let mut shared = shared.lock().unwrap();
         shared.samples.drain(..CHUNK);
         shared.samples.extend(chunk);
+        shared.fresh += CHUNK;
         shared.last_write = Instant::now();
     }
     Ok(())
@@ -194,6 +210,8 @@ pub struct Levels {
     pub drop: f32,
     /// The strength of a beat that is just starting; 0 at other times.
     pub strike: f32,
+    /// Whether that is one of the hardest beats lately.
+    pub hard: bool,
     /// Whether a drop may be coming, as the bass has gone.
     pub primed: bool,
 }
@@ -248,7 +266,13 @@ impl Analyser {
         }
     }
 
+    /// For sound that is made to fit the frames.
     pub fn update(&mut self, recent: &[f32], dt: f32) -> Levels {
+        self.listen(recent, dt * RATE as f32, dt)
+    }
+
+    /// Looks at the latest sound, of which so many samples are `fresh`.
+    pub fn listen(&mut self, recent: &[f32], fresh: f32, dt: f32) -> Levels {
         let samples = &recent[recent.len() - FFT_SIZE..];
         // Remove any DC offset, which cheap microphones often have.
         // Weighted by the window, so the correction itself adds no false bass.
@@ -298,7 +322,7 @@ impl Analyser {
         self.update_spectrum(&spectrum, dt);
 
         self.beat *= (-dt * 5.0).exp();
-        if self.beats.update(recent, self.peak, self.gain, dt) {
+        if self.beats.update(recent, self.peak, self.gain, fresh) {
             self.beat = 1.0;
             self.count += 1.0;
         }
@@ -318,6 +342,7 @@ impl Analyser {
             hit: self.hit,
             drop: self.drop,
             strike: hits.strike,
+            hard: hits.hard,
             primed: hits.primed,
         }
     }

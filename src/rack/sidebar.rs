@@ -183,7 +183,6 @@ impl Rack {
                 let k = self.knob_at(i);
                 let (names, tag): (&[&str], _) = match k.param.name.as_str() {
                     "does" => (&DOES, ""),
-                    "strength" => (&[], ""),
                     _ => (&[], "sec"),
                 };
                 draw_knob(k, i == self.knob, LABEL, names, tag)
