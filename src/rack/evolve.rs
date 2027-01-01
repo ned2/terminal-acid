@@ -398,7 +398,7 @@ impl Slot {
 }
 
 pub const SMALL: (u32, u32) = (64, 36);
-/// Seconds that an idea for `g` or `v` plays for.
+/// Seconds that an idea for `g` or `m` plays for.
 pub const GLIMPSE: f32 = 1.6;
 /// Quiet enough that only the kicks are beats: two a second, as in most music.
 /// With more, anything that pulses would count as flashing.
@@ -750,7 +750,7 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..12 {
             press(&mut r, 'g');
-            press(&mut r, 'v');
+            press(&mut r, 'm');
             assert_eq!((list(&r), r.selected), (order.clone(), selected)); // nothing moves
             let text = r.to_text();
             assert!(text.contains(&cube), "{text}");
@@ -770,7 +770,7 @@ mod tests {
         let (mut r, _) = rack("hexagons,cube,twist,trails");
         let mut before = vec![r.to_text()];
         for _ in 0..15 {
-            press(&mut r, 'v');
+            press(&mut r, 'm');
             assert!(!r.message.is_empty());
             before.push(r.to_text());
         }
@@ -831,10 +831,10 @@ mod tests {
             only.to_text()
         };
         let before = locked(&r);
-        (0..20).for_each(|_| press(&mut r, 'v'));
+        (0..20).for_each(|_| press(&mut r, 'm'));
         assert_eq!(locked(&r), before);
         r.slots.retain(|s| s.locked);
-        press(&mut r, 'v');
+        press(&mut r, 'm');
         assert!(r.message.contains("locked"));
     }
 

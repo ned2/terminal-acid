@@ -18,7 +18,7 @@ const GROUPS: [Group; 7] = [
             ("a", "add another"),
             ("x", "remove"),
             ("[ ]", "move earlier or later"),
-            ("k", "lock: g and v skip it"),
+            ("k", "lock: g and m skip it"),
         ],
     ),
     (
@@ -37,7 +37,7 @@ const GROUPS: [Group; 7] = [
         "Ideas",
         &[
             ("g", "surprise me"),
-            ("v", "mutate it a little"),
+            ("m", "mutate it a little"),
             ("A", "auto mode on or off"),
             ("u U", "undo, redo"),
         ],
@@ -52,7 +52,7 @@ const GROUPS: [Group; 7] = [
     ),
     (
         "Sound",
-        &[("m", "microphone or computer"), ("+ -", "sensitivity")],
+        &[("i", "microphone or computer"), ("+ -", "sensitivity")],
     ),
     (
         "Screen",

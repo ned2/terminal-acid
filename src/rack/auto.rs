@@ -1,4 +1,4 @@
-//! Auto mode: changes the patch by itself, as if `g` or `v` had been pressed.
+//! Auto mode: changes the patch by itself, as if `g` or `m` had been pressed.
 //! Triggers pick the moment. They only ever change the patch: what the sliders
 //! follow is the signals, which don't care how the triggers are set.
 

@@ -9,6 +9,7 @@ mod render;
 mod screen;
 mod shaders;
 mod slider;
+mod tempo;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,11 +50,11 @@ Build your visuals live: stack up components, bring them in and out, and connect
 their sliders to the music.
 
 Keys: shift with an arrow  select a component    space  bring it in or out
-      g  surprise me    v  mutate it    u  undo
+      g  surprise me    m  mutate it    u  undo
       A  let it change by itself, on drops and beats
       s  save a patch   l  load one   b  look through the gallery
       e  open or close the controls    ?  show all the keys
-      m  switch between microphone and system audio
+      i  switch between microphone and system audio
       +/-  sensitivity    q  quit
       F11  full screen: only the picture, until F11 or esc
 
@@ -278,7 +279,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                         }
                     }
                     KeyCode::Char('q') | KeyCode::Esc => quit = true,
-                    KeyCode::Char('m') => {
+                    KeyCode::Char('i') => {
                         let source = if capture.source == Source::Mic {
                             Source::System
                         } else {
@@ -364,11 +365,11 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             _ if let Some(e) = rack.error() => Some(format!(" shader error: {e}")),
             _ if rack.in_gallery() => rack.gallery_status(),
             Some(e) => Some(format!(
-                " {}: {e}  (m to switch source, q to quit)",
+                " {}: {e}  (i to switch input, q to quit)",
                 capture.source.label()
             )),
             None => Some(format!(
-                " {} | bass {} mid {} treble {} beat {} drop {} | gain {:.2} | {shown_fps:.0} fps | {}{}",
+                " {} | bass {} mid {} treble {} beat {} drop {} | {} | gain {:.2} | {shown_fps:.0} fps | {}{}",
                 capture.source.label(),
                 meter(levels.bass),
                 meter(levels.mid),
@@ -378,6 +379,10 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     _ if levels.drop > 0.2 => '●',
                     true => '○',
                     false => '·',
+                },
+                match levels.bpm {
+                    Some(bpm) => format!("{bpm:3.0} bpm"),
+                    None => "  – bpm".into(),
                 },
                 analyser.gain,
                 rack.auto_status(),

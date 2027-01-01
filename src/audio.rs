@@ -212,6 +212,10 @@ pub struct Levels {
     pub strike: f32,
     /// Whether that is one of the hardest beats lately.
     pub hard: bool,
+    /// The tempo, if there is a steady beat.
+    pub bpm: Option<f32>,
+    /// Swells into each beat and out again, by the tempo.
+    pub pulse: f32,
     /// Whether a drop may be coming, as the bass has gone.
     pub primed: bool,
 }
@@ -343,6 +347,8 @@ impl Analyser {
             drop: self.drop,
             strike: hits.strike,
             hard: hits.hard,
+            bpm: self.beats.tempo.bpm(),
+            pulse: self.beats.tempo.pulse(),
             primed: hits.primed,
         }
     }

@@ -294,7 +294,7 @@ impl Rack {
                 "changes the patch by itself. Key: A".into()
             }
             _ if self.shared_at(self.knob).is_some() => {
-                "for g, v, undo and loading. 0: at once".into()
+                "for g, m, undo and loading. 0: at once".into()
             }
             _ if let Some(t) = self.trigger => self.trigger_status(t),
             Some(l) => format!(
@@ -304,7 +304,7 @@ impl Rack {
                 l.depth
             ),
             None if self.slots.get(self.selected).is_some_and(|s| s.locked) => {
-                "locked: g and v leave this one alone".into()
+                "locked: g and m leave this one alone".into()
             }
             None => String::new(),
         }

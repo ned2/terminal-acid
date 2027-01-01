@@ -129,7 +129,7 @@ impl Rack {
         };
         let (at, count) = (g.at, g.pictures.len());
         match key.code {
-            KeyCode::Char('q' | 'm' | '+' | '-' | '=') => return false,
+            KeyCode::Char('q' | 'i' | '+' | '-' | '=') => return false,
             KeyCode::Esc | KeyCode::Char('b') => self.gallery = None,
             KeyCode::Right | KeyCode::Char(' ' | 'n') => self.look_at((at + 1) % count),
             KeyCode::Left | KeyCode::Char('p') => self.look_at((at + count - 1) % count),

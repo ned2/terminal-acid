@@ -101,23 +101,25 @@ enum Signal {
     Mid,
     Treble,
     Beat,
+    Pulse,
     Hit,
     Drop,
     Wave,
 }
 
 impl Signal {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Bass,
         Self::Mid,
         Self::Treble,
         Self::Beat,
+        Self::Pulse,
         Self::Hit,
         Self::Drop,
         Self::Wave,
     ];
     /// The ones that keep a picture moving, for making patches up. Drops are
-    /// too rare for that.
+    /// too rare for that, and the pulse needs longer than a try-out takes.
     const LIVELY: [Self; 6] = [
         Self::Bass,
         Self::Mid,
@@ -128,7 +130,9 @@ impl Signal {
     ];
 
     fn name(self) -> &'static str {
-        ["bass", "mid", "treble", "beat", "hit", "drop", "wave"][self as usize]
+        [
+            "bass", "mid", "treble", "beat", "pulse", "hit", "drop", "wave",
+        ][self as usize]
     }
 
     fn named(name: &str) -> Option<Self> {
@@ -142,6 +146,7 @@ impl Signal {
             Self::Mid => (l.mid / 2.0).min(1.0),
             Self::Treble => (l.treble / 2.0).min(1.0),
             Self::Beat => l.beat,
+            Self::Pulse => l.pulse,
             Self::Hit => l.hit,
             Self::Drop => l.drop,
             Self::Wave => 0.5 - 0.5 * (time * std::f32::consts::TAU / WAVE_PERIOD).cos(),
@@ -1033,7 +1038,7 @@ impl Rack {
         match key.code {
             _ if self.choosing() => return false,
             KeyCode::Char('g') => self.ask(Wish::Surprise),
-            KeyCode::Char('v') => self.ask(Wish::Mutate),
+            KeyCode::Char('m') => self.ask(Wish::Mutate),
             KeyCode::Char('A') => self.switch_auto(),
             KeyCode::Char('b') => {
                 if let Err(e) = self.open_gallery() {
@@ -1487,8 +1492,8 @@ mod tests {
         assert_eq!((amount(&mut r, 0.0), amount(&mut r, 1.0)), (0.5, 1.0));
         press(&mut r, KeyCode::Char(','));
         assert!((amount(&mut r, 1.0) - 0.9).abs() < 1e-5);
-        for _ in 0..4 {
-            press(&mut r, KeyCode::Char('c')); // hit, drop, wave, nothing
+        for _ in 0..5 {
+            press(&mut r, KeyCode::Char('c')); // pulse, hit, drop, wave, nothing
         }
         assert_eq!(
             (amount(&mut r, 1.0), r.slots[0].knobs[0].link.is_none()),
@@ -1514,8 +1519,8 @@ mod tests {
             r.slots[0].knobs[1].live
         };
         assert!((tear(&mut r) - 0.65).abs() < 1e-5);
-        for _ in 0..4 {
-            press(&mut r, KeyCode::Char('c')); // hit, drop, wave, nothing
+        for _ in 0..5 {
+            press(&mut r, KeyCode::Char('c')); // pulse, hit, drop, wave, nothing
         }
         assert!((tear(&mut r) - 0.05).abs() < 1e-5);
         // Loading keeps it disconnected, and a reset connects it again.

@@ -19,7 +19,8 @@
 //   glow: f32, // slider: Glow, 0 to 5, step 0.1, default 1
 //
 // One can start out connected to the music, by up to the given part of its
-// range. The signals are bass, mid, treble, beat and wave:
+// range. The signals are bass, mid, treble, beat, pulse, hit,
+// drop and wave:
 //   zoom: f32, // slider: Zoom, 0 to 3, step 0.1, default 1, follows bass +0.2
 //
 // A slider called `speed` is special: `me.phase` moves on by that much each

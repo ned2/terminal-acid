@@ -1,4 +1,4 @@
-//! Keeps a few good ideas ready for `g` and `v`. Trying one out takes about as
+//! Keeps a few good ideas ready for `g` and `m`. Trying one out takes about as
 //! long as drawing a hundred frames, so a thread with its own line to the GPU
 //! does that, and the picture never has to wait.
 
@@ -415,7 +415,7 @@ mod tests {
             before = r.to_text();
         }
         wait(&mut r, stocked);
-        press(&mut r, 'v');
+        press(&mut r, 'm');
         r.grant();
         assert!(r.wish.is_none() && r.to_text() != before);
         // The next mutation has to start from this one.
@@ -454,7 +454,7 @@ mod tests {
         let mut r = rack("cube,twist");
         r.toggle(1);
         r.remember();
-        press(&mut r, 'v');
+        press(&mut r, 'm');
         r.grant();
         assert!(r.wish.is_some() && r.message.contains("trying"));
         press(&mut r, 'u');

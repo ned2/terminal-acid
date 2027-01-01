@@ -9,6 +9,7 @@ use realfft::{RealFftPlanner, RealToComplex};
 use crate::audio::RATE;
 use crate::hits::Hits;
 use crate::marks::Notes;
+use crate::tempo::Tempo;
 
 /// Compares each stretch of sound with the one just before it, about 21 ms each.
 const HALF: usize = 1024;
@@ -49,6 +50,7 @@ pub struct BeatDetector {
     /// False until the rise that caused the last beat is over.
     armed: bool,
     pub hits: Hits,
+    pub tempo: Tempo,
     /// Written down as it goes, if you are marking drops.
     pub notes: Option<Notes>,
 }
@@ -67,6 +69,7 @@ impl BeatDetector {
             since: GAP,
             armed: true,
             hits: Hits::new(),
+            tempo: Tempo::new(),
             notes: None,
         }
     }
@@ -96,10 +99,12 @@ impl BeatDetector {
         let mut rise = 0.0;
         let mut total = 0.0;
         let mut jump = 0.0;
+        let mut ups = 0.0;
         for (band, (new, old)) in after.iter().zip(before).enumerate() {
             let weight = if band >= HIGH_BAND { 0.4 } else { 1.0 };
             // Hiss flickers all the time; count only what is more than usual.
             let up = (loudness(*new) - loudness(old)).max(0.0);
+            ups += weight * up;
             rise += weight * (up - FLICKER * self.flicker[band]).max(0.0);
             self.flicker[band] += (up - self.flicker[band]) * settle;
             total += weight;
@@ -120,6 +125,8 @@ impl BeatDetector {
         self.average += (rise - self.average) * settle;
         let (jump, bass) = (jump.sqrt() * peak, bass.sqrt() * peak);
         self.hits.step(beat, jump, bass, STEP);
+        // All of it, as what is usual matters here, and no slider does.
+        self.tempo.step(ups / total);
         if let Some(notes) = &mut self.notes {
             notes.step(beat, jump, bass, &after.map(|size| size * peak));
         }

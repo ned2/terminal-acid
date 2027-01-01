@@ -30,7 +30,7 @@ It opens with whatever you had last time. To start with something else, use
 |---|---|
 | `?` | show or hide the list of keys |
 | `e` | open or close the controls |
-| `m` | switch between microphone and system audio |
+| `i` | switch between microphone and system audio |
 | `+` `-` | sensitivity |
 | `F11` | full screen: only the picture, until `F11` or `esc` |
 | `q` | quit |
@@ -39,17 +39,17 @@ It opens with whatever you had last time. To start with something else, use
 
 The rack is a stack of components. **Sources** draw something, such as a cube or
 a starfield. **Operators** change the picture so far, such as a kaleidoscope or
-zoom trails. Most sliders can follow the music: the bass, mid, treble or beat, how
-hard each beat hits, the drops, or a slow wave.
+zoom trails. Most sliders can follow the music: the bass, mid, treble or beat, the
+tempo, how hard each beat hits, the drops, or a slow wave.
 
 | Key | |
 |---|---|
 | `shift` with an arrow, or `tab` | select another component |
 | `space` | bring the selected component in or out |
 | `g` | surprise me: a random patch |
-| `v` | mutate the current patch a little |
+| `m` | mutate the current patch a little |
 | `A` | auto mode: let the music change the patch, or not |
-| `k` | lock a component, so that `g` and `v` leave it alone |
+| `k` | lock a component, so that `g` and `m` leave it alone |
 | `u` `U` | undo, redo |
 | `0` | reset a slider |
 | `r` | reset every slider of the selected component |
@@ -68,10 +68,15 @@ change again before it has gone.
 Two things listen to the music, and they don't affect each other:
 
 - **Signals** move sliders. A signal is a number from 0 to 1: how much bass, mid or
-  treble there is, a pulse on every `beat`, `hit` (the same, but only as high as the
-  beat was hard), `drop`, or a slow `wave`. What follows what is part of the patch.
+  treble there is, a jump on every `beat`, `pulse` (a smooth swell in time with
+  the tempo), `hit` (like `beat`, but only as high as the beat was hard), `drop`, or a
+  slow `wave`. What follows what is part of the patch.
 - **Triggers** change the patch, in auto mode. They are the same for every patch,
   and how you set them never changes how a patch looks.
+
+The status bar shows the tempo. It takes a few seconds to find, and shows `–` if there
+is no steady beat; then `pulse` is still. It may count half or twice as fast as you
+would.
 
 | Trigger | Listens for | |
 |---|---|---|
