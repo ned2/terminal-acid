@@ -296,7 +296,9 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
 
         let status = match capture.error() {
             _ if let Some(e) = rack.error() => Some(format!(" shader error: {e}")),
-            _ if rack.in_gallery() => rack.gallery_status(),
+            _ if let Some(line) = rack.gallery_status() => {
+                Some(status::gallery(line, analyser.beats.notes.as_ref()))
+            }
             Some(e) => Some(format!(
                 " {}: {e}  (i to switch input, q to quit)",
                 capture.source.label()

@@ -79,14 +79,14 @@ impl View {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return Action::Quit;
             }
-            // Even in the gallery, but not while typing a name.
+            // These two even in the gallery, but not while typing a name.
             KeyCode::F(11) if !typing => self.switch_full(room),
+            KeyCode::Char('d') if marking && !typing => return Action::Mark,
             _ if rack.gallery_key(key) => {}
             // Before anything else, or typing a "q" would quit.
             _ if typing => {
                 rack.key(key);
             }
-            KeyCode::Char('d') if marking => return Action::Mark,
             _ if rack.play(key) => {}
             KeyCode::Char('a' | 's' | 'l') if !self.open => {
                 self.switch_controls(room);
@@ -412,6 +412,10 @@ mod tests {
             assert_eq!(t.press(KeyCode::Char('d')), action);
             t.keys("l"); // with a list open too
             assert_eq!(t.press(KeyCode::Char('d')), action);
+            t.press(ESC);
+            t.rack.show_gallery(&["cube", "orb"]);
+            assert_eq!(t.press(KeyCode::Char('d')), action);
+            assert!(t.rack.in_gallery());
         }
     }
 }

@@ -1,6 +1,7 @@
 //! The line at the bottom. What matters most stays when there is little room.
 
 use crate::audio::{Analyser, Levels};
+use crate::marks::Notes;
 
 const BETWEEN: &str = " | ";
 
@@ -58,13 +59,26 @@ pub fn line(
             new if new.primed => '○',
             _ => '·',
         };
-        pieces.push(match notes.error() {
-            Some(e) => piece(1, 0, format!("can't write the marks: {e}")),
-            None => piece(4, 0, format!("d marks: {}", notes.marks())),
-        });
+        let rank = if notes.error().is_some() { 1 } else { 4 };
+        pieces.push(piece(rank, 0, marks(notes)));
         pieces.push(piece(2, 0, format!("new drop {new}")));
     }
     fit(pieces, room)
+}
+
+/// The gallery's own line, after the marks if you are making any.
+pub fn gallery(line: String, notes: Option<&Notes>) -> String {
+    match notes {
+        Some(notes) => format!(" {}{BETWEEN}{}", marks(notes), line.trim_start()),
+        None => line,
+    }
+}
+
+fn marks(notes: &Notes) -> String {
+    match notes.error() {
+        Some(e) => format!("can't write the marks: {e}"),
+        None => format!("d marks: {}", notes.marks()),
+    }
 }
 
 /// Puts as many of them in a row as there is room for. The one that matters most
@@ -94,7 +108,6 @@ fn meter(level: f32) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::marks::Notes;
     use crate::screen::status_room;
 
     #[test]
@@ -156,5 +169,8 @@ mod tests {
             let seen: String = line.chars().take(status_room(cols)).collect();
             assert!(seen.contains("can't write the marks"), "{cols}: {line}");
         }
+        let line = gallery(" 1/3 | look".into(), a.beats.notes.as_ref());
+        assert!(line.starts_with(" can't write the marks") && line.ends_with(" | 1/3 | look"));
+        assert_eq!(gallery(" 1/3 | look".into(), None), " 1/3 | look");
     }
 }
