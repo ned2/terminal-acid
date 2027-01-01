@@ -129,8 +129,37 @@ impl Slot {
             }
             text.push('\n');
         }
+        for (name, value) in &self.unplaced {
+            text += &format!("{name} = {value}\n");
+        }
         text.push('\n');
         text
+    }
+
+    /// Sets a slider. `text` is like "0.70, beat +0.3".
+    pub(super) fn apply(&mut self, name: &str, text: &str) {
+        let Some(knob) = self.knobs.iter_mut().find(|k| k.param.name == name) else {
+            self.unplaced.push((name.to_owned(), text.to_owned()));
+            return;
+        };
+        let (value, link) = text
+            .split_once(',')
+            .map_or((text, None), |(v, l)| (v, Some(l)));
+        if let Some(value) = value.trim().parse().ok().filter(|v: &f32| v.is_finite()) {
+            knob.param.set(value);
+        }
+        knob.link = link.and_then(|l| {
+            let (signal, depth) = l.trim().split_once(' ')?;
+            let signal = Signal::named(signal)?;
+            let depth: f32 = depth.trim().parse().ok()?;
+            let value = knob.param.value;
+            depth.is_finite().then_some(Link {
+                signal,
+                depth: depth.clamp(-1.0, 1.0),
+                moved: (value, value),
+            })
+        });
+        knob.live = knob.param.value;
     }
 }
 
@@ -160,8 +189,10 @@ impl Rack {
                     }
                     _ => missing.push(name.to_owned()),
                 }
-            } else if let Some((name, value)) = line.split_once('=').filter(|_| known) {
-                self.apply_slider(name.trim(), value);
+            } else if let Some((name, value)) = line.split_once('=').filter(|_| known)
+                && let Some(slot) = self.slots.last_mut()
+            {
+                slot.apply(name.trim(), value.trim());
             }
         }
         self.list_the_rest();
@@ -205,33 +236,6 @@ impl Rack {
         Ok(())
     }
 
-    /// Sets a slider of the last component. `text` is like "0.70, beat +0.3".
-    fn apply_slider(&mut self, name: &str, text: &str) {
-        let slot = self.slots.last_mut();
-        let Some(knob) = slot.and_then(|s| s.knobs.iter_mut().find(|k| k.param.name == name))
-        else {
-            return;
-        };
-        let (value, link) = text
-            .split_once(',')
-            .map_or((text, None), |(v, l)| (v, Some(l)));
-        if let Some(value) = value.trim().parse().ok().filter(|v: &f32| v.is_finite()) {
-            knob.param.set(value);
-        }
-        knob.link = link.and_then(|l| {
-            let (signal, depth) = l.trim().split_once(' ')?;
-            let signal = Signal::named(signal)?;
-            let depth: f32 = depth.trim().parse().ok()?;
-            let value = knob.param.value;
-            depth.is_finite().then_some(Link {
-                signal,
-                depth: depth.clamp(-1.0, 1.0),
-                moved: (value, value),
-            })
-        });
-        knob.live = knob.param.value;
-    }
-
     /// Adds every component not in the rack yet, switched off.
     fn list_the_rest(&mut self) {
         for name in self.in_order() {
@@ -245,8 +249,9 @@ impl Rack {
     }
 
     /// Sets up the rack when the program starts: a saved patch, a list of
-    /// components, or by default whatever was there last time.
-    pub fn start(&mut self, what: Option<&str>) -> Result<(), String> {
+    /// components, or by default whatever was there last time. `stays` is whether it
+    /// will take the place of that.
+    pub fn start(&mut self, what: Option<&str>, stays: bool) -> Result<(), String> {
         let read = |path: PathBuf| fs::read_to_string(path).ok();
         let last = self.store.as_ref().and_then(|s| read(s.last()));
         self.load_settings();
@@ -283,8 +288,7 @@ impl Rack {
                         }
                     })?,
                 }
-                // This rack will soon replace the last one, so keep that.
-                if let (Some(store), Some(last)) = (&self.store, last) {
+                if let (Some(store), Some(last)) = (&self.store, last.filter(|_| stays)) {
                     let _ = write(&store.previous(), &last);
                 }
             }
@@ -541,7 +545,7 @@ mod tests {
         fn rack(&self, what: Option<&str>) -> Rack {
             let mut r = Rack::new();
             r.store = Some(Store::new(self.0.clone()));
-            r.start(what).unwrap();
+            r.start(what, true).unwrap();
             r
         }
     }
@@ -775,6 +779,69 @@ mod tests {
         r.checked = None;
         r.poll(&mut renderer);
         assert!(r.patch_exists("mine") && r.message.contains("can't remember"));
+    }
+
+    #[test]
+    fn a_mistake_in_a_shader_does_not_lose_its_settings() {
+        let folder = Folder::new("typo");
+        let cube = super::super::BUILT_IN.iter().find(|c| c.0 == "cube");
+        let good = cube.unwrap().1;
+        let bad = good.replacen(", default", " default", 1);
+        let start = |source: &str, what| {
+            let mut r = Rack::new();
+            let mine = super::super::Component::new("mine".into(), source.into());
+            r.components.push(mine);
+            r.store = Some(Store::new(folder.0.clone()));
+            r.start(what, true).unwrap();
+            r
+        };
+        let mine = |r: &Rack| r.slots.iter().find(|s| s.component == "mine").cloned();
+        let mut r = start(good, Some("mine"));
+        for knob in &mut r.slots[0].knobs[1..] {
+            knob.param.set(knob.param.max);
+        }
+        r.keep();
+        let before = mine(&r).unwrap().to_text();
+
+        let mut r = start(&bad, None);
+        let mut renderer = crate::render::Renderer::new(16, 16).unwrap();
+        r.compile(&mut renderer);
+        assert!(r.error().is_some() && mine(&r).unwrap().knobs.len() == 1);
+        // Something else changes, so it is all written again.
+        r.slots.iter_mut().for_each(|s| s.on = true);
+        r.keep();
+        let mut r = start(&bad, None);
+        let c = r.components.iter_mut().find(|c| c.name == "mine").unwrap();
+        c.set_source(good.into());
+        r.compile(&mut renderer);
+        let after = mine(&r).unwrap();
+        assert!(after.to_text() == before && after.unplaced.is_empty());
+    }
+
+    #[test]
+    fn only_a_rack_that_stays_replaces_the_last_one() {
+        let folder = Folder::new("stays");
+        let mut r = folder.rack(Some("orb"));
+        r.slots[0].locked = true;
+        r.keep();
+        let previous = r.store.as_ref().unwrap().previous();
+        for stays in [false, true] {
+            let mut r = Rack::new();
+            r.store = Some(Store::new(folder.0.clone()));
+            r.start(Some("cube"), stays).unwrap();
+            assert_eq!(previous.exists(), stays);
+        }
+    }
+
+    #[test]
+    fn every_patch_comes_back_as_it_was() {
+        let mut r = Rack::new();
+        for _ in 0..300 {
+            r.slots = r.surprise();
+            let text = r.to_text();
+            r.apply(&text).unwrap();
+            assert_eq!(r.to_text(), text);
+        }
     }
 
     #[test]

@@ -338,6 +338,9 @@ struct Slot {
     phase: f32,
     /// The amount, then the shader's own.
     knobs: Vec<Knob>,
+    /// Saved settings that there are no sliders for, perhaps because of a mistake
+    /// in the shader. They are kept until there are.
+    unplaced: Vec<(String, String)>,
 }
 
 impl Slot {
@@ -356,6 +359,9 @@ impl Slot {
                 knob.link = before.link;
             }
             self.knobs.push(knob);
+        }
+        for (name, text) in std::mem::take(&mut self.unplaced) {
+            self.apply(&name, &text);
         }
     }
 }
@@ -792,6 +798,7 @@ impl Rack {
             leaving: false,
             phase: 0.0,
             knobs: Vec::new(),
+            unplaced: Vec::new(),
         };
         slot.adopt(c);
         self.next_id += 1;

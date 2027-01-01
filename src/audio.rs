@@ -330,6 +330,7 @@ impl Analyser {
             self.beat = 1.0;
             self.count += 1.0;
         }
+        self.beats.follow(dt);
         let hits = &self.beats.hits;
         self.hit = (self.hit * (-dt * 5.0).exp()).max(hits.strike);
         self.drop *= (-dt * 1.2).exp();

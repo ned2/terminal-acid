@@ -232,6 +232,7 @@ impl Rack {
         let fired = (0..self.triggers.len()).find(|i| self.just_fired(*i));
         match fired {
             _ if !self.auto_on() => "auto off".into(),
+            _ if self.ideas.stopped => "auto stopped".into(),
             _ if self.auto_paused() => "auto paused".into(),
             Some(i) => format!("auto {}!", self.triggers[i].name.to_lowercase()),
             None => "auto on".into(),
@@ -259,8 +260,10 @@ mod tests {
     }
 
     fn ready(r: &mut Rack) {
+        let begun = std::time::Instant::now();
         r.grant();
         while !(r.has_idea(Wish::Surprise) && r.has_idea(Wish::Mutate)) {
+            assert!(begun.elapsed().as_secs() < 60, "{}", r.message);
             std::thread::sleep(std::time::Duration::from_millis(1));
             r.grant();
         }

@@ -30,6 +30,8 @@ const PARTS: usize = 48;
 const BETTER: f32 = 1.6;
 /// How much of an error is put right at each look.
 const STEER: f32 = 0.25;
+/// Seconds in which most of an error in what is shown is put right.
+const EASE: f32 = 0.25;
 /// Seconds after a beat that its rise shows.
 const LAG: f32 = 0.022;
 /// Seconds without anything like the usual rises, for it to be a gap.
@@ -61,6 +63,8 @@ pub struct Tempo {
     period: f32,
     /// Beats so far, with the part of the one that is going on.
     count: f64,
+    /// The same, but going on evenly from frame to frame.
+    shown: f64,
     /// What is still to be added to that, to be in time.
     owed: f32,
     /// Whether it is in time yet.
@@ -81,6 +85,7 @@ impl Tempo {
             odds: vec![1.0 / TEMPOS as f32; TEMPOS],
             period: 60.0 / 120.0 / STEP,
             count: 0.0,
+            shown: 0.0,
             owed: 0.0,
             locked: false,
             sure: 0.0,
@@ -107,9 +112,25 @@ impl Tempo {
     /// Swells into each beat and out of it again, from 0 to 1. Still if there is
     /// no steady beat.
     pub fn pulse(&self) -> f32 {
-        let part = self.count.fract() as f32;
+        let part = self.shown.fract() as f32;
         let strength = ((self.sure() - SHOWN) / (1.0 - SHOWN)).max(0.0);
         strength * (0.5 + 0.5 * (std::f32::consts::TAU * part).cos())
+    }
+
+    /// Goes on to the next frame, after so many seconds. The count is ahead at times
+    /// and behind at others, as it goes up a step at a time and the sound comes in
+    /// chunks. `more` is how many steps of sound have not been counted yet.
+    pub fn follow(&mut self, dt: f32, more: f32) {
+        let on = dt / (self.period * STEP);
+        self.shown += f64::from(on);
+        let heard = self.count + f64::from(more / self.period);
+        let error = (heard - self.shown) as f32;
+        if error.abs() > 1.0 {
+            self.shown = heard;
+            return;
+        }
+        let part = 1.0 - (-dt / EASE).exp();
+        self.shown += f64::from((part * error).clamp(-0.8 * on, on));
     }
 
     /// `rise` is how much louder it just got, on average over the pitches.
@@ -188,6 +209,7 @@ impl Tempo {
             self.owed = STEER * error;
         } else if fit.is_some() {
             self.count += f64::from(error.rem_euclid(1.0));
+            self.shown = self.count;
             self.owed = 0.0;
             self.locked = true;
         }
@@ -256,7 +278,7 @@ impl Tempo {
     /// How far into a beat it is now, from 0 to 1, and how much more the sound
     /// rises on the beat than on average.
     fn place(&self) -> (f32, f32) {
-        let folded = fold(self.last(RECENT), self.period, 3.0);
+        let folded = fold(self.last(RECENT), self.period, |ago| (-ago / 3.0).exp());
         let average = folded.iter().sum::<f32>() / PARTS as f32;
         let late = LAG / STEP / self.period;
         let due = ((self.count.fract() as f32 - late) * PARTS as f32).rem_euclid(PARTS as f32);
@@ -295,15 +317,16 @@ fn bpm(i: usize) -> f32 {
 }
 
 /// Lays the rises over each other, a beat at a time. Part 0 is for those that
-/// were a whole number of beats ago. Older ones count for less.
-fn fold(rises: &[f32], period: f32, decay: f32) -> [f32; PARTS] {
+/// were a whole number of beats ago. `weight` is how much one counts that was so
+/// many seconds ago.
+fn fold(rises: &[f32], period: f32, weight: impl Fn(f32) -> f32) -> [f32; PARTS] {
     let mut parts = [0.0; PARTS];
     for (ago, rise) in rises.iter().rev().enumerate() {
         let at = (ago as f32 / period).fract() * PARTS as f32;
         let share = at.fract();
-        let weight = rise * (-(ago as f32) * STEP / decay).exp();
-        parts[at as usize % PARTS] += weight * (1.0 - share);
-        parts[(at as usize + 1) % PARTS] += weight * share;
+        let rise = rise * weight(ago as f32 * STEP);
+        parts[at as usize % PARTS] += rise * (1.0 - share);
+        parts[(at as usize + 1) % PARTS] += rise * share;
     }
     // A step is longer than a part, so there are gaps.
     let old = parts;
@@ -353,7 +376,7 @@ fn fits(rises: &[f32]) -> Vec<f32> {
             }
             // Three beats in the time of four also repeat, but then the hits
             // are all over the place.
-            let folded = fold(rises, period, 1e9);
+            let folded = fold(rises, period, |_| 1.0);
             let most = folded.iter().fold(0f32, |m, p| m.max(*p));
             let catch = most * PARTS as f32 / folded.iter().sum::<f32>().max(1e-9);
             (total / count as f32).exp() * (catch / 6.0).min(1.0).powi(2)
@@ -646,5 +669,40 @@ mod tests {
             .map(|w| (w[1].1.pulse - w[0].1.pulse).abs())
             .fold(0f32, f32::max);
         assert!(most < 0.15, "{most}");
+    }
+
+    #[test]
+    fn the_pulse_goes_on_evenly() {
+        let mut sound = silence(BUFFER as f32 / RATE as f32);
+        sound.extend(silence(20.0));
+        let from = BUFFER as f32 / RATE as f32;
+        groove(&mut sound, from, 20.0, HOUSE, |_| 126.0);
+        for (fps, chunk) in [30.0, 60.0, 144.0]
+            .into_iter()
+            .flat_map(|f| [(f, 256), (f, 1024)])
+        {
+            let mut a = Analyser::new();
+            let (mut at, mut before) = (0, 0.0);
+            let even = 126.0 / 60.0 / fps;
+            for frame in 1.. {
+                let now = (frame as f32 / fps * RATE as f32) as usize / chunk * chunk;
+                if now + BUFFER > sound.len() {
+                    break;
+                }
+                a.listen(&sound[now..now + BUFFER], (now - at) as f32, 1.0 / fps);
+                at = now;
+                let went = (a.beats.tempo.shown - before) as f32;
+                before = a.beats.tempo.shown;
+                if frame as f32 / fps > 8.0 {
+                    assert!(
+                        (went / even - 1.0).abs() < 0.15,
+                        "{fps} {chunk}: {}",
+                        went / even
+                    );
+                }
+            }
+            let tempo = &a.beats.tempo;
+            assert!((tempo.shown - tempo.count).abs() < 0.06 && tempo.beat().is_some());
+        }
     }
 }

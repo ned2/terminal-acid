@@ -32,6 +32,17 @@ impl Notes {
     pub fn open(path: &str) -> io::Result<Self> {
         let mut options = OpenOptions::new();
         let mut file = options.create(true).append(true).read(true).open(path)?;
+        let mut begins = Vec::new();
+        if file.metadata()?.is_file() {
+            (&mut file).take(6).read_to_end(&mut begins)?;
+        }
+        if ![&b"start\n"[..], b"start\r"]
+            .iter()
+            .any(|s| s.starts_with(&begins))
+        {
+            let why = "there is something else in that file, so it was left alone";
+            return Err(io::Error::other(why));
+        }
         // The last line may have been cut short, and still look whole. Spoil it, so
         // that it isn't taken for a note.
         let mut end = *b"\n";
@@ -454,6 +465,13 @@ mod tests {
         }
         assert_eq!(after(&good), Ok(vec![2.0, 1.0]));
         assert_eq!(after("sta"), Ok(vec![1.0]));
+        assert_eq!(after(&good.replace('\n', "\r\n")), Ok(vec![2.0, 1.0]));
+        // Nothing is added to what isn't ours.
+        for other in ["a shopping list\n", "start here\n", "x", "\n", "é"] {
+            std::fs::write(&path, other).unwrap();
+            assert!(Notes::open(path.to_str().unwrap()).is_err(), "{other}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
+        }
         std::fs::remove_file(&path).unwrap();
     }
 }

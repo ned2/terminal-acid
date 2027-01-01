@@ -145,7 +145,7 @@ fn main() -> Result<()> {
             .sweep(&mut renderer, time, &*stop_signals()?)
             .map_err(anyhow::Error::msg);
     }
-    rack.start(options.patch.as_deref())
+    rack.start(options.patch.as_deref(), options.snapshot.is_none())
         .map_err(anyhow::Error::msg)?;
     if options.gallery {
         rack.open_gallery().map_err(anyhow::Error::msg)?;
@@ -185,13 +185,6 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     let (w, h) = screen.picture_size();
     renderer.resize(w, h);
 
-    // Blocks cost far more bytes per frame than Kitty graphics.
-    let fps = if options.graphics == Graphics::Kitty {
-        60.0
-    } else {
-        30.0
-    };
-    let interval = Duration::from_secs_f64(1.0 / fps);
     let start = Instant::now();
     let mut last = start;
     let mut next = start;
@@ -334,7 +327,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
 
         let now = Instant::now();
         // Keep a steady beat, but don't race to catch up after a stall.
-        next = (next + interval).max(now);
+        next = (next + screen.interval()).max(now);
         let dt = (now - last).as_secs_f32().min(0.1);
         last = now;
 
@@ -352,7 +345,8 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             || capture.error().is_some()
             || notes.is_some_and(|n| n.error().is_some())
             || rack.gallery_is_empty();
-        if screen.set_status_row(!full || needed) {
+        let resized = screen.set_status_row(!full || needed);
+        if screen.check_graphics() || resized {
             let (w, h) = screen.picture_size();
             renderer.resize(w, h);
         }

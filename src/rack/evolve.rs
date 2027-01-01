@@ -29,7 +29,11 @@ pub struct Moment {
 pub struct Rng(u64);
 
 impl Rng {
+    /// Always the same one in tests, so that a failure can be looked into.
     pub fn new() -> Self {
+        if cfg!(test) {
+            return Self(1);
+        }
         Self(
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)

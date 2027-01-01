@@ -54,6 +54,8 @@ struct Idea {
 
 pub struct Ideas {
     helper: Option<Helper>,
+    /// The helper broke, so there won't be any more.
+    pub(super) stopped: bool,
     ready: Vec<Idea>,
     /// The one that the helper is busy with, and its number.
     trying: Option<(u64, Idea)>,
@@ -68,6 +70,7 @@ impl Ideas {
     pub fn new() -> Self {
         Self {
             helper: None,
+            stopped: false,
             ready: Vec::new(),
             trying: None,
             basis: Default::default(),
@@ -171,8 +174,10 @@ impl Rack {
         }
         self.notice_changes();
         if self.ideas.listen().is_err() {
-            if self.wish.take().is_some() {
-                self.message = "could not try out any ideas".into();
+            let news = !std::mem::replace(&mut self.ideas.stopped, true);
+            self.ideas.ready.clear();
+            if self.wish.take().is_some() || news {
+                self.message = "no more new ideas until a restart".into();
             }
             return;
         }
@@ -418,6 +423,23 @@ mod tests {
 
     fn stocked(r: &Rack) -> bool {
         ready(r, Wish::Surprise) == 3 && ready(r, Wish::Mutate) == 1
+    }
+
+    #[test]
+    fn it_goes_on_without_the_helper() {
+        let mut r = rack("cube,twist");
+        wait(&mut r, stocked);
+        let before = r.to_text();
+        // As if it had panicked.
+        r.ideas.helper.as_mut().unwrap().verdicts = channel().1;
+        r.grant();
+        assert!(r.message.contains("no more") && r.auto_status() == "auto stopped");
+        r.message.clear();
+        r.grant();
+        assert!(r.message.is_empty() && r.to_text() == before); // said once
+        press(&mut r, 'm');
+        r.grant();
+        assert!(r.message.contains("no more") && r.wish.is_none());
     }
 
     #[test]

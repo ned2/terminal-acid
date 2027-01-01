@@ -12,8 +12,8 @@ rack of modular parts, or let it surprise you.
 - A terminal with 24-bit colour
 
 In terminals that support Kitty graphics, such as Ghostty and Kitty, the picture
-is sharp and runs at up to 60 fps. Elsewhere, and inside tmux, it is drawn with
-half blocks at up to 30 fps.
+is sharp and runs at up to 60 fps. Elsewhere, and inside tmux or over SSH, it is
+drawn with half blocks at up to 30 fps.
 
 ## Usage
 

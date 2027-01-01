@@ -98,6 +98,11 @@ impl BeatDetector {
         beat
     }
 
+    /// Call it once a frame, after `update`, for what should move evenly.
+    pub fn follow(&mut self, dt: f32) {
+        self.tempo.follow(dt, self.pending / HOP as f32);
+    }
+
     fn step(&mut self, samples: &[f32], peak: f32, gain: f32) -> bool {
         let before = self.sizes(&samples[..HALF], peak);
         let after = self.sizes(&samples[HALF..], peak);

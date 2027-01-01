@@ -4,7 +4,9 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, KeyCode};
 use crossterm::{cursor, execute, terminal};
@@ -23,14 +25,19 @@ pub enum Graphics {
 
 impl Graphics {
     pub fn detect() -> Self {
-        let var = |name| std::env::var(name).unwrap_or_default().to_lowercase();
+        Self::suited(|name| std::env::var(name).unwrap_or_default().to_lowercase())
+    }
+
+    fn suited(var: impl Fn(&str) -> String) -> Self {
+        // The pictures are files, which a terminal on another computer can't read.
+        let remote = !var("SSH_CONNECTION").is_empty() || !var("SSH_TTY").is_empty();
         // tmux keeps the outer terminal's variables but blocks its graphics.
         let multiplexed = !var("TMUX").is_empty() || !var("STY").is_empty();
         let known = ["kitty", "ghostty", "wezterm"];
         let supported = known
             .iter()
             .any(|k| var("TERM").contains(k) || var("TERM_PROGRAM").contains(k));
-        if supported && !multiplexed {
+        if supported && !multiplexed && !remote {
             Graphics::Kitty
         } else {
             Graphics::Blocks
@@ -48,6 +55,8 @@ const THROUGH: f32 = 0.25;
 const GREY: f32 = 28.0;
 /// Frames the terminal may have waiting before we drop new ones.
 const MAX_PENDING: usize = 2;
+/// How long it may take the terminal to read the first one.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 pub struct Screen {
     graphics: Graphics,
@@ -63,6 +72,10 @@ pub struct Screen {
     frame: u64,
     /// Files sent to the terminal, which deletes each one once it is read.
     pending: VecDeque<PathBuf>,
+    /// When the first was sent, until the terminal has read one.
+    unread: Option<Instant>,
+    /// What went wrong in other threads, to print when the screen closes.
+    trouble: Arc<Mutex<Vec<String>>>,
 }
 
 impl Screen {
@@ -79,6 +92,8 @@ impl Screen {
             clear: false,
             frame: 0,
             pending: VecDeque::new(),
+            unread: None,
+            trouble: Arc::default(),
         };
         execute!(
             io::stdout(),
@@ -88,7 +103,15 @@ impl Screen {
         )?;
         // Leave the alternate screen first, or a panic message is lost with it.
         let default_hook = std::panic::take_hook();
+        let (main, trouble) = (thread::current().id(), screen.trouble.clone());
         std::panic::set_hook(Box::new(move |info| {
+            // The picture goes on without any other thread.
+            if thread::current().id() != main {
+                if let Ok(mut trouble) = trouble.lock() {
+                    trouble.push(info.to_string());
+                }
+                return;
+            }
             restore();
             default_hook(info);
         }));
@@ -150,6 +173,41 @@ impl Screen {
         (((w * scale) as u32).max(1), ((h * scale) as u32).max(1))
     }
 
+    /// Time from one frame to the next. Blocks cost far more bytes than Kitty
+    /// graphics.
+    pub fn interval(&self) -> Duration {
+        let fps = match self.graphics {
+            Graphics::Kitty => 60.0,
+            Graphics::Blocks => 30.0,
+        };
+        Duration::from_secs_f64(1.0 / fps)
+    }
+
+    /// Goes over to blocks if the terminal never reads the pictures. Returns whether
+    /// this changed the size of the picture.
+    pub fn check_graphics(&mut self) -> bool {
+        self.tidy();
+        if self.unread.is_none_or(|since| since.elapsed() < PATIENCE) {
+            return false;
+        }
+        self.unread = None;
+        self.graphics = Graphics::Blocks;
+        for path in self.pending.drain(..) {
+            let _ = fs::remove_file(path);
+        }
+        self.clear = true;
+        true
+    }
+
+    /// Forgets the pictures that the terminal has read.
+    fn tidy(&mut self) {
+        let before = self.pending.len();
+        self.pending.retain(|p| p.exists());
+        if self.pending.len() < before {
+            self.unread = None;
+        }
+    }
+
     /// Shows a frame. Returns false if the terminal is behind and it was dropped.
     pub fn show(
         &mut self,
@@ -180,7 +238,7 @@ impl Screen {
         }
         match self.graphics {
             Graphics::Kitty => {
-                self.pending.retain(|p| p.exists());
+                self.tidy();
                 if self.pending.len() >= MAX_PENDING {
                     return Ok(false);
                 }
@@ -238,6 +296,9 @@ impl Screen {
             self.picture_rows(),
             base64(path.to_str().unwrap().as_bytes()),
         )?;
+        if self.frame == 1 {
+            self.unread = Some(Instant::now());
+        }
         self.pending.push_back(path);
         Ok(())
     }
@@ -252,6 +313,9 @@ impl Drop for Screen {
         restore();
         for path in &self.pending {
             let _ = fs::remove_file(path);
+        }
+        for trouble in self.trouble.lock().iter().flat_map(|t| t.iter()) {
+            let _ = writeln!(io::stderr(), "{trouble}");
         }
     }
 }
@@ -418,10 +482,61 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn graphics_suit_the_terminal() {
+        let suited = |set: &[(&str, &str)]| {
+            Graphics::suited(|name| {
+                let found = set.iter().find(|(n, _)| *n == name);
+                found.map_or(String::new(), |(_, value)| value.to_string())
+            })
+        };
+        let ghostty = ("TERM", "xterm-ghostty");
+        assert_eq!(suited(&[ghostty]), Graphics::Kitty);
+        assert_eq!(suited(&[("TERM_PROGRAM", "wezterm")]), Graphics::Kitty);
+        assert_eq!(suited(&[("TERM", "xterm-256color")]), Graphics::Blocks);
+        for other in ["TMUX", "STY", "SSH_CONNECTION", "SSH_TTY"] {
+            assert_eq!(suited(&[ghostty, (other, "x")]), Graphics::Blocks);
+        }
+    }
+
+    #[test]
+    fn pictures_that_nobody_reads_give_way_to_blocks() {
+        let ago = Instant::now().checked_sub(PATIENCE * 2);
+        for read in [true, false] {
+            let path = std::env::temp_dir().join(format!("terminal-acid-{}", std::process::id()));
+            let mut screen = Screen {
+                graphics: Graphics::Kitty,
+                cols: 80,
+                rows: 24,
+                sidebar: 0,
+                status_row: true,
+                help: None,
+                clear: false,
+                frame: 1,
+                pending: VecDeque::from([path.clone()]),
+                unread: Some(Instant::now()),
+                trouble: Arc::default(),
+            };
+            fs::write(&path, "").unwrap();
+            assert!(!screen.check_graphics()); // not yet
+            if read {
+                fs::remove_file(&path).unwrap();
+            }
+            assert!(!screen.check_graphics());
+            screen.unread = screen.unread.and(ago);
+            assert_eq!(screen.check_graphics(), !read);
+            assert_eq!(screen.graphics == Graphics::Blocks, !read);
+            assert!(!path.exists() && !screen.check_graphics());
+            std::mem::forget(screen); // or it would put the terminal back
+        }
+    }
+
     #[test]
     fn help_shows_the_picture_through() {
         let mut pixels = [255; 4 * 2 * 4]; // four wide, one row of characters
-        super::dim(&mut pixels, 4, 2);
+        dim(&mut pixels, 4, 2);
         assert_eq!(pixels[4..8], [84, 84, 84, 255]);
         assert_eq!(pixels[8..12], [255; 4]);
         let help = crate::help::Panel {
@@ -434,7 +549,7 @@ mod tests {
             }],
         };
         let mut out = Vec::new();
-        super::blocks(&mut out, &pixels, 4, Some(&help));
+        blocks(&mut out, &pixels, 4, Some(&help));
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("▀\x1b[48;2;84;84;84m?\x1b[0m\x1b[38"));
     }
@@ -442,7 +557,7 @@ mod tests {
     #[test]
     fn the_status_line_always_fits() {
         for cols in [0, 1, 20, 37, 38, 39, 80, 200] {
-            let line = super::status_line(&" demo | 120 bpm".repeat(20), cols);
+            let line = status_line(&" demo | 120 bpm".repeat(20), cols);
             assert_eq!(line.chars().count(), cols as usize);
             assert_eq!(line.contains("help"), cols >= 38);
         }
@@ -450,7 +565,6 @@ mod tests {
 
     #[test]
     fn buttons_are_where_they_are_drawn() {
-        use super::{BUTTONS, KeyCode, button_at};
         let at = |text| button_at(BUTTONS.find(text).unwrap() as u16);
         for text in ["e controls", "controls"] {
             assert_eq!(at(text), Some(KeyCode::Char('e')));
@@ -471,7 +585,7 @@ mod tests {
             ("foo", "Zm9v"),
             ("foobar", "Zm9vYmFy"),
         ] {
-            assert_eq!(super::base64(raw.as_bytes()), want);
+            assert_eq!(base64(raw.as_bytes()), want);
         }
     }
 }
