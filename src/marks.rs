@@ -267,7 +267,7 @@ fn parts(text: &str, step: f32) -> Result<Vec<Part>, String> {
     let (mut hits, mut drops) = (Hits::new(), Drops::new());
     let mut steps = 0;
     // Without an end, the last line was cut short.
-    let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+    let whole = text.rfind('\n').map_or("", |end| &text[..=end]);
     for (i, line) in whole.lines().enumerate() {
         if line == START {
             parts.push(Part::default());
@@ -421,6 +421,10 @@ mod tests {
             let cut = format!("{good}{}", &last[..end]);
             assert_eq!(steps(&cut), Ok(vec![2.0]), "{end}");
         }
+        // Nor do other line endings matter.
+        let windows = format!("{good}drop\n").replace('\n', "\r\n");
+        let found = parts(&windows, 1.0).unwrap();
+        assert_eq!((found[0].seconds, &found[0].marks[..]), (2.0, &[2.0][..]));
         // Wrong ones are not passed over.
         for bad in [
             row(3),

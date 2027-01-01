@@ -8,6 +8,8 @@ use super::{Link, MAX_SLOTS, Rack, Signal, Slot, advance, layers};
 use crate::audio::{Analyser, BUFFER, Levels, demo_with};
 use crate::render::Renderer;
 
+/// How often to try again if a mutation changes nothing.
+const ATTEMPTS: usize = 20;
 const UNDOS: usize = 100;
 /// At most this many components play at once after a change.
 const BUSY: usize = 6;
@@ -196,6 +198,19 @@ impl Rack {
 
     /// The current patch with a few changes of this kind, and what they were.
     pub(super) fn mutate(&mut self, wish: Wish) -> Option<(Vec<Slot>, String)> {
+        // Changes can cancel out, such as one component going out and in again, or
+        // there are none by chance.
+        let playing = |slots: &[Slot]| -> String {
+            let on = slots.iter().filter(|s| s.on && !s.leaving);
+            on.map(Slot::to_text).collect()
+        };
+        let before = playing(&self.slots);
+        (0..ATTEMPTS)
+            .filter_map(|_| self.change_some(wish))
+            .find(|(slots, _)| playing(slots) != before)
+    }
+
+    fn change_some(&mut self, wish: Wish) -> Option<(Vec<Slot>, String)> {
         let rng = &mut self.rng;
         let mut slots: Vec<Slot> = self.slots.iter().filter(|s| !s.leaving).cloned().collect();
         let mut done: Vec<String> = Vec::new();
@@ -787,6 +802,29 @@ mod tests {
             press(&mut r, 'U');
         }
         assert_eq!(r.to_text(), last);
+    }
+
+    #[test]
+    fn a_mutation_always_changes_something() {
+        let (mut r, _) = rack("cube,twist");
+        let text = |slots: &[Slot]| slots.iter().map(Slot::to_text).collect::<String>();
+        let before = text(&r.slots);
+        let (mut lone, _) = rack("cube");
+        r.rng = Rng(12);
+        let (same, said) = r.change_some(Wish::Mutate).unwrap();
+        assert_eq!(
+            (text(&same), &*said),
+            (before.clone(), "Twist out, Twist in")
+        );
+        for seed in 1..2000 {
+            r.rng = Rng(seed);
+            for wish in [Wish::Mutate, Wish::Tweak, Wish::Swap] {
+                let (slots, _) = r.mutate(wish).unwrap();
+                assert_ne!(text(&slots), before, "{seed} {wish:?}");
+            }
+            lone.rng = Rng(seed);
+            assert!(lone.mutate(Wish::Mutate).is_some(), "{seed}");
+        }
     }
 
     #[test]

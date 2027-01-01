@@ -96,8 +96,9 @@ pub struct Auto {
     hold: f32,
     /// The last trigger to fire, if nothing else has changed the patch since.
     last: Option<usize>,
-    /// Whether the next change to be noticed is its doing.
-    expected: bool,
+    /// Whether a change that is noticed now is its doing. Only until the end of the
+    /// frame.
+    pub(super) expected: bool,
 }
 
 impl Auto {
@@ -427,6 +428,24 @@ mod tests {
         r.run_auto(&beat(1.0), DT);
         r.grant();
         assert!(r.auto.last == Some(HIT) && r.auto.hold <= 0.0);
+        r.slots[0].knobs[1].param.set(2.3);
+        ready(&mut r);
+        let mine = r.to_text();
+        r.run_auto(&a_drop(), DT);
+        r.grant();
+        assert!(r.auto.hold > 4.0 && r.to_text() == mine);
+    }
+
+    #[test]
+    fn your_change_is_yours_even_if_its_own_changed_nothing() {
+        let mut r = rack();
+        let same = r.slots.clone();
+        r.replace_ideas(Wish::Mutate, &same);
+        r.auto.passed = 100.0;
+        let before = r.to_text();
+        r.run_auto(&beat(1.0), DT);
+        r.grant();
+        assert!(r.auto.last == Some(HIT) && r.to_text() == before);
         r.slots[0].knobs[1].param.set(2.3);
         ready(&mut r);
         let mine = r.to_text();

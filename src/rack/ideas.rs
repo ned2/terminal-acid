@@ -136,6 +136,13 @@ impl Rack {
         self.ideas.ready.iter().any(|i| i.wish == wish)
     }
 
+    /// Makes those that are ready for this wish come to something else.
+    #[cfg(test)]
+    pub(super) fn replace_ideas(&mut self, wish: Wish, slots: &[Slot]) {
+        let ready = self.ideas.ready.iter_mut().filter(|i| i.wish == wish);
+        ready.for_each(|i| i.slots = slots.to_vec());
+    }
+
     pub(super) fn ask(&mut self, wish: Wish) {
         self.wish = Some(wish);
         self.changes.on_beat = false;
@@ -146,6 +153,12 @@ impl Rack {
     /// Does what was asked for as soon as there is a good idea, and has more
     /// ideas tried out for next time.
     pub fn grant(&mut self) {
+        self.try_to_grant();
+        // Even if nothing came of it, or what you do next would be taken for it.
+        self.auto.expected = false;
+    }
+
+    fn try_to_grant(&mut self) {
         if self.in_gallery() {
             self.wish = None;
             return;
