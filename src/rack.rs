@@ -21,7 +21,7 @@ use crate::audio::Levels;
 use crate::render::{Blend, Layer, Renderer};
 use crate::shaders::{FOLDER, INTERVAL, read, read_all};
 use crate::slider::{self, Param};
-use auto::Auto;
+use auto::{Auto, Trigger};
 use change::Changes;
 use evolve::{Moment, Rng};
 use gallery::Gallery;
@@ -71,7 +71,6 @@ const MAX_SLOTS: usize = 48;
 const THRESHOLD: usize = 0;
 const FADE_TIME: usize = 1;
 const AUTO: usize = 2;
-const AUTO_PACE: usize = 3;
 /// Seconds for a single component to come in or go out.
 const FADE: f32 = 0.35;
 /// Seconds for the slow wave to go up and down.
@@ -79,12 +78,11 @@ const WAVE_PERIOD: f32 = 8.0;
 /// Every component has this slider first; the rest come from its shader.
 const AMOUNT: &str = "amount: f32, // slider: Amount, 0 to 1, step 0.05, default 1";
 /// These are the same whatever is playing.
-const SHARED: [&str; 4] = [
+const SHARED: [&str; 3] = [
     "beat_threshold: f32, // slider: Beat threshold, 0.02 to 0.6, step 0.02, default 0.12",
     "patch_fade: f32, // slider: Patch fade, 0 to 8, step 0.25, default 3",
-    // These two have names for their positions, in auto.rs.
-    "auto: f32, // slider: Auto, 0 to 2, step 1, default 1",
-    "auto_pace: f32, // slider: Auto pace, 0 to 3, step 1, default 2",
+    // Its positions have names, in auto.rs.
+    "auto: f32, // slider: Auto, 0 to 1, step 1, default 1",
 ];
 
 /// The whole shader for a component. It comes first, to keep its line numbers.
@@ -441,8 +439,11 @@ pub struct Rack {
     shaders: u32,
     slots: Vec<Slot>,
     /// In the order of `SHARED`.
-    shared: [Knob; 4],
+    shared: [Knob; 3],
     auto: Auto,
+    triggers: [Trigger; 3],
+    /// The selected trigger, if it isn't a component that is selected.
+    trigger: Option<usize>,
     /// The settings file, by name.
     settings: BTreeMap<String, f32>,
     changes: Changes,
@@ -496,7 +497,9 @@ impl Rack {
             slots: Vec::new(),
             shared: SHARED
                 .map(|s| Knob::new(slider::parse_field(s).expect("shared sliders are valid"))),
-            auto: Auto::default(),
+            auto: Auto::new(),
+            triggers: Trigger::all(),
+            trigger: None,
             settings: BTreeMap::new(),
             changes: Changes::new(),
             beat_light: false,
@@ -687,7 +690,8 @@ impl Rack {
     /// Moves everything on by one frame.
     pub fn update(&mut self, levels: &Levels, time: f32, dt: f32) {
         self.beat_light = levels.beat > 0.4;
-        for knob in &mut self.shared {
+        let triggers = self.triggers.iter_mut().flat_map(|t| &mut t.knobs);
+        for knob in self.shared.iter_mut().chain(triggers) {
             knob.update(levels, time, dt);
         }
         if self.in_gallery() {
@@ -810,10 +814,16 @@ impl Rack {
             .filter(same)
             .map_or(end, |i| i + 1);
         self.slots.insert(at, slot);
+        self.select_trigger(None);
         self.select(at, true);
     }
 
     fn select(&mut self, slot: usize, force: bool) {
+        if self.trigger.is_some() {
+            // The patch may change while you set a trigger.
+            self.selected = slot;
+            return;
+        }
         if slot != self.selected || force {
             self.knob = 0;
             self.dragging = None;
@@ -825,14 +835,76 @@ impl Rack {
     /// Selects another component, if there is one that way.
     fn go_to(&mut self, slot: Option<usize>) {
         if let Some(slot) = slot {
+            self.select_trigger(None);
             self.select(slot, false);
         }
+    }
+
+    /// Selects a trigger, or goes back to the components.
+    fn select_trigger(&mut self, trigger: Option<usize>) {
+        if trigger != self.trigger {
+            self.trigger = trigger;
+            self.knob = 0;
+            self.dragging = None;
+        }
+    }
+
+    /// Selects the one after or before, through the sources, the operators and
+    /// then the triggers.
+    fn step(&mut self, forward: bool) {
+        let slots = [self.column(true), self.column(false)].concat();
+        let all: Vec<usize> = (0..slots.len() + self.triggers.len()).collect();
+        let here = match self.trigger {
+            Some(t) => Some(slots.len() + t),
+            None => slots.iter().position(|i| *i == self.selected),
+        };
+        let next = along(&all, here.unwrap_or(0), forward).unwrap_or(0);
+        match next.checked_sub(slots.len()) {
+            Some(t) => self.select_trigger(Some(t)),
+            None => self.go_to(Some(slots[next])),
+        }
+    }
+
+    /// Selects the one below or above. The triggers are under both columns.
+    fn step_in_column(&mut self, down: bool) {
+        let column = self.column(self.in_sources());
+        let end = if down { column.last() } else { column.first() };
+        if self.trigger.is_some() {
+            let next = if down { column.first() } else { column.last() };
+            self.go_to(next.copied());
+        } else if end.is_none_or(|i| *i == self.selected) {
+            self.select_trigger(Some(0));
+        } else {
+            self.go_to(along(&column, self.selected, down));
+        }
+    }
+
+    /// The sliders of the selected component or trigger.
+    fn own(&self) -> &[Knob] {
+        match self.trigger {
+            Some(t) => &self.triggers[t].knobs,
+            None => self.slots.get(self.selected).map_or(&[], |s| &s.knobs),
+        }
+    }
+
+    /// Whether the selected slider can follow the music. The shared ones can't:
+    /// one even decides what counts as a beat in the first place.
+    fn can_follow(&self) -> bool {
+        self.trigger.is_none() && self.shared_at(self.knob).is_none()
+    }
+
+    /// Says so if something is only for components.
+    fn needs_component(&mut self) -> bool {
+        if self.trigger.is_some() {
+            self.message = "that is only for components".into();
+        }
+        self.trigger.is_some()
     }
 
     fn toggle(&mut self, slot: usize) {
         if let Some(s) = self.slots.get_mut(slot).filter(|s| !s.leaving) {
             s.on = !s.on;
-            self.select(slot, false);
+            self.go_to(Some(slot));
         }
     }
 
@@ -842,7 +914,7 @@ impl Rack {
             let now = if s.locked { "locked" } else { "unlocked" };
             self.message = format!("{now} {}", s.title);
             // So that the key and the mouse go on with the same one.
-            self.select(slot, false);
+            self.go_to(Some(slot));
         }
     }
 
@@ -889,15 +961,14 @@ impl Rack {
         }
     }
 
-    /// How many sliders the selected component has, with the shared ones last.
+    /// How many sliders the selected one has, with the shared ones last.
     fn knobs(&self) -> usize {
-        self.slots.get(self.selected).map_or(0, |s| s.knobs.len()) + self.shared.len()
+        self.own().len() + self.shared.len()
     }
 
     fn knob_at(&self, i: usize) -> &Knob {
-        self.slots
-            .get(self.selected)
-            .and_then(|s| s.knobs.get(i))
+        self.own()
+            .get(i)
             .unwrap_or_else(|| &self.shared[self.shared_at(i).unwrap_or(0)])
     }
 
@@ -905,17 +976,19 @@ impl Rack {
         if let Some(shared) = self.shared_at(i) {
             return &mut self.shared[shared];
         }
-        &mut self.slots[self.selected].knobs[i]
+        match self.trigger {
+            Some(t) => &mut self.triggers[t].knobs[i],
+            None => &mut self.slots[self.selected].knobs[i],
+        }
     }
 
-    /// Which of the shared sliders this is, if it is one. They can't follow the
-    /// music: one even decides what counts as a beat in the first place.
+    /// Which of the shared sliders this is, if it is one.
     fn shared_at(&self, i: usize) -> Option<usize> {
         i.checked_sub(self.knobs() - self.shared.len())
     }
 
     fn connect_selected(&mut self) {
-        if self.shared_at(self.knob).is_some() {
+        if !self.can_follow() {
             self.message = "this one can't follow the music".into();
         } else {
             self.knob_at_mut(self.knob).connect_next();
@@ -923,7 +996,7 @@ impl Rack {
     }
 
     fn deepen(&mut self, by: f32) {
-        if self.shared_at(self.knob).is_some() {
+        if !self.can_follow() {
             self.message = "this one can't follow the music".into();
         } else if let Some(link) = &mut self.knob_at_mut(self.knob).link {
             link.depth = ((link.depth + by) * 10.0).round().clamp(-10.0, 10.0) / 10.0;
@@ -946,6 +1019,12 @@ impl Rack {
         self.menu = Menu::Closed;
     }
 
+    /// Call while they are closed: nothing is left that only shows there.
+    pub fn controls_closed(&mut self) {
+        self.close_menu();
+        self.select_trigger(None);
+    }
+
     /// The keys for playing, which work with the sidebar open or closed.
     pub fn play(&mut self, key: KeyEvent) -> bool {
         if !self.choosing() {
@@ -963,7 +1042,10 @@ impl Rack {
             }
             KeyCode::Char('u') => self.go_back(),
             KeyCode::Char('U') => self.go_forward(),
-            KeyCode::Char(' ') => self.toggle(self.selected),
+            KeyCode::Char(' ') => match self.trigger {
+                Some(t) => self.switch_trigger(t),
+                None => self.toggle(self.selected),
+            },
             _ => return false,
         }
         true
@@ -1002,18 +1084,20 @@ impl Rack {
                 };
             }
             KeyCode::Char('l') => self.list_patches(0),
-            // Through the sources, then the operators.
-            KeyCode::Tab | KeyCode::BackTab => {
-                let all = [self.column(true), self.column(false)].concat();
-                self.go_to(along(&all, self.selected, key.code == KeyCode::Tab));
-            }
-            KeyCode::Up | KeyCode::Down if shift => {
-                let column = self.column(self.in_sources());
-                self.go_to(along(&column, self.selected, key.code == KeyCode::Down));
-            }
+            KeyCode::Tab | KeyCode::BackTab => self.step(key.code == KeyCode::Tab),
+            KeyCode::Up | KeyCode::Down if shift => self.step_in_column(key.code == KeyCode::Down),
             KeyCode::Left | KeyCode::Right if shift => {
                 let to_sources = key.code == KeyCode::Left;
-                if to_sources != self.in_sources() {
+                if let Some(t) = self.trigger {
+                    let next = if to_sources {
+                        t.checked_sub(1)
+                    } else {
+                        Some(t + 1)
+                    };
+                    if let Some(next) = next.filter(|t| *t < self.triggers.len()) {
+                        self.select_trigger(Some(next));
+                    }
+                } else if to_sources != self.in_sources() {
                     let columns = [true, false].map(|c| self.column(c));
                     self.go_to(across(columns, self.selected));
                 }
@@ -1022,6 +1106,7 @@ impl Rack {
             KeyCode::Down if knobs > 0 => self.knob = (self.knob + 1) % knobs,
             KeyCode::Left => self.nudge(-faster),
             KeyCode::Right => self.nudge(faster),
+            KeyCode::Char('x' | '[' | ']' | 'k') | KeyCode::Delete if self.needs_component() => {}
             KeyCode::Char('x') | KeyCode::Delete => self.remove_selected(),
             KeyCode::Char('[') => self.shift(-1),
             KeyCode::Char(']') => self.shift(1),
@@ -1205,6 +1290,12 @@ impl Rack {
 
     /// Puts every slider of the selected component back as it came.
     fn reset_all(&mut self) {
+        if let Some(t) = self.trigger {
+            let t = &mut self.triggers[t];
+            t.knobs.iter_mut().for_each(Knob::reset);
+            self.message = format!("reset {}", t.name);
+            return;
+        }
         let Some(slot) = self.slots.get(self.selected) else {
             return;
         };
@@ -1287,10 +1378,11 @@ mod tests {
         };
         use KeyCode::{BackTab, Down, Left, Right, Tab, Up};
         let shift = KeyModifiers::SHIFT;
-        assert_eq!(go(shift, &[Up, Down, Left]), [2, 0, 0]); // round the sources
-        assert_eq!(go(shift, &[Right, Right, Up, Left]), [3, 3, 4, 1]);
+        // Round the sources. The triggers come between the last and the first.
+        assert_eq!(go(shift, &[Up, Up, Down, Down, Left]), [0, 2, 2, 0, 0]);
+        assert_eq!(go(shift, &[Right, Right, Up, Up, Left]), [3, 3, 3, 4, 1]);
         assert_eq!(go(shift, &[Down, Right]), [2, 4]); // the shorter column
-        assert_eq!(go(KeyModifiers::NONE, &[Tab, Tab, Tab, Tab]), [0, 1, 2, 3]);
+        assert_eq!(go(KeyModifiers::NONE, &[Tab; 7]), [4, 4, 4, 0, 1, 2, 3]);
         assert_eq!(go(shift, &[BackTab]), [2]);
         go(shift, &[Right]);
         // The number keys do nothing here.

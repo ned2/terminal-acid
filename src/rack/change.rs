@@ -61,6 +61,8 @@ pub struct Changes {
     since: f32,
     /// Whether the next one is on a beat.
     pub on_beat: bool,
+    /// Whether it replaces the last one, as both belong to the same beat.
+    pub takes_over: bool,
 }
 
 impl Changes {
@@ -69,6 +71,7 @@ impl Changes {
             outgoing: Vec::new(),
             since: f32::MAX,
             on_beat: false,
+            takes_over: false,
         }
     }
 
@@ -105,12 +108,15 @@ impl Rack {
     /// one to the other, as half an operator looks like neither.
     pub(super) fn change(&mut self, to: Moment, undoable: bool) {
         self.wish = None; // it was about the patch before
-        if undoable {
+        let takes_over = std::mem::take(&mut self.changes.takes_over);
+        // Then undo goes back to before them both.
+        if undoable && !takes_over {
             self.remember();
         }
         let mut over = self.shared[FADE_TIME].param.value;
         let mut ghost = std::mem::take(&mut self.changes.on_beat);
-        if self.changes.since < RUSH {
+        // Two that belong together can't flash, as the next has to wait.
+        if self.changes.since < RUSH && !takes_over {
             over = over.max(RUSHED_FADE);
             ghost = false;
         }

@@ -24,8 +24,12 @@ const LOUDER: f32 = 1.3;
 const THUMP: f32 = 60.0;
 /// Seconds between drops, at least.
 const APART: f32 = 1.2;
-/// Seconds it has to be away for its return to be a drop.
-const BREAK: f32 = 3.0;
+/// When next to nothing is left of it, this much of the break is enough. It has
+/// to be longer than the gaps between kicks.
+const EMPTY: f32 = 0.15;
+const STOP: f32 = 0.4;
+/// ...and this much longer than the last two gaps, in case those are slow.
+const LONGER: f32 = 1.5;
 /// Seconds of bass to hear before knowing what is usual.
 const LEARN: f32 = 6.0;
 /// Seconds that the usual bass is measured over...
@@ -35,8 +39,9 @@ const FORGET: f32 = 90.0;
 /// Anything quieter than this isn't bass.
 const FLOOR: f32 = 0.001;
 
-#[derive(Default)]
 pub struct Hits {
+    /// Seconds the bass has to be away for its return to be a drop.
+    pub long: f32,
     /// The strength of a beat that is just starting, from 0 to 1. About a half
     /// is ordinary. 0 the rest of the time.
     pub strike: f32,
@@ -61,6 +66,11 @@ pub struct Hits {
     /// Seconds that it has been away, and back again.
     away: f32,
     back: f32,
+    /// Seconds that there has been next to none at all.
+    empty: f32,
+    /// Seconds since then, and how long the two gaps before were.
+    full: f32,
+    gaps: (f32, f32),
     /// Seconds since it was last quiet.
     rising: f32,
     /// How loud it got at the last drop, if it is still to be seen whether it
@@ -70,6 +80,32 @@ pub struct Hits {
 }
 
 impl Hits {
+    pub fn new() -> Self {
+        Self {
+            long: 3.0,
+            strike: 0.0,
+            dropped: false,
+            primed: false,
+            ordinary: None,
+            since: 0.0,
+            growing: 0.0,
+            size: 0.0,
+            bass: 0.0,
+            usual: 0.0,
+            learnt: 0.0,
+            loudest: 0.0,
+            surge: (0.0, 0.0),
+            away: 0.0,
+            back: 0.0,
+            empty: 0.0,
+            full: 0.0,
+            gaps: (0.0, 0.0),
+            rising: 0.0,
+            thump: 0.0,
+            since_drop: 0.0,
+        }
+    }
+
     /// Call before the steps for a new frame.
     pub fn begin(&mut self) {
         self.strike = 0.0;
@@ -105,6 +141,17 @@ impl Hits {
     fn follow_bass(&mut self, bass: f32, dt: f32) {
         let part = |seconds: f32| 1.0 - (-dt / seconds).exp();
         self.bass += (bass * bass - self.bass) * part(0.4);
+        // The last stop still counts while the bass is coming in.
+        if bass < EMPTY * self.usual.sqrt() {
+            if self.full > SUDDEN {
+                self.gaps = (self.empty, self.gaps.0);
+                self.empty = 0.0;
+            }
+            self.empty += dt;
+            self.full = 0.0;
+        } else {
+            self.full += dt;
+        }
         if self.learnt < LEARN {
             if self.bass > FLOOR * FLOOR {
                 self.learnt += dt;
@@ -123,7 +170,9 @@ impl Hits {
         if self.back > STAYS {
             (self.back, self.away, self.thump) = (0.0, 0.0, 0.0);
         }
-        self.primed = self.away >= BREAK;
+        let normal = self.gaps.0.min(self.gaps.1);
+        let stopped = self.full <= SUDDEN && self.empty >= (STOP * self.long).max(LONGER * normal);
+        self.primed = self.away >= self.long || stopped;
         self.loudest *= 1.0 - part(USUAL);
         self.surge.1 += dt;
         if bass > self.surge.0 {
@@ -234,6 +283,19 @@ mod tests {
     }
 
     #[test]
+    fn a_short_stop_is_enough_if_it_is_complete() {
+        for (left, expected) in [(0.0, 1), (0.25, 0)] {
+            let film = play(20.0, |t| {
+                let bass = if (12.0..14.0).contains(&t) { left } else { 1.0 };
+                pad(t) + bass * (kicks(t) + 0.3 * (TAU * 60.0 * t).sin())
+            });
+            let found = drops(&film);
+            assert_eq!(found.len(), expected, "{left}: {found:?}");
+            assert!(found.iter().all(|t| (14.0..14.06).contains(t)));
+        }
+    }
+
+    #[test]
     fn a_sparse_start_gives_way() {
         // Soft kicks, one every two seconds, and then the real thing.
         let film = play(24.0, |t| {
@@ -282,11 +344,11 @@ mod tests {
             pad(t) + 0.2 * bass * (TAU * 60.0 * t).sin()
         });
         assert_eq!(drops(&slow), []);
-        // A bar without the kick is too short.
+        // A missing kick is too short.
         let gap = play(20.0, |t| {
             pad(t)
                 + plucks(t)
-                + if (12.0..14.0).contains(&t) {
+                + if (12.0..12.5).contains(&t) {
                     0.0
                 } else {
                     kicks(t)

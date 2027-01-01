@@ -1,49 +1,149 @@
-//! Auto mode: changes the patch by itself, as if `g` or `v` had been pressed. The
-//! music picks the moment: a drop, or a beat that is strong enough. The longer it
-//! has been, the less strong that has to be.
+//! Auto mode: changes the patch by itself, as if `g` or `v` had been pressed.
+//! Triggers pick the moment. They only ever change the patch: what the sliders
+//! follow is the signals, which don't care how the triggers are set.
 
 use super::ideas::Wish;
-use super::{AUTO, AUTO_PACE, Rack};
+use super::{AUTO, Knob, Rack};
 use crate::audio::Levels;
+use crate::slider;
 
-/// The positions of the slider for the mode, and the one for the pace.
-pub const MODES: [&str; 3] = ["off", "surprise", "vary"];
-pub const PACES: [&str; 4] = ["drops", "calm", "medium", "busy"];
-/// For each pace, the seconds until an ordinary beat is enough.
-const SETTLES: [f32; 4] = [f32::INFINITY, 110.0, 50.0, 14.0];
-/// How strong a beat has to be right after a change, which none is, and in the
-/// end. An ordinary one is 0.5.
-const BAR: (f32, f32) = (1.15, 0.45);
-/// A drop this soon after a change is the beat that caused it.
-const SAME_BEAT: f32 = 0.3;
+/// The positions of the slider for auto mode, and of `Does`.
+pub const MODES: [&str; 2] = ["off", "on"];
+pub const DOES: [&str; 2] = ["surprise", "vary"];
 
-#[derive(Default)]
+/// Each with its name, what it listens for, and its sliders. `Does` is always
+/// the first of those, and `Rest` the last, if there is one. If several fire at
+/// once, the first one wins.
+const TRIGGERS: [(&str, &str, &[&str]); 3] = [
+    (
+        "Drop",
+        "the bass comes back",
+        &[
+            "does: f32, // slider: Does, 0 to 1, step 1, default 0",
+            "break: f32, // slider: Break, 0.5 to 8, step 0.5, default 3",
+        ],
+    ),
+    (
+        "Hit",
+        "a hard beat",
+        &[
+            "does: f32, // slider: Does, 0 to 1, step 1, default 1",
+            "strength: f32, // slider: Strength, 0.5 to 1, step 0.05, default 0.8",
+            "rest: f32, // slider: Rest, 1 to 60, step 1, default 10",
+        ],
+    ),
+    (
+        "Beat",
+        "any beat, after a while",
+        &[
+            "does: f32, // slider: Does, 0 to 1, step 1, default 0",
+            "rest: f32, // slider: Rest, 5 to 120, step 5, default 45",
+        ],
+    ),
+];
+const DROP: usize = 0;
+const HIT: usize = 1;
+
+/// Beats softer than this don't count, such as hi-hats. 0.5 is ordinary.
+const ORDINARY: f32 = 0.4;
+/// A drop often shows a moment after the beat that it came with. If that beat
+/// has changed the patch already, the drop takes over for this many seconds.
+const TAKEOVER: f32 = 0.35;
+/// Seconds that they all wait when you have changed something.
+const YOURS: f32 = 5.0;
+/// Seconds that it shows which of them has fired.
+const SHOWN: f32 = 1.5;
+
+/// Something that changes the patch when it hears what it listens for.
+pub struct Trigger {
+    pub name: &'static str,
+    pub hears: &'static str,
+    pub on: bool,
+    pub knobs: Vec<Knob>,
+}
+
+impl Trigger {
+    pub fn all() -> [Self; 3] {
+        TRIGGERS.map(|(name, hears, sliders)| Self {
+            name,
+            hears,
+            on: true,
+            knobs: sliders
+                .iter()
+                .map(|s| Knob::new(slider::parse_field(s).expect("trigger sliders are valid")))
+                .collect(),
+        })
+    }
+
+    fn get(&self, slider: &str) -> Option<f32> {
+        let knob = self.knobs.iter().find(|k| k.param.name == slider)?;
+        Some(knob.param.value)
+    }
+
+    fn wish(&self) -> Wish {
+        match DOES[self.knobs[0].param.value as usize] {
+            "vary" => Wish::Vary,
+            _ => Wish::Surprise,
+        }
+    }
+
+    /// What its settings are kept under.
+    pub fn setting(&self, name: &str) -> String {
+        format!("{}_{name}", self.name.to_lowercase())
+    }
+}
+
 pub struct Auto {
     /// Seconds since the patch last changed in any way.
     passed: f32,
-    mode: usize,
+    /// Seconds left to wait after you have changed something.
+    hold: f32,
+    /// The last trigger to fire, if nothing else has changed the patch since.
+    last: Option<usize>,
+    /// Whether the next change to be noticed is its doing.
+    expected: bool,
 }
 
 impl Auto {
-    pub fn restart(&mut self) {
+    pub fn new() -> Self {
+        Self {
+            passed: 0.0,
+            hold: 0.0,
+            last: None,
+            expected: false,
+        }
+    }
+
+    /// The patch has changed.
+    pub fn changed(&mut self) {
         self.passed = 0.0;
+        if !std::mem::take(&mut self.expected) {
+            self.hold = YOURS;
+            self.last = None;
+        }
     }
 }
 
 impl Rack {
-    fn setting(&self, shared: usize) -> usize {
-        self.shared[shared].param.value.round() as usize
+    fn auto_on(&self) -> bool {
+        self.shared[AUTO].param.value > 0.5
     }
 
-    fn auto_wish(&self) -> Option<Wish> {
-        [None, Some(Wish::Surprise), Some(Wish::Vary)][self.setting(AUTO)]
-    }
-
-    /// Goes to the next mode.
     pub(super) fn switch_auto(&mut self) {
-        let next = (self.setting(AUTO) + 1) % MODES.len();
+        let next = usize::from(!self.auto_on());
         self.shared[AUTO].param.set(next as f32);
         self.message = format!("auto {}", MODES[next]);
+    }
+
+    pub(super) fn switch_trigger(&mut self, i: usize) {
+        let t = &mut self.triggers[i];
+        t.on = !t.on;
+        self.message = format!("{} {}", t.name, MODES[usize::from(t.on)]);
+    }
+
+    /// How long the bass has to be away for a drop.
+    pub fn drop_break(&self) -> f32 {
+        self.triggers[DROP].get("break").unwrap_or(3.0)
     }
 
     /// Nothing changes under your hands.
@@ -51,38 +151,86 @@ impl Rack {
         self.choosing() || self.dragging.is_some()
     }
 
-    /// How strong a beat has to be to change the patch now.
-    fn bar(&self) -> f32 {
-        let settled = self.auto.passed / SETTLES[self.setting(AUTO_PACE)];
-        BAR.0 + (BAR.1 - BAR.0) * settled.min(1.0)
+    /// Whether a trigger hears what it listens for.
+    fn hears(&self, i: usize, levels: &Levels) -> bool {
+        match i {
+            DROP => levels.drop == 1.0,
+            HIT => levels.strike >= self.triggers[HIT].get("strength").unwrap_or(1.0) - 1e-3,
+            _ => levels.strike >= ORDINARY,
+        }
+    }
+
+    /// Seconds until a trigger may fire again.
+    fn resting(&self, i: usize) -> f32 {
+        let rest = match self.auto.last {
+            // It takes over from the others at once, but not from itself.
+            Some(DROP) if i == DROP => TAKEOVER,
+            _ => self.triggers[i].get("rest").unwrap_or(0.0),
+        };
+        self.auto.hold.max(rest - self.auto.passed)
     }
 
     /// Asks for a change if this is the moment. Call it just before `grant`, so
     /// that the change comes on the beat and not after it.
     pub fn run_auto(&mut self, levels: &Levels, dt: f32) {
-        let mode = self.setting(AUTO);
-        if std::mem::replace(&mut self.auto.mode, mode) != mode {
-            self.auto.restart();
-        }
-        let Some(wish) = self.auto_wish() else { return };
-        if self.auto_paused() || self.in_gallery() || self.wish.is_some() {
+        if self.auto_paused() || self.in_gallery() {
             return;
         }
         self.auto.passed += dt;
-        let dropped = levels.drop == 1.0 && self.auto.passed > SAME_BEAT;
+        self.auto.hold -= dt;
+        if !self.auto_on() || self.wish.is_some() {
+            return;
+        }
+        let fires = (0..self.triggers.len())
+            .find(|i| self.triggers[*i].on && self.hears(*i, levels) && self.resting(*i) <= 0.0);
+        let Some(i) = fires else { return };
+        let wish = self.triggers[i].wish();
         // Without an idea at hand, the change would come too late.
-        if (dropped || levels.strike >= self.bar()) && self.has_idea(wish) {
-            self.auto.restart(); // even if nothing comes of it
-            self.ask(wish);
-            self.changes.on_beat = true;
+        if !self.has_idea(wish) {
+            return;
+        }
+        let takes_over = i == DROP && self.auto.last.is_some() && self.auto.passed < TAKEOVER;
+        self.ask(wish);
+        self.changes.on_beat = true;
+        self.changes.takes_over = takes_over;
+        self.auto.passed = 0.0;
+        self.auto.last = Some(i);
+        self.auto.expected = true;
+    }
+
+    /// Whether a trigger has just changed the patch.
+    pub(super) fn just_fired(&self, i: usize) -> bool {
+        self.auto.last == Some(i) && self.auto.passed < SHOWN
+    }
+
+    /// What a trigger is waiting for.
+    pub(super) fn trigger_status(&self, i: usize) -> String {
+        let t = &self.triggers[i];
+        let left = self.resting(i);
+        if !t.on {
+            "off: space switches it on".into()
+        } else if !self.auto_on() {
+            "auto mode is off: A switches it on".into()
+        } else if self.just_fired(i) {
+            "changed the patch".into()
+        } else if self.auto.hold > 0.0 && self.auto.hold >= left {
+            format!("waits for you to finish: {:.0} s", left.ceil())
+        } else if left > 0.0 {
+            format!("resting: {:.0} s", left.ceil())
+        } else {
+            format!("ready for {}", ["a drop", "a hard beat", "any beat"][i])
         }
     }
 
     /// For the status line.
     pub fn auto_status(&self) -> String {
-        let paused = self.auto_wish().is_some() && self.auto_paused();
-        let paused = if paused { " paused" } else { "" };
-        format!("auto {}{paused}", MODES[self.setting(AUTO)])
+        let fired = (0..self.triggers.len()).find(|i| self.just_fired(*i));
+        match fired {
+            _ if !self.auto_on() => "auto off".into(),
+            _ if self.auto_paused() => "auto paused".into(),
+            Some(i) => format!("auto {}!", self.triggers[i].name.to_lowercase()),
+            None => "auto on".into(),
+        }
     }
 }
 
@@ -92,18 +240,25 @@ mod tests {
     use crate::render::Renderer;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    const DT: f32 = 0.1;
+    const DT: f32 = 0.05;
+    const BEAT: usize = 2;
 
+    /// With ideas ready, and done waiting for you.
     fn rack() -> Rack {
         let mut r = Rack::new();
         r.compile(&mut Renderer::new(16, 16).unwrap());
         r.fill("cube,twist").unwrap();
+        ready(&mut r);
+        r.auto.hold = 0.0;
+        r
+    }
+
+    fn ready(r: &mut Rack) {
         r.grant();
         while !(r.has_idea(Wish::Surprise) && r.has_idea(Wish::Vary)) {
             std::thread::sleep(std::time::Duration::from_millis(1));
             r.grant();
         }
-        r
     }
 
     fn press(r: &mut Rack, c: char) {
@@ -118,82 +273,154 @@ mod tests {
         }
     }
 
-    /// Plays beats of one strength, two a second, until something is asked for.
-    /// Returns when that was.
-    fn wait(r: &mut Rack, strike: f32) -> Option<f32> {
-        r.auto.restart();
-        for i in 1..=1500 {
-            let now = i % 5 == 0;
+    fn a_drop() -> Levels {
+        Levels {
+            drop: 1.0,
+            ..beat(1.0)
+        }
+    }
+
+    /// Plays beats of one strength, two a second, until a trigger fires. Returns
+    /// when that was, which one, and what it asked for.
+    fn wait(r: &mut Rack, strike: f32) -> Option<(f32, usize, Wish)> {
+        r.auto.passed = 0.0;
+        for i in 1..=2600 {
+            let now = i % 10 == 0;
             r.run_auto(&beat(if now { strike } else { 0.0 }), DT);
             if let Some(wish) = r.wish.take() {
-                assert!(now && r.changes.on_beat && Some(wish) == r.auto_wish());
-                return Some(i as f32 * DT);
+                assert!(now && r.changes.on_beat);
+                return Some((i as f32 * DT, r.auto.last.unwrap(), wish));
             }
         }
         None
     }
 
-    fn drop_now(r: &mut Rack) -> bool {
-        let mut levels = beat(1.0);
-        levels.drop = 1.0;
-        r.run_auto(&levels, DT);
-        r.wish.take().is_some()
+    fn near(found: Option<(f32, usize, Wish)>, time: f32, trigger: usize, wish: Wish) {
+        let (at, which, what) = found.unwrap();
+        assert!((at - time).abs() < 0.6, "{at} for {time}");
+        assert_eq!((which, what), (trigger, wish));
     }
 
     #[test]
-    fn harder_hits_change_it_sooner() {
+    fn each_trigger_fires_on_its_own() {
         let mut r = rack();
-        assert_eq!(r.auto_status(), "auto surprise");
-        for (pace, ordinary) in [(1, 90.0..110.0), (2, 40.0..50.0), (3, 11.0..14.5)] {
-            r.shared[AUTO_PACE].param.set(pace as f32);
-            let found = [1.0, 0.8, 0.5].map(|s| wait(&mut r, s).unwrap());
-            assert!(found[0] < found[1] && found[1] < found[2], "{found:?}");
-            assert!(found[0] > 1.5 && ordinary.contains(&found[2]), "{found:?}");
-            // Weak ones never do, and nor does silence.
-            assert_eq!((wait(&mut r, 0.3), wait(&mut r, 0.0)), (None, None));
-        }
-        r.shared[AUTO_PACE].param.set(0.0);
+        assert_eq!(r.auto_status(), "auto on");
+        near(wait(&mut r, 0.9), 10.0, HIT, Wish::Vary);
+        assert_eq!(r.auto_status(), "auto hit!");
+        near(wait(&mut r, 0.5), 45.0, BEAT, Wish::Surprise);
+        assert_eq!((wait(&mut r, 0.2), wait(&mut r, 0.0)), (None, None));
+        // Their sliders.
+        r.triggers[HIT].knobs[0].param.set(0.0);
+        r.triggers[HIT].knobs[1].param.set(0.5);
+        r.triggers[HIT].knobs[2].param.set(3.0);
+        near(wait(&mut r, 0.5), 3.0, HIT, Wish::Surprise);
+        // Switched off, the others still work.
+        r.switch_trigger(HIT);
+        near(wait(&mut r, 1.0), 45.0, BEAT, Wish::Surprise);
+        r.switch_trigger(BEAT);
         assert_eq!(wait(&mut r, 1.0), None);
-        assert!(drop_now(&mut r));
+        r.run_auto(&a_drop(), DT);
+        assert!(r.wish.take().is_some() && r.auto.last == Some(DROP));
         press(&mut r, 'A');
-        r.shared[AUTO_PACE].param.set(3.0);
-        assert!(wait(&mut r, 0.5).is_some()); // vary
-        press(&mut r, 'A');
-        assert_eq!(
-            (r.auto_status().as_str(), wait(&mut r, 1.0)),
-            ("auto off", None)
-        );
-        assert!(!drop_now(&mut r));
+        assert_eq!(r.auto_status(), "auto off");
+        r.auto.passed = 100.0;
+        r.run_auto(&a_drop(), DT);
+        assert!(r.wish.is_none());
     }
 
     #[test]
-    fn a_drop_changes_it_once_and_at_once() {
+    fn a_drop_takes_over_from_the_beat_it_came_with() {
         let mut r = rack();
-        r.run_auto(&beat(0.0), DT);
-        r.auto.passed = 1.0;
         let before = r.to_text();
-        let mut levels = beat(1.0);
-        levels.drop = 1.0;
-        r.run_auto(&levels, DT);
+        r.auto.passed = 20.0;
+        r.run_auto(&beat(0.9), DT);
         r.grant();
-        assert_ne!(r.to_text(), before); // in the same frame
-        // The same beat, a moment later.
-        assert!(!drop_now(&mut r));
+        let varied = r.to_text();
+        assert_ne!(varied, before); // in the same frame
+        r.update(&Levels::default(), 0.0, DT);
+        r.run_auto(&beat(1.0), DT);
+        assert!(r.wish.is_none());
+        r.grant();
+        r.run_auto(&a_drop(), DT);
+        r.grant();
+        assert_ne!(r.to_text(), varied);
+        // It hits just as hard, and is undone together with the first.
+        assert!(r.blend().last().unwrap().ghost);
+        assert_eq!((r.undo.len(), r.auto.last), (1, Some(DROP)));
+        // The same drop, a moment later.
+        r.grant();
+        r.run_auto(&a_drop(), DT);
+        assert!(r.wish.is_none());
+        r.go_back();
+        assert_eq!(r.to_text(), before);
     }
 
     #[test]
     fn leaves_you_time_to_work() {
         let mut r = rack();
-        r.run_auto(&beat(0.0), DT);
         r.auto.passed = 100.0;
-        assert!(r.bar() < 0.5);
-        r.slots[0].knobs[1].param.set(1.5); // starts again
-        r.grant();
-        assert!(r.bar() > 1.0);
+        r.slots[0].knobs[1].param.set(1.5);
+        ready(&mut r);
+        for _ in 0..(4.8 / DT) as usize {
+            r.run_auto(&a_drop(), DT);
+            assert!(r.wish.is_none());
+        }
+        assert!(r.trigger_status(DROP).contains("you"));
         press(&mut r, 'a'); // the menu stops it
-        assert!(!drop_now(&mut r) && wait(&mut r, 1.0).is_none());
-        assert!(r.auto_status().ends_with("paused"));
+        (0..100).for_each(|_| r.run_auto(&a_drop(), DT));
+        assert!(r.wish.is_none() && r.auto_status() == "auto paused");
         r.close_menu();
-        assert!(wait(&mut r, 1.0).is_some());
+        (0..10).for_each(|_| r.run_auto(&a_drop(), DT));
+        assert!(r.wish.is_some());
+        // Its own changes don't count as yours.
+        r.grant();
+        r.grant();
+        assert!(r.auto.hold <= 0.0);
+    }
+
+    #[test]
+    fn triggers_are_selected_and_set_like_components() {
+        let mut r = rack();
+        let shift = |r: &mut Rack, code| r.key(KeyEvent::new(code, KeyModifiers::SHIFT));
+        r.select(0, true);
+        shift(&mut r, KeyCode::Down); // the cube is the only source
+        assert_eq!(r.trigger, Some(DROP));
+        shift(&mut r, KeyCode::Right);
+        assert_eq!((r.trigger, r.knobs()), (Some(HIT), 3 + r.shared.len()));
+        r.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        r.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert!((r.triggers[HIT].knobs[1].param.value - 0.85).abs() < 1e-5);
+        let patch = r.to_text();
+        press(&mut r, 'c'); // these follow nothing
+        press(&mut r, 'k');
+        press(&mut r, 'x');
+        press(&mut r, ']');
+        press(&mut r, ' ');
+        assert!(!r.triggers[HIT].on && r.triggers[HIT].knobs[1].link.is_none());
+        assert_eq!(r.to_text(), patch);
+        // A new patch leaves them alone, and selected.
+        press(&mut r, 'g');
+        r.grant();
+        assert_ne!(r.to_text(), patch);
+        assert_eq!((r.trigger, r.knob), (Some(HIT), 1));
+        press(&mut r, 'r');
+        assert!((r.triggers[HIT].knobs[1].param.value - 0.8).abs() < 1e-5);
+        shift(&mut r, KeyCode::Up);
+        assert_eq!((r.trigger, r.knob), (None, 0));
+        // All the way round.
+        let count = r.column(true).len() + r.column(false).len() + 3;
+        let start = r.selected;
+        for _ in 0..count {
+            press_tab(&mut r);
+        }
+        assert_eq!((r.trigger, r.selected), (None, start));
+        // With the controls closed, space is for components.
+        r.trigger = Some(HIT);
+        r.controls_closed();
+        assert_eq!(r.trigger, None);
+    }
+
+    fn press_tab(r: &mut Rack) {
+        r.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     }
 }

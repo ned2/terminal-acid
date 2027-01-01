@@ -2,8 +2,8 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
-use super::auto::{MODES, PACES};
-use super::{AUTO, AUTO_PACE, Knob, Menu, Rack, THRESHOLD};
+use super::auto::{DOES, MODES};
+use super::{AUTO, Knob, Menu, Rack, THRESHOLD};
 
 pub const WIDTH: u16 = 42;
 
@@ -17,6 +17,10 @@ const TAG: usize = 6;
 const WIDER: usize = 2;
 /// Sources are on the left, operators on the right.
 const HALF: usize = WIDTH as usize / 2;
+/// There are three triggers side by side.
+const THIRD: usize = WIDTH as usize / 3;
+/// Shorter than this, they only show while one is selected.
+const TALL: usize = 16;
 /// Up to here in its column, a click on a component switches it in or out.
 const SWITCH: i32 = 3;
 
@@ -36,6 +40,9 @@ enum Row {
     /// The names of the two columns.
     Kinds,
     Slots([Option<usize>; 2]),
+    /// The name above the triggers, and the triggers.
+    Change,
+    Triggers,
     /// The name of whatever is listed below it.
     Heading,
     /// The start of the sliders that don't belong to a component.
@@ -75,12 +82,18 @@ impl Rack {
             Menu::Name { .. } => (vec![Row::Name], 0, &NAME_HELP),
         };
         // Leave space for the title, heading and message, and for a few items.
-        let space = rows.saturating_sub(3 + items.len().min(4)).max(1);
+        let chosen = self.trigger.is_some() && rows >= 9;
+        let triggers = self.menu_closed() && (rows >= TALL || chosen);
+        let taken = 3 + 2 * usize::from(triggers);
+        let space = rows.saturating_sub(taken + items.len().min(4)).max(1);
         let slots = columns(self.column(true), self.column(false), Row::Slots);
         let here = |r: &Row| matches!(r, Row::Slots(two) if two.contains(&Some(self.selected)));
         let at_slot = slots.iter().position(here).unwrap_or(0);
         let from = (at_slot + 1).saturating_sub(space);
         lines.extend(slots.into_iter().skip(from).take(space));
+        if triggers {
+            lines.extend([Row::Change, Row::Triggers]);
+        }
         lines.push(Row::Heading);
         // The help goes first when space is short, then the lists scroll.
         let room = rows.saturating_sub(lines.len() + 1);
@@ -125,17 +138,20 @@ impl Rack {
                     Menu::Add(at) => self.components[at].is_source,
                     _ => self.in_sources(),
                 };
-                let name = |text, here| {
-                    let style = if here {
-                        "\x1b[1;38;5;80m"
-                    } else {
-                        "\x1b[38;5;66m"
-                    };
-                    format!("{style} {text:<w$}{BASE}", w = HALF - 1)
-                };
-                name("Sources", sources) + &name("Operators", !sources)
+                let slots = self.trigger.is_none();
+                kind("Sources", slots && sources, HALF)
+                    + &kind("Operators", slots && !sources, HALF)
             }
             Row::Slots(two) => self.pair(two, |i| self.draw_slot(i)),
+            Row::Change => kind("Triggers: change the patch on", self.trigger.is_some(), W),
+            Row::Triggers => (0..self.triggers.len())
+                .map(|i| self.draw_trigger(i))
+                .collect(),
+            Row::Heading if self.trigger.is_some() && self.menu_closed() => {
+                let t = &self.triggers[self.trigger.unwrap_or(0)];
+                let text = format!("{}: {}", t.name, t.hears);
+                format!("\x1b[38;5;80m ── {:<w$.w$} ", text, w = W - 5)
+            }
             Row::Heading => {
                 let text = match (&self.menu, self.slots.get(self.selected)) {
                     (Menu::Add(_), _) => "Add:",
@@ -158,11 +174,19 @@ impl Rack {
                     Some(THRESHOLD) if self.beat_light => (&[], "●"),
                     Some(THRESHOLD) => (&[], "·"),
                     Some(AUTO) => (&MODES, ""),
-                    Some(AUTO_PACE) => (&PACES, ""),
                     _ => (&[], "sec"),
                 };
                 let knob = self.knob_at(i);
                 draw_knob(knob, i == self.knob, LABEL + WIDER, names, tag)
+            }
+            Row::Knob(i) if self.trigger.is_some() => {
+                let k = self.knob_at(i);
+                let (names, tag): (&[&str], _) = match k.param.name.as_str() {
+                    "does" => (&DOES, ""),
+                    "strength" => (&[], ""),
+                    _ => (&[], "sec"),
+                };
+                draw_knob(k, i == self.knob, LABEL, names, tag)
             }
             Row::Knob(i) => {
                 let k = self.knob_at(i);
@@ -210,7 +234,7 @@ impl Rack {
 
     fn draw_slot(&self, i: usize) -> String {
         let s = &self.slots[i];
-        let chosen = i == self.selected;
+        let chosen = i == self.selected && self.trigger.is_none();
         let back = if chosen { "\x1b[48;5;238m" } else { "" };
         let light = match (s.locked, s.on) {
             (false, true) => "\x1b[38;5;120m●",
@@ -221,6 +245,28 @@ impl Rack {
         let name = if s.on { BRIGHT } else { DIM };
         let w = HALF - 3;
         format!("{back} {light}{name} {:<w$.w$}{BASE}", s.title)
+    }
+
+    fn draw_trigger(&self, i: usize) -> String {
+        let t = &self.triggers[i];
+        let back = if self.just_fired(i) {
+            "\x1b[48;5;130m" // it has just changed the patch
+        } else if self.trigger == Some(i) {
+            "\x1b[48;5;238m"
+        } else {
+            ""
+        };
+        let (light, name) = if t.on {
+            ("\x1b[38;5;120m●", BRIGHT)
+        } else {
+            ("\x1b[38;5;240m○", DIM)
+        };
+        let w = THIRD - 3;
+        format!("{back} {light}{name} {:<w$.w$}{BASE}", t.name)
+    }
+
+    fn menu_closed(&self) -> bool {
+        matches!(self.menu, Menu::Closed)
     }
 
     fn draw_pick(&self, i: usize) -> String {
@@ -248,18 +294,10 @@ impl Rack {
             _ if self.shared_at(self.knob) == Some(AUTO) => {
                 "changes the patch by itself. Key: A".into()
             }
-            _ if self.shared_at(self.knob) == Some(AUTO_PACE) => {
-                match self.shared[AUTO_PACE].param.value as usize {
-                    0 => "changes only when the music drops",
-                    1 => "changes on drops and the hardest hits",
-                    2 => "changes on drops and hard hits",
-                    _ => "changes on drops and most solid hits",
-                }
-                .into()
-            }
             _ if self.shared_at(self.knob).is_some() => {
                 "for g, v, undo and loading. 0: at once".into()
             }
+            _ if let Some(t) = self.trigger => self.trigger_status(t),
             Some(l) => format!(
                 "{} follows {} by {:+.1}",
                 k.param.label,
@@ -301,11 +339,18 @@ impl Rack {
                 Some(i) if left && inner < SWITCH => self.toggle(i),
                 Some(i) if left => {
                     self.close_menu();
-                    self.select(i, false);
+                    self.go_to(Some(i));
                 }
                 Some(i) if event.kind == MouseEventKind::Down(MouseButton::Right) => self.lock(i),
                 _ => {}
             },
+            Row::Triggers if left => {
+                let i = (x as usize / THIRD).min(self.triggers.len() - 1);
+                self.select_trigger(Some(i));
+                if x % (THIRD as i32) < SWITCH {
+                    self.switch_trigger(i);
+                }
+            }
             Row::Picks(two) if left => {
                 if let Some(i) = one(two) {
                     self.add(i);
@@ -358,6 +403,16 @@ fn columns(left: Vec<usize>, right: Vec<usize>, row: fn([Option<usize>; 2]) -> R
     let heading = (rows > 0).then_some(Row::Kinds);
     let pairs = (0..rows).map(|i| row([left.get(i).copied(), right.get(i).copied()]));
     heading.into_iter().chain(pairs).collect()
+}
+
+/// The name of a kind of thing, brighter if one of them is selected.
+fn kind(text: &str, here: bool, width: usize) -> String {
+    let style = if here {
+        "\x1b[1;38;5;80m"
+    } else {
+        "\x1b[38;5;66m"
+    };
+    format!("{style} {text:<w$}{BASE}", w = width - 1)
 }
 
 /// The number key for a row, for as many as there are.
@@ -482,7 +537,11 @@ mod tests {
                 r.selected = 14;
                 r.slots[13].locked = true;
             }
-            for rows in [1, 2, 6, 9, 14, 23, 60] {
+            for (rows, trigger) in [1, 2, 6, 9, 14, 23, 60]
+                .into_iter()
+                .flat_map(|rows| [(rows, None), (rows, Some(1))])
+            {
+                r.trigger = trigger;
                 for knob in 0..r.knobs() {
                     r.knob = knob;
                     let lines = r.draw(rows);
@@ -519,14 +578,18 @@ mod tests {
         assert!(!r.slots[3].locked && r.message == "unlocked Zoom trails");
         mouse(&mut r, left, 12, 3); // the cube's name
         assert!(r.slots[1].on && r.selected == 1);
-        // Title, column names, two rows, heading, amount, then the cube's own sliders.
-        mouse(&mut r, left, TRACK_START as i32, 6);
+        mouse(&mut r, left, THIRD as i32 + 1, 5); // the light of Hit
+        assert!(!r.triggers[1].on && r.trigger == Some(1) && r.selected == 1);
+        mouse(&mut r, left, 12, 3);
+        // Title, column names, two rows, the triggers, heading, amount, then the
+        // cube's own sliders.
+        mouse(&mut r, left, TRACK_START as i32, 8);
         mouse(&mut r, MouseEventKind::Drag(MouseButton::Left), 500, 20);
         assert_eq!(r.slots[1].knobs[1].param.value, 2.0);
         mouse(&mut r, MouseEventKind::Up(MouseButton::Left), 500, 20);
-        mouse(&mut r, left, TAG_START as i32 + 1, 7);
+        mouse(&mut r, left, TAG_START as i32 + 1, 9);
         assert!(r.slots[1].knobs[2].link.is_some());
-        mouse(&mut r, right, 5, 7);
+        mouse(&mut r, right, 5, 9);
         assert!(r.slots[1].knobs[2].link.is_none());
         r.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
         let row = r
@@ -548,10 +611,9 @@ mod tests {
             Row::Knob(7),
             Row::Knob(8),
             Row::Knob(9),
-            Row::Knob(10),
             Row::Info,
         ];
-        assert_eq!(r.rows(40)[end - 6..=end], expected);
+        assert_eq!(r.rows(40)[end - 5..=end], expected);
         let row = r.rows(40).iter().position(|x| *x == Row::Knob(7)).unwrap() as u16;
         mouse(&mut r, left, (TRACK_START + WIDER + TRACK - 1) as i32, row);
         assert!((r.beat_threshold() - 0.6).abs() < 1e-5);

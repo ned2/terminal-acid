@@ -6,15 +6,15 @@ const GROUPS: [Group; 7] = [
     (
         "Select (controls open)",
         &[
-            ("shift ↑ ↓", "along the column"),
-            ("shift ← →", "sources or operators"),
+            ("shift ↑ ↓", "column, then triggers"),
+            ("shift ← →", "the one beside it"),
             ("tab", "next one"),
         ],
     ),
     (
         "Components (controls open)",
         &[
-            ("space", "bring in or out"),
+            ("space", "switch on or off"),
             ("a", "add another"),
             ("x", "remove"),
             ("[ ]", "move earlier or later"),
@@ -38,7 +38,7 @@ const GROUPS: [Group; 7] = [
         &[
             ("g", "surprise me"),
             ("v", "vary it a little"),
-            ("A", "auto: surprise, vary"),
+            ("A", "auto mode on or off"),
             ("u U", "undo, redo"),
         ],
     ),

@@ -120,6 +120,7 @@ impl Rack {
     pub(super) fn ask(&mut self, wish: Wish) {
         self.wish = Some(wish);
         self.changes.on_beat = false;
+        self.changes.takes_over = false;
         self.ideas.duds[wish as usize] = 0;
     }
 
@@ -138,7 +139,7 @@ impl Rack {
         }
         let basis = self.basis();
         if self.ideas.check(basis) {
-            self.auto.restart();
+            self.auto.changed();
         }
         if self.ideas.listen().is_err() {
             if self.wish.take().is_some() {

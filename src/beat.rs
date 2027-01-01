@@ -61,7 +61,7 @@ impl BeatDetector {
             average: 0.0,
             since: GAP,
             armed: true,
-            hits: Hits::default(),
+            hits: Hits::new(),
         }
     }
 

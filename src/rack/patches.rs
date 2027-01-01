@@ -12,8 +12,9 @@ use std::path::PathBuf;
 use super::evolve::Moment;
 use super::{Knob, Link, MAX_SLOTS, Menu, Rack, Signal, Slot};
 use crate::config::write;
+use crate::slider::Param;
 
-/// Auto mode always starts with surprises, however it was left.
+/// Auto mode always starts switched on, however it was left.
 const NOT_KEPT: &str = "auto";
 
 pub const MAX_NAME: usize = 30;
@@ -364,17 +365,38 @@ impl Rack {
                 param.set(*value);
             }
         }
+        for t in &mut self.triggers {
+            if let Some(on) = self.settings.get(&t.setting("on")) {
+                t.on = *on > 0.5;
+            }
+            for i in 0..t.knobs.len() {
+                let name = t.setting(&t.knobs[i].param.name);
+                if let Some(value) = self.settings.get(&name) {
+                    t.knobs[i].param.set(*value);
+                }
+            }
+        }
     }
 
     fn keep_settings(&mut self) {
         let mut settings = self.settings.clone();
+        let mut keep = |name: String, value: Option<f32>| match value {
+            Some(value) => settings.insert(name, value),
+            None => settings.remove(&name),
+        };
+        let changed = |param: &Param| {
+            let rounded = format!("{:.*}", param.decimals, param.value);
+            let value = rounded.parse().unwrap_or(param.value);
+            param.changed().then_some(value)
+        };
         for Knob { param, .. } in &self.shared {
-            if param.changed() && param.name != NOT_KEPT {
-                let rounded = format!("{:.*}", param.decimals, param.value);
-                let value = rounded.parse().unwrap_or(param.value);
-                settings.insert(param.name.clone(), value);
-            } else {
-                settings.remove(&param.name);
+            let value = changed(param).filter(|_| param.name != NOT_KEPT);
+            keep(param.name.clone(), value);
+        }
+        for t in &self.triggers {
+            keep(t.setting("on"), (!t.on).then_some(0.0));
+            for Knob { param, .. } in &t.knobs {
+                keep(t.setting(&param.name), changed(param));
             }
         }
         if settings != self.settings {
@@ -538,7 +560,7 @@ mod tests {
         let folder = Folder::new("round-trip");
         let mut r = folder.rack(Some("cube,twist,cube"));
         press(&mut r, "\t\t "); // the twist goes out
-        press(&mut r, "\t\tcccc,"); // round to the second cube
+        press(&mut r, "\t\t\t\t\tcccc,"); // past the triggers, round to the second cube
         press(&mut r, "sq hex/<\n"); // letters that are also commands
         assert_eq!((r.patch.as_deref(), r.changed), (Some("q hex"), false));
         let text = r.to_text();
@@ -619,6 +641,15 @@ mod tests {
         fs::write(&path, "patch_fade = 2\nold.thing = 4\n").unwrap();
         r.load_settings();
         let default = r.shared[1].param.default;
+        r.switch_trigger(0);
+        r.triggers[1].knobs[2].param.set(4.0);
+        r.keep();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("drop_on = 0\nhit_rest = 4\n"), "{text}");
+        let again = folder.rack(None);
+        assert!(!again.triggers[0].on && again.triggers[1].knobs[2].param.value == 4.0);
+        r.switch_trigger(0);
+        r.triggers[1].knobs[2].param.set(10.0);
         r.set_patch_fade(default);
         r.keep();
         assert_eq!(fs::read_to_string(&path).unwrap(), "old.thing = 4\n");

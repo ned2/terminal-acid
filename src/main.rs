@@ -45,7 +45,7 @@ their sliders to the music.
 
 Keys: shift with an arrow  select a component    space  bring it in or out
       g  surprise me    v  vary it    u  undo
-      A  let it change by itself: surprise, vary or off
+      A  let it change by itself, on drops and beats
       s  save a patch   l  load one   b  look through the gallery
       e  open or close the controls    ?  show all the keys
       m  switch between microphone and system audio
@@ -286,7 +286,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         }
 
         if !open {
-            rack.close_menu();
+            rack.controls_closed();
         }
         // The gallery hides the sidebar, as its patches aren't in it.
         if rack.in_gallery() && open {
@@ -307,6 +307,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             return Ok(());
         }
         analyser.beats.margin = rack.beat_threshold();
+        analyser.beats.hits.long = rack.drop_break();
         let levels = analyser.update(&samples, dt);
 
         // Full screen has no status line, unless something needs saying.

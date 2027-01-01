@@ -48,7 +48,7 @@ hard each beat hits, the drops, or a slow wave.
 | `space` | bring the selected component in or out |
 | `g` | surprise me: a random patch |
 | `v` | vary the current patch a little |
-| `A` | auto mode: let it surprise you or vary by itself, or switch that off |
+| `A` | auto mode: let the music change the patch, or not |
 | `k` | lock a component, so that `g` and `v` leave it alone |
 | `u` `U` | undo, redo |
 | `0` | reset a slider |
@@ -63,16 +63,32 @@ different. **Patch fade**, under Global in the sidebar, sets how many seconds th
 takes; at 0 it changes at once. The old patch plays on while it fades, even if you
 change again before it has gone.
 
-It starts in auto mode, where the music picks the moment for the next surprise: a
-drop, or a beat that hits hard enough. The longer it has been, the less hard that
-has to be. **Auto pace** sets how soon it settles for less, or keeps it to drops
-only. Press `A` to have it vary the patch instead, or to switch it off. These
-changes hit at once, with only a short ghost of the old patch. Set **Patch fade** to
-0 for a clean cut.
+## The music
 
-A drop is when the bass has been away for a few seconds and comes back with a bang.
-In the status line, `drop ○` means that one may be coming, and `drop ●` that it has
-just come.
+Two things listen to the music, and they don't affect each other:
+
+- **Signals** move sliders. A signal is a number from 0 to 1: how much bass, mid or
+  treble there is, a pulse on every `beat`, `hit` (the same, but only as high as the
+  beat was hard), `drop`, or a slow `wave`. What follows what is part of the patch.
+- **Triggers** change the patch, in auto mode. They are the same for every patch,
+  and how you set them never changes how a patch looks.
+
+| Trigger | Listens for | |
+|---|---|---|
+| **Drop** | the bass coming back with a bang | **Break**: how long it has to be away first. A complete stop counts sooner. |
+| **Hit** | a hard beat | **Strength**: how hard, where 0.5 is ordinary |
+| **Beat** | any beat | for when nothing else has happened for a while |
+
+**Does** is whether it surprises you or varies the patch, and **Rest** is how many
+seconds must have passed since the last change. When you change something yourself,
+they all wait five seconds. Select a trigger below the components to see what it is
+waiting for, and switch it on or off with `space`.
+
+Auto mode is on at the start; `A` switches it off. These changes hit at once, with
+only a short ghost of the old patch. Set **Patch fade** to 0 for a clean cut.
+
+In the status line, `drop ○` means that a drop may be coming, and `drop ●` that it
+has just come. `auto hit!` shows which trigger has just changed the patch.
 
 Press `?` for the rest. Settings and patches are kept in
 `~/.config/terminal-acid/`.
