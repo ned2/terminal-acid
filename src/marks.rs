@@ -2,7 +2,7 @@
 //! detectors against. They hold how loud each band of pitches was, not the sound.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::beat::{BANDS, above_bass};
@@ -29,7 +29,17 @@ pub struct Notes {
 impl Notes {
     /// Adds to the file if it is there already.
     pub fn open(path: &str) -> io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let mut options = OpenOptions::new();
+        let mut file = options.create(true).append(true).read(true).open(path)?;
+        // The last line may have been cut short. Don't go on in the middle of it.
+        let mut end = *b"\n";
+        if file.metadata()?.len() > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut end)?;
+        }
+        if end != *b"\n" {
+            writeln!(file)?;
+        }
         let mut notes = Self {
             file: BufWriter::new(file),
             marks: 0,
@@ -75,12 +85,14 @@ impl Notes {
         self.write(&line);
     }
 
-    /// For the status line.
-    pub fn status(&self) -> String {
-        match &self.error {
-            Some(e) => format!("can't write the marks: {e}"),
-            None => format!("d: mark a drop ({})", self.marks),
-        }
+    /// How many drops you have marked.
+    pub fn marks(&self) -> usize {
+        self.marks
+    }
+
+    /// Why nothing more is written, if something went wrong.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 }
 
@@ -95,24 +107,44 @@ pub fn check(path: &Path, step: f32) -> Result<String, String> {
             continue;
         }
         report += &format!("{} of music\n", clock(part.seconds));
-        for row in part.compare() {
-            let who = match (row.old, row.new) {
-                (true, Some(_)) => "both",
-                (true, None) => "old",
-                (false, Some(_)) => "new",
-                (false, None) => "missed",
+        let mut lines = Vec::new();
+        for both_or_one in part.compare() {
+            let (time, who, why) = match both_or_one {
+                Found::Both(other, time, why) => {
+                    both += 1;
+                    let why = format!("{}; the old at {}", explain(why), clock(other));
+                    (time, "both", why)
+                }
+                Found::Old(time) => {
+                    old += 1;
+                    (time, "old", String::new())
+                }
+                Found::New(time, why) => {
+                    new += 1;
+                    (time, "new", explain(why))
+                }
             };
-            both += usize::from(who == "both");
-            old += usize::from(who == "old");
-            new += usize::from(who == "new");
-            if row.marked {
-                marks += 1;
-                old_right += usize::from(row.old);
-                new_right += usize::from(row.new.is_some());
-            }
-            let marked = if row.marked { "marked" } else { "" };
-            let why = row.new.map(explain).unwrap_or_default();
-            let line = format!("  {:>7}  {who:6}  {marked:6}  {why}", clock(row.time));
+            lines.push((time, format!("{who:4}  {why}")));
+        }
+        // Each is judged on its own, whatever the other one found.
+        let new_times: Vec<f32> = part.new.iter().map(|(time, _)| *time).collect();
+        let by_old = caught(&part.marks, &part.old);
+        let by_new = caught(&part.marks, &new_times);
+        for (mark, found) in part.marks.iter().zip(by_old.into_iter().zip(by_new)) {
+            marks += 1;
+            old_right += usize::from(found.0);
+            new_right += usize::from(found.1);
+            let who = match found {
+                (true, true) => "found by both",
+                (true, false) => "found by the old",
+                (false, true) => "found by the new",
+                (false, false) => "missed by both",
+            };
+            lines.push((*mark, format!("you   {who}")));
+        }
+        lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (time, line) in lines {
+            let line = format!("  {:>7}  {line}", clock(time));
             report += &format!("{}\n", line.trim_end());
         }
     }
@@ -145,13 +177,12 @@ fn clock(seconds: f32) -> String {
     format!("{}:{:04.1}", seconds as u32 / 60, seconds % 60.0)
 }
 
-/// A drop that was marked or found.
-#[derive(Clone, Copy)]
-struct Row {
-    time: f32,
-    old: bool,
-    new: Option<Reasons>,
-    marked: bool,
+/// A drop that was found, and when.
+enum Found {
+    Old(f32),
+    New(f32, Reasons),
+    /// When the old one found it, and the new one.
+    Both(f32, f32, Reasons),
 }
 
 #[derive(Default)]
@@ -163,56 +194,80 @@ struct Part {
 }
 
 impl Part {
-    fn compare(&self) -> Vec<Row> {
-        // The closest of those that fit, if there are several.
-        fn closest(rows: &mut [Row], to: f32, fits: impl Fn(&Row) -> bool) -> Option<&mut Row> {
-            let away = |r: &Row| (r.time - to).abs();
-            let rows = rows.iter_mut().filter(|r| fits(r));
-            rows.min_by(|a, b| away(a).total_cmp(&away(b)))
-        }
-        let row = |time| Row {
-            time,
-            old: false,
-            new: None,
-            marked: false,
-        };
-        let mut rows: Vec<Row> = Vec::new();
+    /// What they found, and which of it was the same.
+    fn compare(&self) -> Vec<Found> {
+        let mut old = self.old.clone();
+        let mut all = Vec::new();
         for (time, why) in &self.new {
-            rows.push(Row {
-                new: Some(*why),
-                ..row(*time)
+            let away = |i: &usize| (old[*i] - time).abs();
+            let closest = (0..old.len()).min_by(|a, b| away(a).total_cmp(&away(b)));
+            all.push(match closest.filter(|i| away(i) < SAME) {
+                Some(i) => Found::Both(old.remove(i), *time, *why),
+                None => Found::New(*time, *why),
             });
         }
-        for time in &self.old {
-            let same = |r: &Row| !r.old && (r.time - time).abs() < SAME;
-            match closest(&mut rows, *time, same) {
-                Some(found) => found.old = true,
-                None => rows.push(Row {
-                    old: true,
-                    ..row(*time)
-                }),
-            }
-        }
-        for mark in &self.marks {
-            let near = |r: &Row| !r.marked && (mark - LATE..=mark + EARLY).contains(&r.time);
-            match closest(&mut rows, *mark, near) {
-                Some(found) => found.marked = true,
-                None => rows.push(Row {
-                    marked: true,
-                    ..row(*mark)
-                }),
-            }
-        }
-        rows.sort_by(|a, b| a.time.total_cmp(&b.time));
-        rows
+        all.extend(old.into_iter().map(Found::Old));
+        all
     }
+}
+
+/// Which of the marks go with a drop that was found at one of these times. Each
+/// time counts once. Both are in order, so taking the first that fits catches as
+/// many as can be.
+fn caught(marks: &[f32], found: &[f32]) -> Vec<bool> {
+    let mut found = found.iter().peekable();
+    marks
+        .iter()
+        .map(|mark| {
+            while found.next_if(|f| **f < mark - LATE).is_some() {}
+            found.next_if(|f| **f <= mark + EARLY).is_some()
+        })
+        .collect()
+}
+
+/// One step of the beat detector, as it was written down.
+struct Step {
+    beat: bool,
+    jump: f32,
+    bass: f32,
+    bands: [f32; BANDS],
+    /// Seconds in a beat. Older notes don't have it.
+    one: Option<f32>,
+}
+
+fn read(line: &str) -> Option<Step> {
+    let numbers: Option<Vec<u32>> = line.split(' ').map(|n| n.parse().ok()).collect();
+    let numbers = numbers?;
+    let [beat, sizes @ ..] = numbers.as_slice() else {
+        return None;
+    };
+    let sizes: Vec<f32> = sizes.iter().map(|n| *n as f32 * UNIT).collect();
+    let [jump, bass, bands @ ..] = sizes.as_slice() else {
+        return None;
+    };
+    let (bands, rest) = bands.split_first_chunk::<BANDS>()?;
+    let one = match rest {
+        [] => None,
+        [one] => Some(*one).filter(|one| *one > 0.0),
+        _ => return None,
+    };
+    Some(Step {
+        beat: *beat == 1,
+        jump: *jump,
+        bass: *bass,
+        bands: *bands,
+        one,
+    })
 }
 
 fn parts(text: &str, step: f32) -> Result<Vec<Part>, String> {
     let mut parts = Vec::new();
     let (mut hits, mut drops) = (Hits::new(), Drops::new());
     let mut steps = 0;
-    for (i, line) in text.lines().enumerate() {
+    // Without an end, the last line was cut short.
+    let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+    let mut lines = whole.lines().enumerate().peekable();
+    while let Some((i, line)) = lines.next() {
         if line == START {
             parts.push(Part::default());
             (hits, drops, steps) = (Hits::new(), Drops::new(), 0);
@@ -225,31 +280,28 @@ fn parts(text: &str, step: f32) -> Result<Vec<Part>, String> {
             part.marks.push(now);
             continue;
         }
-        let mut numbers = line.split(' ').map(|n| n.parse::<u32>().ok());
-        let mut next = || numbers.next().flatten();
-        let (Some(beat), Some(jump), Some(bass)) = (next(), next(), next()) else {
-            // The last line may be cut short if it was killed.
-            if i + 1 == text.lines().count() {
-                break;
+        let Some(note) = read(line) else {
+            // So may one have been before the notes went on.
+            if lines.peek().is_none_or(|(_, next)| *next == START) {
+                continue;
             }
             return Err(wrong());
         };
         hits.begin();
         drops.begin();
-        hits.step(beat == 1, jump as f32 * UNIT, bass as f32 * UNIT, step);
+        hits.step(note.beat, note.jump, note.bass, step);
+        drops.step(note.bass, above_bass(&note.bands), note.one, step);
         steps += 1;
         part.seconds = steps as f32 * step;
         if hits.dropped {
             part.old.push(now);
         }
-        // Older notes don't have the tempo.
-        let rest: Vec<f32> = numbers.map_while(|n| Some(n? as f32 * UNIT)).collect();
-        let (bands, one) = rest.split_at(rest.len().min(BANDS));
-        let one = one.first().copied().filter(|one| *one > 0.0);
-        drops.step(bass as f32 * UNIT, above_bass(bands), one, step);
         if let Some(why) = drops.dropped {
             part.new.push((now, why));
         }
+    }
+    if parts.is_empty() {
+        return Err("there are no notes of music in that file".into());
     }
     Ok(parts)
 }
@@ -295,15 +347,13 @@ mod tests {
         }
         assert_eq!(heard.len(), 2, "{heard:?}");
         let found = parts(&std::fs::read_to_string(&path).unwrap(), STEP).unwrap();
-        for (part, time, marked) in [(&found[0], heard[0], true), (&found[1], heard[1], false)] {
+        for (part, time) in found.iter().zip(&heard) {
             let all = part.compare();
             assert_eq!(all.len(), 1);
-            assert!(all[0].old && all[0].new.is_some() && all[0].marked == marked);
-            assert!(
-                (all[0].time - time).abs() < 0.05,
-                "{} for {time}",
-                all[0].time
-            );
+            let Found::Both(old, new, _) = all[0] else {
+                panic!("only one of them found it");
+            };
+            assert!((old - time).abs() < 0.05 && (new - time).abs() < 0.05);
         }
         let report = check(&path, STEP).unwrap();
         assert!(
@@ -316,27 +366,84 @@ mod tests {
     }
 
     #[test]
-    fn marks_go_with_the_closest_drop() {
+    fn each_detector_is_judged_on_its_own() {
+        // It may be up to 3 seconds before the mark, or 1 after.
+        for (old, new, expected) in [
+            (6.9, 7.1, (false, true)),
+            (7.1, 6.9, (true, false)),
+            (8.0, 10.0, (true, true)),
+            (11.0, 11.1, (true, false)),
+        ] {
+            let found = (caught(&[10.0], &[old]), caught(&[10.0], &[new]));
+            assert_eq!(found, (vec![expected.0], vec![expected.1]), "{old} {new}");
+        }
+        // One drop is only good for one mark, but two near each other are for two.
+        assert_eq!(caught(&[10.0, 11.0], &[9.5]), [true, false]);
+        assert_eq!(caught(&[10.0, 11.0], &[9.5, 10.5]), [true, true]);
+        assert_eq!(caught(&[10.0, 50.0], &[1.0, 9.5, 53.0]), [true, false]);
+    }
+
+    #[test]
+    fn the_same_drop_is_listed_once() {
+        let why = Reasons::default();
         let part = Part {
-            seconds: 99.0,
-            marks: vec![10.0, 50.0],
             old: vec![7.5, 9.6, 53.0],
-            new: vec![(9.7, Reasons::default()), (70.0, Reasons::default())],
+            new: vec![(9.7, why), (70.0, why)],
+            ..Part::default()
         };
         let all = part.compare();
         let all: Vec<_> = all
             .iter()
-            .map(|r| (r.time, r.old, r.new.is_some(), r.marked))
+            .map(|f| match f {
+                Found::Both(old, new, _) => (Some(*old), Some(*new)),
+                Found::Old(old) => (Some(*old), None),
+                Found::New(new, _) => (None, Some(*new)),
+            })
             .collect();
-        assert_eq!(
-            all,
-            [
-                (7.5, true, false, false),
-                (9.7, true, true, true),
-                (50.0, false, false, true),
-                (53.0, true, false, false),
-                (70.0, false, true, false),
-            ]
-        );
+        let expected = [
+            (Some(9.6), Some(9.7)),
+            (None, Some(70.0)),
+            (Some(7.5), None),
+            (Some(53.0), None),
+        ];
+        assert_eq!(all, expected);
+    }
+
+    #[test]
+    fn notes_that_were_cut_short_still_count() {
+        let row = |numbers: usize| vec!["0"; numbers].join(" ");
+        let good = format!("start\n{}\n{}\n", row(23), row(24)); // older and newer
+        let steps = |text: &str| {
+            let found = parts(text, 1.0);
+            found.map(|p| p.iter().map(|p| p.seconds).collect::<Vec<_>>())
+        };
+        assert_eq!(steps(&good), Ok(vec![2.0]));
+        let last = row(24);
+        for end in 0..=last.len() {
+            let cut = format!("{good}{}", &last[..end]);
+            assert_eq!(steps(&cut), Ok(vec![2.0]), "{end}");
+        }
+        // Wrong ones are not passed over.
+        for bad in [
+            row(3),
+            row(7),
+            row(22),
+            row(25),
+            row(24).replacen("0 0", "0 x", 5),
+        ] {
+            let text = format!("{good}{bad}\n{}\n", row(24));
+            assert!(steps(&text).is_err_and(|e| e.contains("line 4")), "{bad}");
+        }
+        assert!(steps("").is_err() && steps(&row(24)).is_err());
+
+        // Going on after one that was cut short starts on a new line.
+        let path = std::env::temp_dir().join(format!("terminal-acid-cut-{}", std::process::id()));
+        std::fs::write(&path, format!("{good}0 0 0")).unwrap();
+        let mut notes = Notes::open(path.to_str().unwrap()).unwrap();
+        notes.step(false, 0.0, 0.0, &[0.0; BANDS], None);
+        drop(notes);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(steps(&text), Ok(vec![2.0, 1.0]));
     }
 }

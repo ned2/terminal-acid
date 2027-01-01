@@ -156,10 +156,7 @@ impl Rack {
             self.ideas.helper = Some(Helper::new());
             self.send(Vec::new());
         }
-        let basis = self.basis();
-        if self.ideas.check(basis) {
-            self.auto.changed();
-        }
+        self.notice_changes();
         if self.ideas.listen().is_err() {
             if self.wish.take().is_some() {
                 self.message = "could not try out any ideas".into();
@@ -180,6 +177,15 @@ impl Rack {
             self.message = "trying out ideas...".into();
         }
         self.try_another();
+    }
+
+    /// Drops the ideas that no longer fit, and has auto mode wait if the patch was
+    /// changed by hand.
+    pub(super) fn notice_changes(&mut self) {
+        let basis = self.basis();
+        if self.ideas.check(basis) {
+            self.auto.changed();
+        }
     }
 
     /// What the ideas for each wish depend on.

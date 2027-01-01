@@ -10,6 +10,7 @@ mod render;
 mod screen;
 mod shaders;
 mod slider;
+mod status;
 mod tempo;
 
 use std::sync::Arc;
@@ -370,36 +371,13 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 " {}: {e}  (i to switch input, q to quit)",
                 capture.source.label()
             )),
-            None => Some(format!(
-                " {} | bass {} mid {} treble {} beat {} drop {} | {} | gain {:.2} | {shown_fps:.0} fps | {}{}",
+            None => Some(status::line(
                 capture.source.label(),
-                meter(levels.bass),
-                meter(levels.mid),
-                meter(levels.treble),
-                if levels.beat > 0.4 { '●' } else { '·' },
-                match levels.primed {
-                    _ if levels.drop > 0.2 => '●',
-                    true => '○',
-                    false => '·',
-                },
-                match levels.bpm {
-                    Some(bpm) => format!("{bpm:3.0} bpm"),
-                    None => "  – bpm".into(),
-                },
-                analyser.gain,
-                rack.auto_status(),
-                match &analyser.beats.notes {
-                    Some(notes) => format!(
-                        " | {} | new drop {}",
-                        notes.status(),
-                        match &analyser.beats.drops {
-                            new if new.since < 0.5 => '●',
-                            new if new.primed => '○',
-                            _ => '·',
-                        }
-                    ),
-                    None => String::new(),
-                },
+                &levels,
+                &analyser,
+                shown_fps,
+                &rack.auto_status(),
+                screen::status_room(screen.cols),
             )),
         };
         let sidebar = if open {
@@ -451,11 +429,6 @@ fn toggle_help(help: &mut bool, open: &mut bool, screen: &mut Screen, renderer: 
     if *help && *open && !help_fits(screen) {
         toggle(open, screen, renderer);
     }
-}
-
-/// A one-character level meter; the middle is the recent average.
-fn meter(level: f32) -> char {
-    [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][((level * 4.0) as usize).min(8)]
 }
 
 fn snapshot(path: &str, rack: &mut Rack) -> Result<()> {

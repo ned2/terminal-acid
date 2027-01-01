@@ -34,6 +34,8 @@ const STEER: f32 = 0.25;
 const LAG: f32 = 0.022;
 /// Seconds without anything like the usual rises, for it to be a gap.
 const GAP: f32 = 1.5;
+/// It has to be this sure for there to be a tempo at all.
+const SHOWN: f32 = 0.3;
 /// Beats to go on for in a gap, and to fade over after that.
 const HOLD: f32 = 8.0;
 const FADE: f32 = 4.0;
@@ -90,7 +92,7 @@ impl Tempo {
 
     /// Seconds in a beat, if there is a steady one.
     pub fn beat(&self) -> Option<f32> {
-        (self.sure() >= 0.3).then_some(self.period * STEP)
+        (self.sure() > SHOWN).then_some(self.period * STEP)
     }
 
     /// Beats a minute.
@@ -98,10 +100,12 @@ impl Tempo {
         self.beat().map(|seconds| 60.0 / seconds)
     }
 
-    /// Swells into each beat and out of it again, from 0 to 1.
+    /// Swells into each beat and out of it again, from 0 to 1. Still if there is
+    /// no steady beat.
     pub fn pulse(&self) -> f32 {
         let part = self.count.fract() as f32;
-        self.sure() * (0.5 + 0.5 * (std::f32::consts::TAU * part).cos())
+        let strength = ((self.sure() - SHOWN) / (1.0 - SHOWN)).max(0.0);
+        strength * (0.5 + 0.5 * (std::f32::consts::TAU * part).cos())
     }
 
     /// `rise` is how much louder it just got, on average over the pitches.
@@ -124,6 +128,10 @@ impl Tempo {
             self.quiet = 0.0;
         }
 
+        if self.sure > 0.0 && self.sure() == 0.0 {
+            self.forget();
+        }
+
         // Put it right a little at a time, and never by going back.
         let one = 1.0 / self.period;
         let more = (self.owed / LOOK as f32).clamp(-0.8 * one, one);
@@ -137,6 +145,14 @@ impl Tempo {
                 self.look();
             }
         }
+    }
+
+    /// The music has stopped, so what comes next may be something else.
+    fn forget(&mut self) {
+        self.sure = 0.0;
+        self.locked = false;
+        self.owed = 0.0;
+        self.odds.fill(1.0 / TEMPOS as f32);
     }
 
     /// The rises of the last so many seconds, but none from before a gap.
@@ -523,6 +539,34 @@ mod tests {
         // When the music stops, so does this.
         let mut after = film.iter().filter(|f| f.0 > 32.0);
         assert!(after.all(|f| f.1.pulse == 0.0 && f.1.bpm.is_none()));
+    }
+
+    #[test]
+    fn a_lone_sound_does_not_bring_it_back() {
+        let mut sound = silence(60.0);
+        groove(&mut sound, 0.5, 12.0, HOUSE, |_| 128.0);
+        for at in [28.0, 31.1, 33.0, 37.7, 40.2] {
+            drum(&mut sound, at, 'k', 1.0);
+        }
+        // Another track, which isn't taken for the first one.
+        groove(&mut sound, 48.0, 60.0, HOUSE, |_| 100.0);
+        let film = listen(&sound, 60.0);
+        assert!(close(bpm_at(&film, 11.0), 128.0));
+        for (t, l) in film.iter().filter(|f| f.0 > 20.0) {
+            assert!(l.bpm.is_none_or(|b| *t > 48.0 && close(b, 100.0)), "{t}");
+            assert!(l.pulse == 0.0 || l.bpm.is_some(), "{t}");
+        }
+        assert!(close(bpm_at(&film, 54.0), 100.0));
+    }
+
+    #[test]
+    fn the_pulse_is_still_without_a_tempo() {
+        let mut t = super::Tempo::new();
+        for (sure, moves) in [(0.1, false), (0.29, false), (0.31, true), (1.0, true)] {
+            t.sure = sure;
+            assert_eq!((t.pulse() > 0.0, t.bpm().is_some()), (moves, moves));
+        }
+        assert!(t.pulse() == 1.0);
     }
 
     #[test]

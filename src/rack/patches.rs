@@ -7,6 +7,7 @@
 //! ```
 
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 
 use super::evolve::Moment;
@@ -331,17 +332,32 @@ impl Rack {
         self.saved.as_ref().is_some_and(|s| !same(s))
     }
 
-    /// Remembers the rack for next time, if it has changed.
+    /// Remembers the rack and the settings for next time, if they have changed.
     pub fn keep(&mut self) {
         self.changed = self.is_changed();
         let text = self.with_name();
+        let mut result = Ok(());
         if text != self.kept {
-            if let Some(Err(e)) = self.store.as_ref().map(|s| write(&s.last(), &text)) {
-                self.message = format!("can't remember this rack: {e}");
+            result = self.write_to(Store::last, &text);
+            if result.is_ok() {
+                self.kept = text;
             }
-            self.kept = text;
         }
-        self.keep_settings();
+        let result = result.and(self.keep_settings());
+        // It tries again each time, but says so once.
+        if let Err(e) = &result
+            && !self.keep_failed
+        {
+            self.message = format!("can't remember this for next time: {e}");
+        }
+        self.keep_failed = result.is_err();
+    }
+
+    /// Does nothing if there is nowhere to keep things.
+    fn write_to(&self, file: fn(&Store) -> PathBuf, text: &str) -> io::Result<()> {
+        self.store
+            .as_ref()
+            .map_or(Ok(()), |s| write(&file(s), text))
     }
 
     /// The sliders that aren't part of a patch.
@@ -378,7 +394,7 @@ impl Rack {
         }
     }
 
-    fn keep_settings(&mut self) {
+    fn keep_settings(&mut self) -> io::Result<()> {
         let mut settings = self.settings.clone();
         let mut keep = |name: String, value: Option<f32>| match value {
             Some(value) => settings.insert(name, value),
@@ -402,15 +418,18 @@ impl Rack {
         if settings != self.settings {
             let lines = settings.iter().map(|(k, v)| format!("{k} = {v}\n"));
             let text: String = lines.collect();
-            // Not worth interrupting anyone for; it still works until they quit.
-            let _ = self.store.as_ref().map(|s| write(&s.settings(), &text));
+            self.write_to(Store::settings, &text)?;
             self.settings = settings;
         }
+        Ok(())
     }
 
     pub(super) fn save(&mut self, name: &str) -> Result<(), String> {
         let store = self.store.as_ref().ok_or("no home folder to save in")?;
         let text = self.to_text();
+        if text.is_empty() {
+            return Err("nothing to save: it is empty".into());
+        }
         write(&store.patch(name), &text).map_err(|e| format!("could not save: {e}"))?;
         self.patch = Some(name.to_owned());
         self.saved = Some(text);
@@ -698,6 +717,41 @@ mod tests {
         assert!(!r.patch_exists("three") && r.patch_exists("two"));
         press(&mut r, "\x1bs<<<../oops\n");
         assert!(r.typing());
+    }
+
+    #[test]
+    fn an_empty_rack_does_not_replace_a_patch() {
+        let folder = Folder::new("empty");
+        let mut r = folder.rack(Some("cube"));
+        r.save("mine").unwrap();
+        let file = r.store.as_ref().unwrap().patch("mine");
+        let before = fs::read(&file).unwrap();
+        press(&mut r, "x"); // still fading out
+        assert!(r.save("mine").is_err() && r.save("other").is_err());
+        settle(&mut r);
+        assert!(r.slots.is_empty() && r.save("mine").is_err());
+        assert_eq!(fs::read(&file).unwrap(), before);
+        assert!(!r.patch_exists("other"));
+    }
+
+    #[test]
+    fn what_could_not_be_kept_is_tried_again() {
+        let folder = Folder::new("blocked");
+        let mut r = folder.rack(Some("cube"));
+        r.slots[0].knobs[1].param.set(1.5);
+        r.triggers[1].knobs[1].param.set(33.0);
+        fs::write(&folder.0, "in the way").unwrap();
+        r.keep();
+        assert!(r.message.contains("can't remember"), "{}", r.message);
+        r.message.clear();
+        r.keep();
+        assert_eq!(r.message, ""); // once is enough
+        fs::remove_file(&folder.0).unwrap();
+        r.keep();
+        let again = folder.rack(None);
+        // The others are listed after it, switched off.
+        assert!(again.to_text().starts_with(&r.to_text()));
+        assert_eq!(again.triggers[1].knobs[1].param.value, 33.0);
     }
 
     #[test]

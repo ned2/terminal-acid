@@ -47,6 +47,9 @@ pub struct Gallery {
 
 impl Gallery {
     pub fn status(&self) -> String {
+        if self.pictures.is_empty() {
+            return format!(" that was all | u undo  esc leave | {}", self.note);
+        }
         let note = if self.note.is_empty() {
             let mut names: Vec<&str> = self.slots.iter().map(|s| s.title.as_str()).collect();
             names.dedup();
@@ -87,12 +90,12 @@ impl Rack {
         Ok(())
     }
 
-    /// Sets up the current one, or leaves if there are none left.
+    /// Sets up the current one, if there are any left. If not, the last decision
+    /// can still be taken back.
     fn show_picture(&mut self) {
         let Some(g) = &mut self.gallery else { return };
         if g.pictures.is_empty() {
-            self.gallery = None;
-            self.message = "that was all; --sweep finds more".into();
+            g.slots.clear();
             return;
         }
         g.at = g.at.min(g.pictures.len() - 1);
@@ -130,12 +133,18 @@ impl Rack {
         let (at, count) = (g.at, g.pictures.len());
         match key.code {
             KeyCode::Char('q' | 'i' | '+' | '-' | '=') => return false,
-            KeyCode::Esc | KeyCode::Char('b') => self.gallery = None,
+            KeyCode::Esc | KeyCode::Char('b') => {
+                self.gallery = None;
+                if count == 0 {
+                    self.message = "that was all; --sweep finds more".into();
+                }
+            }
+            KeyCode::Char('u') => self.take_back(),
+            _ if count == 0 => {}
             KeyCode::Right | KeyCode::Char(' ' | 'n') => self.look_at((at + 1) % count),
             KeyCode::Left | KeyCode::Char('p') => self.look_at((at + count - 1) % count),
             KeyCode::Char('s') | KeyCode::Enter => self.decide(true),
             KeyCode::Char('x') | KeyCode::Delete => self.decide(false),
-            KeyCode::Char('u') => self.take_back(),
             KeyCode::Char('o') => {
                 let text = g.pictures[g.at].text.clone();
                 self.gallery = None;
@@ -266,6 +275,18 @@ mod tests {
         for _ in 0..3 {
             press(&mut r, KeyCode::Char('x'));
         }
+        // The last one can be brought back as well, whatever it was.
+        for code in [KeyCode::Char('x'), KeyCode::Char('s')] {
+            assert!(r.in_gallery() && r.layers().is_empty() && left() == 0);
+            for idle in [KeyCode::Right, KeyCode::Left, KeyCode::Char('o'), code] {
+                assert!(press(&mut r, idle));
+            }
+            assert!(r.gallery_status().unwrap().contains("u undo"));
+            press(&mut r, KeyCode::Char('u'));
+            assert_eq!((r.layers().len(), left(), patches()), (2, 1, 0));
+            press(&mut r, code);
+        }
+        press(&mut r, KeyCode::Esc);
         assert!(r.gallery.is_none() && left() == 0 && r.message.contains("all"));
         fs::remove_dir_all(&folder).unwrap();
     }

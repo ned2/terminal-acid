@@ -470,6 +470,8 @@ pub struct Rack {
     changed: bool,
     /// What was last written for next time, and when that was checked.
     kept: String,
+    /// Whether the last try to keep something failed.
+    keep_failed: bool,
     kept_at: Option<Instant>,
     wish: Option<Wish>,
     ideas: Ideas,
@@ -518,6 +520,7 @@ impl Rack {
             saved: None,
             changed: false,
             kept: String::new(),
+            keep_failed: false,
             kept_at: None,
             wish: None,
             ideas: Ideas::new(),
@@ -657,6 +660,7 @@ impl Rack {
                     self.changes.outgoing.clear();
                     self.undo.clear();
                     self.redo.clear();
+                    self.dragging = None;
                     self.slots
                         .iter_mut()
                         .filter(|s| s.component == c.name)
@@ -1028,6 +1032,7 @@ impl Rack {
     pub fn controls_closed(&mut self) {
         self.close_menu();
         self.select_trigger(None);
+        self.dragging = None; // nobody will say when that ends
     }
 
     /// The keys for playing, which work with the sidebar open or closed.

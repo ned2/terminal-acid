@@ -124,7 +124,7 @@ impl Screen {
         if !self.status_row || row + 1 != self.rows {
             return None;
         }
-        button_at((column + BUTTONS.len() as u16).checked_sub(self.cols)?)
+        button_at((column + buttons(self.cols).len() as u16).checked_sub(self.cols)?)
     }
 
     /// Rows for the picture: all but the status line.
@@ -198,9 +198,7 @@ impl Screen {
             write!(out, "\x1b[{};1H\x1b[0m\x1b[K", self.rows)?;
         }
         if let Some(status) = status.filter(|_| self.status_row) {
-            let room = (self.cols as usize).saturating_sub(BUTTONS.len());
-            let status: String = status.chars().take(room.saturating_sub(1)).collect();
-            write!(out, "\x1b[2m{status:<room$}{BUTTONS}\x1b[0m")?;
+            write!(out, "\x1b[2m{}\x1b[0m", status_line(status, self.cols))?;
         }
         out.extend(b"\x1b[?2026l");
         let mut stdout = io::stdout().lock();
@@ -307,6 +305,28 @@ fn restore() {
 }
 
 /// The key for whatever is this far into `BUTTONS`.
+/// The buttons, if there is room for them.
+fn buttons(cols: u16) -> &'static str {
+    if cols as usize >= BUTTONS.len() {
+        BUTTONS
+    } else {
+        ""
+    }
+}
+
+/// How many characters of the status can be seen.
+pub fn status_room(cols: u16) -> usize {
+    (cols as usize).saturating_sub(buttons(cols).len() + 1)
+}
+
+/// The status and the buttons, exactly as wide as the terminal.
+fn status_line(status: &str, cols: u16) -> String {
+    let status: String = status.chars().take(status_room(cols)).collect();
+    let buttons = buttons(cols);
+    let room = cols as usize - buttons.len();
+    format!("{status:<room$}{buttons}")
+}
+
 fn button_at(x: u16) -> Option<KeyCode> {
     let mut end = 0;
     let button = BUTTONS.split('|').find(|b| {
@@ -417,6 +437,15 @@ mod tests {
         super::blocks(&mut out, &pixels, 4, Some(&help));
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("▀\x1b[48;2;84;84;84m?\x1b[0m\x1b[38"));
+    }
+
+    #[test]
+    fn the_status_line_always_fits() {
+        for cols in [0, 1, 20, 37, 38, 39, 80, 200] {
+            let line = super::status_line(&" demo | 120 bpm".repeat(20), cols);
+            assert_eq!(line.chars().count(), cols as usize);
+            assert_eq!(line.contains("help"), cols >= 38);
+        }
     }
 
     #[test]

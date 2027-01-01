@@ -178,6 +178,8 @@ impl Rack {
         if self.auto_paused() || self.in_gallery() {
             return;
         }
+        // What you have just done comes before any trigger.
+        self.notice_changes();
         self.auto.passed += dt;
         self.auto.hold -= dt;
         if !self.auto_on() || self.wish.is_some() {
@@ -402,6 +404,34 @@ mod tests {
         r.grant();
         r.grant();
         assert!(r.auto.hold <= 0.0);
+    }
+
+    #[test]
+    fn your_change_wins_on_the_same_frame() {
+        for levels in [a_drop(), beat(1.0)] {
+            let mut r = rack();
+            r.auto.passed = 100.0;
+            r.slots[0].knobs[1].param.set(1.5);
+            let mine = r.to_text();
+            r.run_auto(&levels, DT);
+            r.grant();
+            assert!(r.wish.is_none() && r.to_text() == mine);
+            assert!(r.auto.hold > 4.0);
+        }
+    }
+
+    #[test]
+    fn closing_the_controls_lets_go_of_a_slider() {
+        let mut r = rack();
+        r.dragging = Some(1);
+        assert_eq!(r.auto_status(), "auto paused");
+        r.controls_closed();
+        assert_eq!(r.auto_status(), "auto on");
+        // So does a shader with other sliders.
+        r.dragging = Some(1);
+        r.components[0].source.push_str("// changed\n");
+        r.compile(&mut Renderer::new(16, 16).unwrap());
+        assert!(r.dragging.is_none());
     }
 
     #[test]
