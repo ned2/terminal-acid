@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 
-use super::{FEEDBACK_FORMAT, OUTPUT_FORMAT, Renderer, Targets, Uniforms, compile, picture};
+use super::{
+    DISPLAY, FEEDBACK, FEEDBACK_FORMAT, POINTS, Renderer, Targets, Uniforms, compile, picture,
+};
 use crate::audio::Analyser;
 use crate::slider::MAX_PARAMS;
 
@@ -62,9 +64,16 @@ struct Slot {
     params: wgpu::Buffer,
 }
 
+/// A component, ready for use.
+struct Compiled {
+    whole: wgpu::RenderPipeline,
+    /// For one that has points, with how many there are.
+    points: Option<(wgpu::RenderPipeline, u32)>,
+}
+
 pub struct Layers {
     layout: wgpu::BindGroupLayout,
-    components: HashMap<String, wgpu::RenderPipeline>,
+    components: HashMap<String, Compiled>,
     slots: HashMap<u64, Slot>,
     /// Used before, or made in advance. Getting memory during a fade would make
     /// the picture stutter.
@@ -92,20 +101,20 @@ pub struct Layers {
 impl Layers {
     fn new(r: &Renderer) -> Result<Self> {
         let layout = super::make_layout(&r.device);
-        let compile = |part: &str, pass, format| {
+        let compile = |part: &str, pass| {
             let source = format!(
                 "struct Params {{ aspect: f32 }};\nfn part(p: vec2f) -> vec3f {{ return {part}; }}\n"
             );
             let source = crate::rack::complete(&source);
-            compile(&r.device, &layout, &source, pass, format).map_err(anyhow::Error::msg)
+            compile(&r.device, &layout, &source, pass).map_err(anyhow::Error::msg)
         };
-        let finish = compile("under(p)", "display", OUTPUT_FORMAT)?;
+        let finish = compile("under(p)", &DISPLAY)?;
         // With a phase, it is a ghost: never brighter than the two already are.
         let mix = "select(before(p), max(under(p), before(p) * me.phase), me.phase > 0.0)";
-        let mixer = compile(mix, "feedback", FEEDBACK_FORMAT)?;
+        let mixer = compile(mix, &FEEDBACK)?;
         let old =
             "textureSampleLevel(previous, smp, p / vec2f(params.aspect, 1.0) * 0.5 + 0.5, 0.0).rgb";
-        let resizer = compile(old, "feedback", FEEDBACK_FORMAT)?;
+        let resizer = compile(old, &FEEDBACK)?;
         Ok(Self {
             layout,
             components: HashMap::new(),
@@ -133,6 +142,19 @@ impl Layers {
     }
 }
 
+/// Too many would make the picture stutter.
+const MAX_POINTS: u32 = 100_000;
+
+/// How many points a component has, as its source says.
+fn count_points(source: &str) -> Result<u32, String> {
+    source
+        .lines()
+        .find_map(|l| l.strip_prefix("const POINTS: i32 = ")?.split(';').next())
+        .and_then(|n| n.parse().ok())
+        .filter(|n| *n <= MAX_POINTS)
+        .ok_or_else(|| format!("point() needs `const POINTS: i32 = n;`, up to {MAX_POINTS}"))
+}
+
 impl Renderer {
     /// Compiles a component under this name. If that fails, the old version
     /// stays in use and the error says why.
@@ -141,9 +163,15 @@ impl Renderer {
             self.layers = Some(Layers::new(self).map_err(|e| e.to_string())?);
         }
         let layers = self.layers.as_mut().unwrap();
-        let format = FEEDBACK_FORMAT;
-        let pipeline = compile(&self.device, &layers.layout, source, "feedback", format)?;
-        layers.components.insert(name.to_owned(), pipeline);
+        let compile = |pass| compile(&self.device, &layers.layout, source, pass);
+        let whole = compile(&FEEDBACK)?;
+        // It is in points.wgsl, which comes along only if there are some.
+        let points = match source.contains("fn place(") {
+            true => Some((compile(&POINTS)?, count_points(source)?)),
+            false => None,
+        };
+        let compiled = Compiled { whole, points };
+        layers.components.insert(name.to_owned(), compiled);
         // A bad value (NaN) left behind by a broken edit would feed back for ever.
         layers.slots.clear();
         layers.mix = None;
@@ -330,7 +358,7 @@ impl Renderer {
     ) -> wgpu::TextureView {
         let mut below = layers.black.clone();
         for layer in stack {
-            let Some(pipeline) = layers.components.get(layer.component) else {
+            let Some(component) = layers.components.get(layer.component) else {
                 continue;
             };
             let slot = layers.slots.entry(layer.id).or_insert_with(|| {
@@ -360,7 +388,11 @@ impl Renderer {
             );
             slot.current = 1 - slot.current;
             let view = &slot.views[slot.current];
-            super::draw(encoder, pipeline, &bind, view);
+            let mut pass = super::draw(encoder, &component.whole, &bind, view);
+            if let Some((pipeline, count)) = &component.points {
+                pass.set_pipeline(pipeline);
+                pass.draw(0..4, 0..*count);
+            }
             below = view.clone();
         }
         below

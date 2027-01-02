@@ -113,7 +113,17 @@ pub fn complete(component: &str) -> String {
 }
 
 fn join(component: &str, common: &str) -> String {
-    format!("{}\n{common}", component.trim_end())
+    let component = component.trim_end();
+    format!("{component}\n{}{common}", points(component))
+}
+
+/// What a component needs besides common.wgsl to draw its points, if it has any.
+fn points(component: &str) -> &'static str {
+    if component.contains("fn point(") {
+        include_str!("shaders/points.wgsl")
+    } else {
+        ""
+    }
 }
 
 /// Where a signal comes from. A slider can follow one of each.
@@ -436,8 +446,11 @@ impl Component {
             return format!("{}.wgsl: {error}", self.name);
         };
         let own = self.source.trim_end().lines().count();
-        if line > own {
-            format!("common.wgsl line {}: {message}", line - own)
+        let points = points(&self.source).lines().count();
+        if line > own + points {
+            format!("common.wgsl line {}: {message}", line - own - points)
+        } else if line > own {
+            format!("points.wgsl line {}: {message}", line - own)
         } else {
             format!("{}.wgsl line {line}: {message}", self.name)
         }
@@ -2019,6 +2032,20 @@ mod tests {
         );
         assert_eq!(c.locate("oops"), "cube.wgsl: oops");
         assert_eq!(complete(&c.source).lines().nth(own), COMMON.lines().next());
+
+        let c = Component::new("dots".into(), "// Dots (source)\nfn point(".into());
+        let whole = complete(&c.source);
+        for (i, line) in whole.lines().enumerate() {
+            let error = c.locate(&format!("line {}: oops", i + 1));
+            let (file, at) = error.split_once(".wgsl line ").unwrap();
+            let at: usize = at.trim_end_matches(": oops").parse().unwrap();
+            let source = match file {
+                "dots" => &c.source,
+                "points" => points(&c.source),
+                _ => COMMON,
+            };
+            assert_eq!(source.lines().nth(at - 1), Some(line), "{error}");
+        }
     }
 
     #[test]

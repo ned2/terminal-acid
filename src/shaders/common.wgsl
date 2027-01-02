@@ -15,6 +15,16 @@
 // under() at some other point, or in other colours. Fading in and out is done
 // here. before(p) is this component's own last frame, for trails.
 //
+// A component can also draw a great many small things, over what part() gives:
+//
+//   const POINTS: i32 = 9000;          how many
+//   fn point(i: i32) -> Point          where one is, as in points.wgsl
+//   fn shape(q: vec2f) -> f32          how much of it is at q, from 0 to 1
+//
+// `q` goes from -1 to 1, with x towards its front. Nothing is kept from one frame to
+// the next, so work out everything from `i` and the time. Ones without a size are
+// left out.
+//
 // Sliders look like this, and appear in the sidebar as soon as you save:
 //   glow: f32, // slider: Glow, 0 to 5, step 0.1, default 1
 //

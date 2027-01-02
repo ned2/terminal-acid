@@ -12,6 +12,39 @@ pub use layers::{Blend, Layer, MAX_FADES};
 const FEEDBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// Which parts of a shader to use, and for what kind of picture.
+struct Pass {
+    vertex: &'static str,
+    fragment: &'static str,
+    format: wgpu::TextureFormat,
+    /// Otherwise it replaces what was there.
+    blend: Option<wgpu::BlendState>,
+}
+
+/// Draws a component.
+const FEEDBACK: Pass = Pass {
+    vertex: "fullscreen",
+    fragment: "feedback",
+    format: FEEDBACK_FORMAT,
+    blend: None,
+};
+
+/// Draws the points of a component, over the rest of it.
+const POINTS: Pass = Pass {
+    vertex: "place",
+    fragment: "points",
+    format: FEEDBACK_FORMAT,
+    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+};
+
+/// Makes the finished picture ready for the screen.
+const DISPLAY: Pass = Pass {
+    vertex: "fullscreen",
+    fragment: "display",
+    format: OUTPUT_FORMAT,
+    blend: None,
+};
+
 /// Must match `Uniforms` in the WGSL.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -177,7 +210,7 @@ impl Renderer {
 fn make_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
         ty,
         count: None,
     };
@@ -279,16 +312,17 @@ fn picture(
 }
 
 /// Runs one full-screen pass.
-fn draw(
-    encoder: &mut wgpu::CommandEncoder,
+fn draw<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
     pipeline: &wgpu::RenderPipeline,
     bind: &wgpu::BindGroup,
     view: &wgpu::TextureView,
-) {
+) -> wgpu::RenderPass<'a> {
     let mut pass = clear(encoder, view);
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, bind, &[]);
     pass.draw(0..3, 0..1);
+    pass
 }
 
 /// Starts a pass on a black picture, and only blackens it if nothing is drawn.
@@ -315,8 +349,7 @@ fn compile(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     source: &str,
-    pass: &str,
-    format: wgpu::TextureFormat,
+    pass: &Pass,
 ) -> Result<wgpu::RenderPipeline, String> {
     // Without a scope, wgpu treats a shader error as fatal.
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -342,22 +375,30 @@ fn compile(
         immediate_size: 0,
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(pass),
+        label: Some(pass.fragment),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("fullscreen"),
+            entry_point: Some(pass.vertex),
             compilation_options: Default::default(),
             buffers: &[],
         },
-        primitive: Default::default(),
+        // A whole screen is one triangle, and a point is two.
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
         depth_stencil: None,
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some(pass),
+            entry_point: Some(pass.fragment),
             compilation_options: Default::default(),
-            targets: &[Some(format.into())],
+            targets: &[Some(wgpu::ColorTargetState {
+                format: pass.format,
+                blend: pass.blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
         }),
         multiview_mask: None,
         cache: None,
@@ -463,6 +504,66 @@ mod tests {
                 let at = frame(&mut r, 0.0);
                 assert!(at(0.8) > 150 && at(0.0) < 10, "{width} by {height}");
             }
+        }
+    }
+
+    /// Two points: one only shines, and the other also hides what is behind it.
+    const DOTS: &str = "struct Params { unused: f32 };
+const POINTS: i32 = 3;
+fn part(p: vec2f) -> vec3f { return vec3f(0.0, 0.5, 0.0); }
+fn point(i: i32) -> Point {
+    let size = select(0.3, 0.0, i == 2);
+    return Point(vec2f(f32(i) - 0.5, 0.0), vec2f(size, 0.0), size, vec3f(1.0, 0.0, 0.0), f32(i));
+}
+fn shape(q: vec2f) -> f32 { return 1.0; }";
+
+    #[test]
+    fn points_go_over_the_rest_and_fade_with_it() {
+        let mut r = Renderer::new(90, 30).unwrap();
+        r.load_component("dots", &crate::rack::complete(DOTS))
+            .unwrap();
+        let mut shown = |amount| {
+            let layer = Layer {
+                id: 1,
+                component: "dots",
+                amount,
+                phase: 0.0,
+                params: vec![0.0],
+            };
+            let u = Uniforms::new(r.size(), 0.0, 0.01, Levels::default(), 0.0);
+            let mut pixels = Vec::new();
+            r.frame_layers(&u, &Analyser::new(), &[layer], &mut pixels)
+                .unwrap();
+            // Red and green on the first, on the second, and beside them.
+            [-0.5f32, 0.5, 1.2].map(|x| {
+                let at = (15 * 90 + 45 + (x * 15.0) as usize) * 4;
+                let at = if x < 0.0 { (15 * 90 + 37) * 4 } else { at };
+                [pixels[at], pixels[at + 1]]
+            })
+        };
+        let [first, second, beside] = shown(1.0);
+        assert!(first[0] > 150 && first[1] > 100, "{first:?}");
+        assert!(second[0] > 150 && second[1] < 5, "{second:?}");
+        assert!(beside[0] < 5 && beside[1] > 100, "{beside:?}");
+        let [half, covered, _] = shown(0.3);
+        assert!(half[0] > 50 && half[0] < first[0] - 50, "{half:?}");
+        assert!(covered[1] > 20, "{covered:?}");
+        assert!(shown(0.0).iter().flatten().all(|c| *c < 5));
+    }
+
+    #[test]
+    fn broken_points_are_reported() {
+        let mut r = Renderer::new(16, 16).unwrap();
+        for (from, to, want) in [
+            ("const POINTS: i32 = 3;", "", "const POINTS"),
+            ("= 3;", "= 3000000;", "const POINTS"),
+            ("fn shape", "fn shade", "shape"),
+            ("vec2f(size, 0.0), size", "size", "line "),
+        ] {
+            assert!(DOTS.contains(from));
+            let broken = crate::rack::complete(&DOTS.replace(from, to));
+            let error = r.load_component("dots", &broken).unwrap_err();
+            assert!(error.contains(want) && !error.contains('\n'), "{error}");
         }
     }
 
