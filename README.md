@@ -87,13 +87,16 @@ change again before it has gone.
 
 ## The music
 
-Two things listen to the music, and they don't affect each other:
+Two things listen to the music:
 
 - **Signals** move sliders. A signal is a number from 0 to 1: how much bass, mid or
   treble there is, a jump on every `beat`, `hit` (like `beat`, but only as high as the
   beat was hard), or a `drop`. What follows what is part of the patch.
-- **Triggers** change the patch, in auto mode. They are the same for every patch,
-  and how you set them never changes how a patch looks.
+- **Triggers** change the patch, in auto mode. They are the same for every patch.
+
+How you set the triggers doesn't change the signals, with one exception: **Break**
+decides what counts as a drop for both. So it also changes when the `drop` signal
+jumps and when components react to a drop, even with the trigger or auto mode off.
 
 **Clocks** move sliders as well, but steadily. `pulse` swells on each beat of the tempo,
 and `bar` once in four beats, though it can't tell which of them is the first. `wave`

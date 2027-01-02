@@ -1,6 +1,7 @@
 //! Auto mode: changes the patch by itself, as if `g` or `m` had been pressed.
 //! Triggers pick the moment. They only ever change the patch: what the sliders
-//! follow is the signals, which don't care how the triggers are set.
+//! follow is the signals, which don't care how the triggers are set. Only the break
+//! is for both, so that there is one answer to what a drop is.
 
 use super::ideas::Wish;
 use super::{AUTO, Knob, Rack};
