@@ -33,7 +33,7 @@ use patches::{Answer, Entry, Store};
 pub use sidebar::WIDTH;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
-const BUILT_IN: [(&str, &str); 29] = [
+const BUILT_IN: [(&str, &str); 30] = [
     ("waveform", include_str!("shaders/components/waveform.wgsl")),
     (
         "equaliser",
@@ -84,6 +84,7 @@ const BUILT_IN: [(&str, &str); 29] = [
     ),
     ("shaft", include_str!("shaders/components/shaft.wgsl")),
     ("twist", include_str!("shaders/components/twist.wgsl")),
+    ("hologram", include_str!("shaders/components/hologram.wgsl")),
     ("trails", include_str!("shaders/components/trails.wgsl")),
     ("colour", include_str!("shaders/components/colour.wgsl")),
     ("edges", include_str!("shaders/components/edges.wgsl")),
