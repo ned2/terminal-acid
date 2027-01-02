@@ -680,7 +680,7 @@ impl Rack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crate::input::{KeyCode, KeyEvent, KeyModifiers};
 
     /// A folder that is deleted afterwards.
     struct Folder(PathBuf);

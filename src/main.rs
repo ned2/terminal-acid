@@ -3,8 +3,10 @@ mod beat;
 mod config;
 mod convert;
 mod drops;
+mod events;
 mod help;
 mod hits;
+mod input;
 mod log;
 mod marks;
 mod patch;
@@ -26,10 +28,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use crossterm::event::{self, Event, MouseButton, MouseEventKind};
+use crossterm::event::{self, Event};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use audio::{Analyser, BUFFER, Capture, Source};
+use input::{KeyEvent, Mouse, MouseButton};
 use log::Log;
 use marks::Notes;
 use rack::Rack;
@@ -233,51 +236,19 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     break;
                 }
             }
-            let mut event = event::read()?;
-            // A click on a button is the same as its key, but isn't typed into a name.
-            if let Event::Mouse(mouse) = event
-                && mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                && !view.typing(rack)
-                && let Some(key) = screen.button(mouse.column, mouse.row)
-            {
-                event = Event::Key(key.into());
-            }
-            match event {
-                Event::Key(key) => {
-                    match view.key(key, rack, screen.room(), analyser.beats.notes.is_some()) {
-                        Action::Nothing => {}
-                        Action::Quit => quit = true,
-                        Action::Mark => analyser.beats.notes.iter_mut().for_each(Notes::mark),
-                        Action::SwitchInput => {
-                            let source = if capture.source == Source::Mic {
-                                Source::System
-                            } else {
-                                Source::Mic
-                            };
-                            capture = Capture::start(source);
-                            log.input(source);
-                            // The two sources differ hugely in level, so start afresh.
-                            let gain = analyser.gain;
-                            let mut notes = analyser.beats.notes.take();
-                            if let Some(notes) = &mut notes {
-                                notes.start();
-                            }
-                            analyser = Analyser::new();
-                            analyser.beats.notes = notes;
-                            analyser.gain = gain;
-                        }
-                        Action::Louder => {
-                            analyser.gain = rack.config.sensitivity.louder(analyser.gain);
-                        }
-                        Action::Quieter => {
-                            analyser.gain = rack.config.sensitivity.quieter(analyser.gain);
-                        }
+            let mut pressed = None;
+            match event::read()? {
+                Event::Key(key) => pressed = events::key(key),
+                Event::Mouse(event) => {
+                    let mouse = events::mouse(event.kind);
+                    // A click on a button is the same as its key, but isn't typed into a
+                    // name.
+                    if mouse == Some(Mouse::Down(MouseButton::Left)) && !view.typing(rack) {
+                        pressed = screen.button(event.column, event.row).map(KeyEvent::from);
                     }
-                }
-                Event::Mouse(mouse) => {
-                    if view.controls() {
-                        let x = mouse.column as i32 - (screen.cols as i32 - rack::WIDTH as i32);
-                        rack.mouse(mouse, x, screen.picture_rows());
+                    if let Some(mouse) = mouse.filter(|_| pressed.is_none() && view.controls()) {
+                        let x = event.column as i32 - (screen.cols as i32 - rack::WIDTH as i32);
+                        rack.mouse(mouse, x, event.row, screen.picture_rows());
                     }
                 }
                 Event::Resize(..) => {
@@ -286,6 +257,37 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     resized = true;
                 }
                 _ => {}
+            }
+            if let Some(key) = pressed {
+                match view.key(key, rack, screen.room(), analyser.beats.notes.is_some()) {
+                    Action::Nothing => {}
+                    Action::Quit => quit = true,
+                    Action::Mark => analyser.beats.notes.iter_mut().for_each(Notes::mark),
+                    Action::SwitchInput => {
+                        let source = if capture.source == Source::Mic {
+                            Source::System
+                        } else {
+                            Source::Mic
+                        };
+                        capture = Capture::start(source);
+                        log.input(source);
+                        // The two sources differ hugely in level, so start afresh.
+                        let gain = analyser.gain;
+                        let mut notes = analyser.beats.notes.take();
+                        if let Some(notes) = &mut notes {
+                            notes.start();
+                        }
+                        analyser = Analyser::new();
+                        analyser.beats.notes = notes;
+                        analyser.gain = gain;
+                    }
+                    Action::Louder => {
+                        analyser.gain = rack.config.sensitivity.louder(analyser.gain);
+                    }
+                    Action::Quieter => {
+                        analyser.gain = rack.config.sensitivity.quieter(analyser.gain);
+                    }
+                }
             }
         }
 

@@ -17,9 +17,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use crate::audio::Levels;
+use crate::input::{KeyCode, KeyEvent};
 use crate::patch::{Setting, tidy};
 use crate::render::{Blend, Layer, Renderer};
 use crate::settings::{Pace, Settings, Strengths};
@@ -1355,13 +1354,8 @@ impl Rack {
         }
         let knobs = self.knobs();
         // Some terminals keep one of them for themselves.
-        let either = KeyModifiers::SHIFT | KeyModifiers::ALT;
-        let shift = key.modifiers.intersects(either);
-        let faster = if key.modifiers.contains(KeyModifiers::CONTROL) {
-            5.0
-        } else {
-            1.0
-        };
+        let shift = key.modifiers.shift || key.modifiers.alt;
+        let faster = if key.modifiers.control { 5.0 } else { 1.0 };
         match key.code {
             KeyCode::Char('a') => {
                 let first = self.choices(self.in_sources()).first().copied();
@@ -1517,12 +1511,8 @@ impl Rack {
         };
         let was_sure = std::mem::take(sure);
         match key.code {
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
-            KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
+            KeyCode::Char('u') if key.modifiers.control => text.clear(),
+            KeyCode::Char(c) if !key.modifiers.control && !key.modifiers.alt => {
                 if text.chars().count() < patches::MAX_NAME {
                     text.push(c);
                 }
@@ -1622,6 +1612,7 @@ impl Rack {
 mod tests {
     use super::patches::patch_of;
     use super::*;
+    use crate::input::KeyModifiers;
 
     fn press(r: &mut Rack, code: KeyCode) {
         let key = KeyEvent::new(code, KeyModifiers::NONE);

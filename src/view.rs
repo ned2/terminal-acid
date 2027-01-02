@@ -1,9 +1,8 @@
 //! What is on the screen besides the picture, and what every key does about it.
 //! Nothing here touches the terminal, so that all of it can be tested.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-
 use crate::help::{self, Panel};
+use crate::input::{KeyCode, KeyEvent};
 use crate::rack::{Rack, WIDTH};
 
 /// The least that is left for the picture beside the controls.
@@ -85,8 +84,7 @@ impl View {
     pub fn key(&mut self, key: KeyEvent, rack: &mut Rack, room: Room, marking: bool) -> Action {
         let typing = self.typing(rack);
         match key.code {
-            _ if key.kind == KeyEventKind::Release => {}
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('c') if key.modifiers.control => {
                 return Action::Quit;
             }
             // These two even in the gallery, but not while typing a name.
@@ -196,6 +194,7 @@ fn has_room(room: Room) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::KeyModifiers;
 
     const WIDE: Room = Room {
         cols: 200,
@@ -469,17 +468,6 @@ mod tests {
         });
         t.keys("t");
         assert!(!t.view.timeline && t.rack.news() == Some(NEEDS_KITTY));
-    }
-
-    #[test]
-    fn letting_go_of_a_key_does_nothing() {
-        let mut t = Test::new(WIDE);
-        for code in [ESC, F11, KeyCode::Char('q'), KeyCode::Char('e')] {
-            let mut key = KeyEvent::from(code);
-            key.kind = KeyEventKind::Release;
-            assert_eq!(t.event(key), Action::Nothing);
-        }
-        assert_eq!(t.on(), (false, false, false));
     }
 
     #[test]

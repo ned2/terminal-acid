@@ -421,7 +421,7 @@ fn work(jobs: &Receiver<Job>, verdicts: &Sender<(u64, bool)>, latest: &AtomicU64
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crate::input::{KeyCode, KeyEvent, KeyModifiers};
 
     fn rack(names: &str) -> Rack {
         let mut renderer = Renderer::new(64, 36).unwrap();

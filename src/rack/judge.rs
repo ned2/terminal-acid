@@ -113,7 +113,7 @@ mod tests {
     use super::super::patches::{Store, patch_of};
     use super::*;
     use crate::audio::Levels;
-    use crossterm::event::{KeyCode, KeyEvent};
+    use crate::input::{KeyCode, KeyEvent};
 
     /// A rack with a folder, which is deleted afterwards.
     struct Test(Rack, PathBuf);

@@ -672,7 +672,7 @@ fn turns(values: &[f32], step: f32) -> Vec<i8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crate::input::{KeyCode, KeyEvent, KeyModifiers};
 
     /// What is wrong with a patch, from a glimpse of it.
     fn judge(renderer: &mut Renderer, slots: &[Slot]) -> Option<Dud> {

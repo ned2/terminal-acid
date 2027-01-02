@@ -1,9 +1,8 @@
 //! Draws the rack's sidebar and handles the mouse in it.
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-
 use super::auto::MODES;
 use super::{AUTO, Entry, Kind, Knob, Menu, Rack, THRESHOLD};
+use crate::input::{Mouse, MouseButton};
 use crate::settings::DOES;
 use crate::timeline::{MARKS, Mark};
 
@@ -379,26 +378,26 @@ impl Rack {
         line
     }
 
-    /// Handles the mouse. `x` is relative to the sidebar.
-    pub fn mouse(&mut self, event: MouseEvent, x: i32, rows: u16) {
-        match event.kind {
-            MouseEventKind::Drag(MouseButton::Left) => {
+    /// Handles the mouse. `x` is relative to the sidebar, which has so many `rows`.
+    pub fn mouse(&mut self, mouse: Mouse, x: i32, y: u16, rows: u16) {
+        match mouse {
+            Mouse::Drag => {
                 if let Some(i) = self.dragging {
                     self.slide(i, x);
                 }
                 return;
             }
-            MouseEventKind::Up(_) => {
+            Mouse::Up => {
                 self.dragging = None;
                 return;
             }
             _ => {}
         }
-        let row = self.rows(rows).get(event.row as usize).copied();
+        let row = self.rows(rows).get(y as usize).copied();
         let Some(row) = row.filter(|_| x >= 0) else {
             return;
         };
-        let left = event.kind == MouseEventKind::Down(MouseButton::Left);
+        let left = mouse == Mouse::Down(MouseButton::Left);
         // The column, and where in it.
         let (side, inner) = (x as usize / HALF, x % HALF as i32);
         let one = |two: [Option<usize>; 2]| two.get(side).copied().flatten();
@@ -409,7 +408,7 @@ impl Rack {
                     self.close_menu();
                     self.go_to(Some(i));
                 }
-                Some(i) if event.kind == MouseEventKind::Down(MouseButton::Right) => self.lock(i),
+                Some(i) if mouse == Mouse::Down(MouseButton::Right) => self.lock(i),
                 _ => {}
             },
             Row::Triggers if left => {
@@ -428,9 +427,9 @@ impl Rack {
             Row::Patch(_) => {
                 let last = self.entries.len() - 1;
                 if let Menu::Patches { at, deleting } = &mut self.menu {
-                    match event.kind {
-                        MouseEventKind::ScrollUp => *at = at.saturating_sub(1),
-                        MouseEventKind::ScrollDown => *at = (*at + 1).min(last),
+                    match mouse {
+                        Mouse::ScrollUp => *at = at.saturating_sub(1),
+                        Mouse::ScrollDown => *at = (*at + 1).min(last),
                         _ => return,
                     }
                     *deleting = false;
@@ -439,7 +438,7 @@ impl Rack {
             Row::Knob(i) => {
                 let start = self.track_start(i) as i32;
                 let track = start - 1..=start + TRACK as i32;
-                let selected = std::mem::replace(&mut self.knob, i);
+                self.knob = i;
                 // In the columns for it, everything is about what it follows.
                 let follows = match x as usize {
                     _ if !self.can_follow() => None,
@@ -447,36 +446,31 @@ impl Rack {
                     TAG_START.. => Some(Kind::Clock),
                     _ => None,
                 };
-                if event.kind != MouseEventKind::Moved {
-                    self.picking = None;
-                    self.message.clear();
-                }
-                match event.kind {
-                    MouseEventKind::Down(MouseButton::Left) if let Some(kind) = follows => {
+                self.picking = None;
+                self.message.clear();
+                match mouse {
+                    Mouse::Down(MouseButton::Left) if let Some(kind) = follows => {
                         self.connect_selected(kind);
                     }
-                    MouseEventKind::Down(MouseButton::Right) if let Some(kind) = follows => {
+                    Mouse::Down(MouseButton::Right) if let Some(kind) = follows => {
                         let usual = self.config.connect;
                         self.by_hand(i, |k| k.disconnect(kind, usual));
                     }
-                    MouseEventKind::ScrollUp if let Some(kind) = follows => {
+                    Mouse::ScrollUp if let Some(kind) = follows => {
                         self.by_hand(i, |k| k.deepen(kind, 0.1));
                     }
-                    MouseEventKind::ScrollDown if let Some(kind) = follows => {
+                    Mouse::ScrollDown if let Some(kind) = follows => {
                         self.by_hand(i, |k| k.deepen(kind, -0.1));
                     }
-                    MouseEventKind::Down(MouseButton::Left) if track.contains(&x) => {
+                    Mouse::Down(MouseButton::Left) if track.contains(&x) => {
                         self.dragging = Some(i);
                         self.slide(i, x);
                     }
-                    MouseEventKind::Down(MouseButton::Left) => {}
-                    MouseEventKind::Down(MouseButton::Right) => self.reset(),
-                    MouseEventKind::ScrollUp => self.nudge(1.0),
-                    MouseEventKind::ScrollDown => self.nudge(-1.0),
-                    _ => {
-                        self.knob = selected; // just passing over
-                        return;
-                    }
+                    Mouse::Down(MouseButton::Left) => {}
+                    Mouse::Down(MouseButton::Right) => self.reset(),
+                    Mouse::ScrollUp => self.nudge(1.0),
+                    Mouse::ScrollDown => self.nudge(-1.0),
+                    Mouse::Drag | Mouse::Up => {} // see above
                 }
                 self.select_knob(i);
             }
@@ -648,7 +642,7 @@ fn draw_knob(
 mod tests {
     use super::super::{Link, Signal};
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crate::input::{KeyCode, KeyEvent, KeyModifiers};
 
     fn rack() -> Rack {
         let mut r = Rack::fixed();
@@ -658,17 +652,8 @@ mod tests {
         r
     }
 
-    fn mouse(r: &mut Rack, kind: MouseEventKind, x: i32, row: u16) {
-        r.mouse(
-            MouseEvent {
-                kind,
-                column: 0,
-                row,
-                modifiers: KeyModifiers::NONE,
-            },
-            x,
-            40,
-        );
+    fn mouse(r: &mut Rack, kind: Mouse, x: i32, row: u16) {
+        r.mouse(kind, x, row, 40);
     }
 
     /// What is on screen, without colour codes.
@@ -889,15 +874,15 @@ mod tests {
         let (row, first, count) = shown(&r);
         assert!(first == 0 && count > 20);
         for _ in 0..count {
-            mouse(&mut r, MouseEventKind::ScrollDown, 9, row);
+            mouse(&mut r, Mouse::ScrollDown, 9, row);
         }
         assert_eq!((at(&r), shown(&r).1), (count, 1));
         for _ in 0..5 {
-            mouse(&mut r, MouseEventKind::ScrollUp, 9, row);
+            mouse(&mut r, Mouse::ScrollUp, 9, row);
         }
         assert_eq!((at(&r), shown(&r).1), (count - 5, 1));
         for _ in 0..99 {
-            mouse(&mut r, MouseEventKind::ScrollDown, 9, row);
+            mouse(&mut r, Mouse::ScrollDown, 9, row);
         }
         assert_eq!((at(&r), shown(&r).1), (39, 40 - count));
     }
@@ -905,8 +890,8 @@ mod tests {
     #[test]
     fn mouse_switches_drags_and_connects() {
         let mut r = rack();
-        let left = MouseEventKind::Down(MouseButton::Left);
-        let right = MouseEventKind::Down(MouseButton::Right);
+        let left = Mouse::Down(MouseButton::Left);
+        let right = Mouse::Down(MouseButton::Right);
         let other = HALF as i32;
         mouse(&mut r, left, other + 1, 2); // the kaleidoscope's light
         assert!(r.slots[2].on && r.selected == 2);
@@ -922,9 +907,9 @@ mod tests {
         // Title, column names, two rows, the triggers, heading, amount, then the
         // cube's own sliders.
         mouse(&mut r, left, TRACK_START as i32, 8);
-        mouse(&mut r, MouseEventKind::Drag(MouseButton::Left), 500, 20);
+        mouse(&mut r, Mouse::Drag, 500, 20);
         assert_eq!(r.slots[1].knobs[1].param.value, 2.0);
-        mouse(&mut r, MouseEventKind::Up(MouseButton::Left), 500, 20);
+        mouse(&mut r, Mouse::Up, 500, 20);
         let (clock, heard) = (TAG_START as i32 + 1, HEARD_START as i32);
         let follows = |r: &Rack| {
             let links = r.slots[1].knobs[2]
@@ -937,15 +922,15 @@ mod tests {
         mouse(&mut r, left, clock, 9);
         mouse(&mut r, left, clock, 9);
         assert!(text(&r.draw(40)[39]).contains("pulse‹bar›wave slow none"));
-        mouse(&mut r, MouseEventKind::ScrollUp, clock, 9);
-        mouse(&mut r, MouseEventKind::ScrollDown, heard, 9);
+        mouse(&mut r, Mouse::ScrollUp, clock, 9);
+        mouse(&mut r, Mouse::ScrollDown, heard, 9);
         let both = (Some((Signal::Bar, 0.3)), Some((Signal::Bass, 0.4)));
         assert_eq!(follows(&r), both);
         assert!(text(&r.draw(40)[39]).contains("bar +0.3 <>  bass +0.4 ,."));
         mouse(&mut r, right, heard, 9);
         assert_eq!(follows(&r), (both.0, None));
         // Nothing to make stronger or to stop, so the slider is left alone too.
-        mouse(&mut r, MouseEventKind::ScrollUp, heard, 9);
+        mouse(&mut r, Mouse::ScrollUp, heard, 9);
         mouse(&mut r, right, heard, 9);
         assert_eq!(follows(&r), (both.0, None));
         mouse(&mut r, right, 5, 9);

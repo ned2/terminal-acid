@@ -294,10 +294,10 @@ impl Rack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::{KeyCode, KeyEvent, KeyModifiers};
     use crate::rack::patches::Store;
     use crate::rack::patches::{patch_of, to_text};
     use crate::render::Renderer;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     const DT: f32 = 0.05;
     const BEAT: usize = 2;

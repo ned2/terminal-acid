@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crate::input::{KeyCode, KeyEvent};
 
 use super::patches::Answer;
 use super::{Rack, Slot};
@@ -268,7 +268,7 @@ mod tests {
     use super::super::patches::Store;
     use super::super::patches::patch_of;
     use super::*;
-    use crossterm::event::KeyModifiers;
+    use crate::input::KeyModifiers;
 
     #[test]
     fn keeping_passing_undoing_and_opening() {
