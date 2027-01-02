@@ -1,16 +1,14 @@
 //! Saving and loading the rack, in the format that `crate::patch` describes.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::io;
-use std::path::PathBuf;
 
 use super::evolve::Moment;
 use super::judge::playing;
-use super::{Knob, MAX_SLOTS, Menu, Rack, Slot, gallery};
-use crate::config::write;
+use super::{Knob, MAX_SLOTS, Menu, Rack, Slot};
 use crate::patch::{Part, Patch, Setting, began_as};
 use crate::slider::Param;
+use crate::storage::Storage;
 
 /// Auto mode always starts switched on, however it was left.
 const NOT_KEPT: &str = "auto";
@@ -28,12 +26,12 @@ pub enum Answer {
 }
 
 impl Answer {
-    const ALL: [Self; 3] = [Self::Yes, Self::No, Self::Unpleasant];
+    pub const ALL: [Self; 3] = [Self::Yes, Self::No, Self::Unpleasant];
 }
 
-/// Where patches are kept.
+/// Where everything is kept.
 pub struct Store {
-    folder: PathBuf,
+    pub files: Box<dyn Storage>,
 }
 
 /// Something in the list of patches.
@@ -59,59 +57,73 @@ impl Entry {
 }
 
 impl Store {
-    pub fn new(folder: PathBuf) -> Self {
-        Self { folder }
+    pub fn new(files: impl Storage + 'static) -> Self {
+        let files = Box::new(files);
+        Self { files }
     }
 
-    pub fn patch(&self, name: &str) -> PathBuf {
-        self.folder.join("patches").join(format!("{name}.toml"))
+    pub fn patch(&self, name: &str) -> String {
+        format!("patches/{name}.toml")
     }
 
     /// A safety copy of the rack while the program runs...
-    pub fn session(&self) -> PathBuf {
-        self.folder.join("state/session.toml")
+    pub fn session(&self) -> &'static str {
+        "state/session.toml"
     }
 
     /// ...and the one from before, once there is a new one.
-    pub fn last_session(&self) -> PathBuf {
-        self.folder.join("state/last-session.toml")
+    pub fn last_session(&self) -> &'static str {
+        "state/last-session.toml"
     }
 
-    fn settings(&self) -> PathBuf {
-        self.folder.join("params.txt")
+    fn settings(&self) -> &'static str {
+        "params.txt"
     }
 
     /// Where a sweep leaves the patches it found.
-    pub fn gallery(&self) -> PathBuf {
-        self.folder.join("gallery")
+    pub fn gallery(&self) -> &'static str {
+        "gallery"
     }
 
     /// Where the patches that got this answer are remembered, whatever becomes of
     /// them.
-    pub fn answers(&self, answer: Answer) -> PathBuf {
+    pub fn answers(&self, answer: Answer) -> String {
         let answer = match answer {
             Answer::Yes => "yes",
             Answer::No => "no",
             Answer::Unpleasant => "unpleasant",
         };
-        self.folder.join("answers").join(answer)
+        format!("answers/{answer}")
     }
 
     /// Remembers an answer, and returns its file.
-    pub fn answer(&self, answer: Answer, patch: &str) -> io::Result<PathBuf> {
+    pub fn answer(&self, answer: Answer, patch: &str) -> io::Result<String> {
         let folder = self.answers(answer);
-        let last = gallery::files(&folder).last().map_or(0, |(n, _)| *n);
-        let file = folder.join(format!("{:04}.toml", last + 1));
-        write(&file, patch)?;
+        let last = self.numbered(&folder).last().map_or(0, |(n, _)| *n);
+        let file = numbered(&folder, last + 1);
+        self.files.write(&file, patch)?;
         Ok(file)
+    }
+
+    /// The patches in a folder whose names are numbers, in order.
+    pub fn numbered(&self, folder: &str) -> Vec<(usize, String)> {
+        let names = self.files.list(folder).into_iter();
+        let mut files: Vec<(usize, String)> = names
+            .filter_map(|name| {
+                let number = name.strip_suffix(".toml")?.parse().ok()?;
+                Some((number, format!("{folder}/{name}")))
+            })
+            .collect();
+        files.sort();
+        files
     }
 
     /// Everything you have judged, and everything you saved, as text.
     pub fn judged(&self) -> BTreeSet<String> {
-        let answers = Answer::ALL.map(|a| gallery::files(&self.answers(a)));
+        let answers = Answer::ALL.map(|a| self.numbered(&self.answers(a)));
         let answers = answers.into_iter().flatten();
         answers
-            .filter_map(|(_, file)| fs::read_to_string(file).ok())
+            .filter_map(|(_, file)| self.files.read(&file).ok())
             .chain(self.saved())
             .collect()
     }
@@ -120,7 +132,7 @@ impl Store {
     pub fn saved(&self) -> Vec<String> {
         let names = self.names().into_iter();
         names
-            .filter_map(|n| fs::read_to_string(self.patch(&n)).ok())
+            .filter_map(|n| self.files.read(&self.patch(&n)).ok())
             .collect()
     }
 
@@ -128,22 +140,24 @@ impl Store {
     pub fn free_name(&self, name: &str) -> String {
         std::iter::once(name.to_owned())
             .chain((2..).map(|i| format!("{name} ({i})")))
-            .find(|n| !self.patch(n).exists())
+            .find(|n| !self.files.exists(&self.patch(n)))
             .expect("there is always another number")
     }
 
     fn names(&self) -> Vec<String> {
-        let files = fs::read_dir(self.folder.join("patches"))
-            .into_iter()
-            .flatten()
-            .flatten();
+        let files = self.files.list("patches").into_iter();
         let mut names: Vec<String> = files
-            .filter_map(|f| Some(f.file_name().to_str()?.strip_suffix(".toml")?.to_owned()))
+            .filter_map(|f| Some(f.strip_suffix(".toml")?.to_owned()))
             .filter(|n| check_name(n).is_ok())
             .collect();
         names.sort_by_key(|n| n.to_lowercase());
         names
     }
+}
+
+/// The name of a patch in a folder where they have numbers.
+pub fn numbered(folder: &str, number: usize) -> String {
+    format!("{folder}/{number:04}.toml")
 }
 
 /// Names become file names, so some characters can't be used.
@@ -264,7 +278,8 @@ impl Rack {
 
     /// How a patch is saved, written as the rack would be if it were the same.
     fn saved_text(&mut self, patch: &str) -> Option<String> {
-        let text = fs::read_to_string(self.store.as_ref()?.patch(patch)).ok()?;
+        let store = self.store.as_ref()?;
+        let text = store.files.read(&store.patch(patch)).ok()?;
         self.aside(|r| {
             r.apply(&text).ok()?;
             Some(r.to_text())
@@ -326,7 +341,7 @@ impl Rack {
             None => self.starter(),
             Some(what) => {
                 let store = self.store.as_ref().filter(|_| check_name(what).is_ok());
-                let saved = store.and_then(|s| fs::read_to_string(s.patch(what)).ok());
+                let saved = store.and_then(|s| s.files.read(&s.patch(what)).ok());
                 match saved {
                     Some(text) => {
                         self.apply(&text)?;
@@ -387,19 +402,20 @@ impl Rack {
             return Ok(());
         };
         let session = store.session();
-        if !self.has_session && session.exists() {
-            fs::rename(&session, store.last_session())?;
+        if !self.has_session && store.files.exists(session) {
+            store.files.rename(session, store.last_session())?;
         }
-        write(&session, text)?;
+        store.files.write(session, text)?;
         self.has_session = true;
         Ok(())
     }
 
     /// The copy from the last session, if there is one.
-    fn last_session(&self) -> Option<PathBuf> {
+    fn last_session(&self) -> Option<&'static str> {
         let store = self.store.as_ref()?;
-        let session = Some(store.session()).filter(|f| !self.has_session && f.exists());
-        session.or(Some(store.last_session()).filter(|f| f.exists()))
+        let exists = |f: &&str| store.files.exists(f);
+        let session = Some(store.session()).filter(|f| !self.has_session && exists(f));
+        session.or(Some(store.last_session()).filter(exists))
     }
 
     /// Leaves it to the next `poll`, so that what goes wrong isn't hidden behind
@@ -411,10 +427,8 @@ impl Rack {
 
     /// The sliders that aren't part of a patch.
     fn load_settings(&mut self) {
-        let text = self
-            .store
-            .as_ref()
-            .map(|s| fs::read_to_string(s.settings()));
+        let store = self.store.as_ref();
+        let text = store.map(|s| s.files.read(s.settings()));
         let text = text.and_then(Result::ok).unwrap_or_default();
         let settings = text.lines().filter_map(|l| {
             let (name, value) = l.split_once('=')?;
@@ -469,7 +483,7 @@ impl Rack {
             let lines = settings.iter().map(|(k, v)| format!("{k} = {v}\n"));
             let text: String = lines.collect();
             if let Some(store) = &self.store {
-                write(&store.settings(), &text)?;
+                store.files.write(store.settings(), &text)?;
             }
             self.settings = settings;
         }
@@ -483,7 +497,8 @@ impl Rack {
             return Err("nothing to save: it is empty".into());
         }
         let new = !self.patch_exists(name);
-        write(&store.patch(name), &text).map_err(|e| format!("could not save: {e}"))?;
+        let saved = store.files.write(&store.patch(name), &text);
+        saved.map_err(|e| format!("could not save: {e}"))?;
         let playing = playing(&self.slots);
         if new && !playing.is_empty() {
             // It is saved, so it is no disaster if this fails.
@@ -501,7 +516,8 @@ impl Rack {
     }
 
     pub(super) fn patch_exists(&self, name: &str) -> bool {
-        self.store.as_ref().is_some_and(|s| s.patch(name).exists())
+        let store = self.store.as_ref();
+        store.is_some_and(|s| s.files.exists(&s.patch(name)))
     }
 
     pub(super) fn load_entry(&mut self, entry: &Entry) -> Result<(), String> {
@@ -524,11 +540,12 @@ impl Rack {
         Ok(match entry {
             Entry::Saved(name) => {
                 let store = self.store.as_ref().ok_or_else(gone)?;
-                (fs::read_to_string(store.patch(name))?, Some(name.clone()))
+                (store.files.read(&store.patch(name))?, Some(name.clone()))
             }
             Entry::Previous => self.previous.clone().ok_or_else(gone)?,
             Entry::Session => {
-                let text = fs::read_to_string(self.last_session().ok_or_else(gone)?)?;
+                let store = self.store.as_ref().ok_or_else(gone)?;
+                let text = store.files.read(self.last_session().ok_or_else(gone)?)?;
                 let patch = Patch::read(&text).ok().and_then(|p| p.began_as);
                 (text, patch)
             }
@@ -575,7 +592,8 @@ impl Rack {
     /// Changes to this patch, but for what is locked now. Fails if there would be
     /// nothing to see.
     fn bring_in(&mut self, name: &str) -> Option<()> {
-        let text = fs::read_to_string(self.store.as_ref()?.patch(name)).ok()?;
+        let store = self.store.as_ref()?;
+        let text = store.files.read(&store.patch(name)).ok()?;
         let (mut slots, missing) = self.read_patch(&text).ok()?;
         if !slots.iter().any(|s| s.on) {
             return None;
@@ -610,8 +628,8 @@ impl Rack {
 
     pub(super) fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
         let store = self.store.as_ref().ok_or("no home folder")?;
-        fs::rename(store.patch(from), store.patch(to))
-            .map_err(|e| format!("could not rename: {e}"))?;
+        let renamed = store.files.rename(&store.patch(from), &store.patch(to));
+        renamed.map_err(|e| format!("could not rename: {e}"))?;
         if self.patch.as_deref() == Some(from) {
             self.patch = Some(to.to_owned());
         }
@@ -620,7 +638,8 @@ impl Rack {
 
     pub(super) fn delete(&mut self, name: &str) -> Result<(), String> {
         let store = self.store.as_ref().ok_or("no home folder")?;
-        fs::remove_file(store.patch(name)).map_err(|e| format!("could not delete: {e}"))?;
+        let deleted = store.files.remove(&store.patch(name));
+        deleted.map_err(|e| format!("could not delete: {e}"))?;
         if self.patch.as_deref() == Some(name) {
             self.patch = None;
             self.saved = None;
@@ -681,6 +700,9 @@ impl Rack {
 mod tests {
     use super::*;
     use crate::input::{KeyCode, KeyEvent, KeyModifiers};
+    use crate::storage;
+    use std::fs;
+    use std::path::PathBuf;
 
     /// A folder that is deleted afterwards.
     struct Folder(PathBuf);
@@ -692,7 +714,7 @@ mod tests {
 
         fn rack(&self, what: Option<&str>) -> Rack {
             let mut r = Rack::fixed();
-            r.store = Some(Store::new(self.0.clone()));
+            r.store = Some(Store::new(storage::Folder(self.0.clone())));
             r.start(what).unwrap();
             r
         }
@@ -1022,7 +1044,7 @@ mod tests {
         let folder = Folder::new("empty");
         let mut r = folder.rack(Some("cube"));
         r.save("mine").unwrap();
-        let file = r.store.as_ref().unwrap().patch("mine");
+        let file = folder.0.join("patches/mine.toml");
         let before = fs::read(&file).unwrap();
         press(&mut r, "\x7f"); // still fading out
         assert!(r.save("mine").is_err() && r.save("other").is_err());
@@ -1078,7 +1100,7 @@ mod tests {
             let mut r = Rack::fixed();
             let mine = super::super::Component::new("mine".into(), source.into(), spec.into());
             r.components.push(mine);
-            r.store = Some(Store::new(folder.0.clone()));
+            r.store = Some(Store::new(storage::Folder(folder.0.clone())));
             r.start(what).unwrap();
             r
         };

@@ -1,8 +1,6 @@
 //! Saying no to a patch while it plays, which also gets rid of it. The gallery
 //! has its own way, as there is always another picture there.
 
-use std::fs;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::ideas::Wish;
@@ -15,7 +13,7 @@ const SHOWN: Duration = Duration::from_secs(3);
 pub struct Disliked {
     patch: String,
     /// Where that is remembered, if it could be.
-    file: Option<PathBuf>,
+    file: Option<String>,
 }
 
 /// What can be seen of a patch, as text, the same as a sweep would write it.
@@ -100,8 +98,9 @@ impl Rack {
         let Some(i) = self.disliked.iter().position(|d| d.patch == patch) else {
             return false;
         };
-        if let Some(file) = self.disliked.swap_remove(i).file {
-            let _ = fs::remove_file(file);
+        let file = self.disliked.swap_remove(i).file;
+        if let (Some(file), Some(store)) = (file, &self.store) {
+            let _ = store.files.remove(&file);
         }
         true
     }
@@ -109,11 +108,13 @@ impl Rack {
 
 #[cfg(test)]
 mod tests {
-    use super::super::gallery::files;
     use super::super::patches::{Store, patch_of};
     use super::*;
     use crate::audio::Levels;
     use crate::input::{KeyCode, KeyEvent};
+    use crate::storage::Folder;
+    use std::fs;
+    use std::path::PathBuf;
 
     /// A rack with a folder, which is deleted afterwards.
     struct Test(Rack, PathBuf);
@@ -125,7 +126,7 @@ mod tests {
             let _ = fs::remove_dir_all(&folder);
             let mut r = Rack::fixed();
             r.compile(&mut crate::render::Renderer::new(16, 16).unwrap());
-            r.store = Some(Store::new(folder.clone()));
+            r.store = Some(Store::new(Folder(folder.clone())));
             r.apply(&patch_of("orb")).unwrap();
             Self(r, folder)
         }
@@ -154,8 +155,8 @@ mod tests {
 
         /// How many yeses, nos and unpleasant ones there are.
         fn answers(&self) -> [usize; 3] {
-            let folder = self.1.join("answers");
-            ["yes", "no", "unpleasant"].map(|a| files(&folder.join(a)).len())
+            let store = self.0.store.as_ref().unwrap();
+            Answer::ALL.map(|a| store.numbered(&store.answers(a)).len())
         }
     }
 

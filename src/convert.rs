@@ -7,11 +7,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::write;
 use crate::patch::{Part, Patch, Setting, began_as};
 use crate::signals::Signal;
 use crate::slider::Param;
 use crate::spec::by_component;
+use crate::storage::write;
 
 /// The sliders as they were in the last version that wrote the old files, as the
 /// strength of a connection was a share of their range.

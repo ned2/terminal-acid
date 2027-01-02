@@ -26,6 +26,7 @@ use crate::shaders::{FOLDER, INTERVAL, read, read_all};
 use crate::signals::{Kind, Link, Signal};
 use crate::slider::Param;
 use crate::spec::Spec;
+use crate::storage::Storage;
 use auto::{Auto, Trigger};
 use change::Changes;
 use evolve::{Moment, Rng};
@@ -654,11 +655,12 @@ pub struct Rack {
 }
 
 impl Rack {
-    /// The built-in components, updated from the files on disk.
-    pub fn load() -> Self {
+    /// The built-in components, updated from the files on disk. Without `files`,
+    /// nothing can be saved.
+    pub fn load(files: Option<impl Storage + 'static>) -> Self {
         let mut rack = Self::new();
         rack.refresh(Path::new(FOLDER));
-        rack.store = crate::config::folder().map(Store::new);
+        rack.store = files.map(Store::new);
         rack
     }
 

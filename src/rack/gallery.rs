@@ -1,37 +1,14 @@
 //! Looking through the patches that a sweep found, one at a time on the whole
 //! screen, and deciding which to keep.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use crate::input::{KeyCode, KeyEvent};
-
 use super::patches::Answer;
 use super::{Rack, Slot};
-use crate::config::write;
-
-/// The patches in the gallery's folder, by number.
-pub fn files(folder: &Path) -> Vec<(usize, PathBuf)> {
-    let found = fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut files: Vec<(usize, PathBuf)> = found
-        .filter_map(|f| {
-            let number = f
-                .file_name()
-                .to_str()?
-                .strip_suffix(".toml")?
-                .parse()
-                .ok()?;
-            Some((number, f.path()))
-        })
-        .collect();
-    files.sort();
-    files
-}
+use crate::input::{KeyCode, KeyEvent};
 
 #[derive(Clone)]
 struct Picture {
     number: usize,
-    file: PathBuf,
+    file: String,
     text: String,
 }
 
@@ -42,7 +19,7 @@ struct Decision {
     /// The patch it was saved as, if it was kept.
     saved_as: Option<String>,
     /// Where the answer is remembered.
-    answer: PathBuf,
+    answer: String,
 }
 
 pub struct Gallery {
@@ -76,11 +53,11 @@ impl Gallery {
 impl Rack {
     /// Starts showing the gallery. The rack itself stays as it is.
     pub fn open_gallery(&mut self) -> Result<(), String> {
-        let folder = self.store.as_ref().ok_or("no home folder")?.gallery();
-        let pictures: Vec<Picture> = files(&folder)
-            .into_iter()
+        let store = self.store.as_ref().ok_or("no home folder")?;
+        let files = store.numbered(store.gallery()).into_iter();
+        let pictures: Vec<Picture> = files
             .filter_map(|(number, file)| {
-                let text = fs::read_to_string(&file).ok()?;
+                let text = store.files.read(&file).ok()?;
                 Some(Picture { number, file, text })
             })
             .collect();
@@ -103,7 +80,7 @@ impl Rack {
     pub fn show_gallery(&mut self, components: &[&str]) {
         let pictures = components.iter().enumerate().map(|(number, name)| Picture {
             number,
-            file: PathBuf::new(),
+            file: String::new(),
             text: super::patches::patch_of(name),
         });
         self.gallery = Some(Gallery {
@@ -216,14 +193,14 @@ impl Rack {
         let mut saved_as = None;
         if answer == Answer::Yes {
             let name = store.free_name(&format!("gallery {:04}", picture.number));
-            if let Err(e) = write(&store.patch(&name), &picture.text) {
-                let _ = fs::remove_file(file);
+            if let Err(e) = store.files.write(&store.patch(&name), &picture.text) {
+                let _ = store.files.remove(&file);
                 g.note = format!("could not save: {e}");
                 return;
             }
             saved_as = Some(name);
         }
-        let _ = fs::remove_file(&picture.file); // a sweep may have replaced it
+        let _ = store.files.remove(&picture.file); // a sweep may have replaced it
         g.note = match &saved_as {
             Some(name) => format!("saved as \"{name}\""),
             None if answer == Answer::Unpleasant => "unpleasant, so gone; u brings it back".into(),
@@ -247,14 +224,14 @@ impl Rack {
             g.note = "nothing to undo".into();
             return;
         };
-        if let Err(e) = write(&d.picture.file, &d.picture.text) {
+        if let Err(e) = store.files.write(&d.picture.file, &d.picture.text) {
             g.note = format!("could not bring it back: {e}");
             g.decisions.push(d);
             return;
         }
-        let _ = fs::remove_file(&d.answer);
+        let _ = store.files.remove(&d.answer);
         if let Some(name) = &d.saved_as {
-            let _ = fs::remove_file(store.patch(name));
+            let _ = store.files.remove(&store.patch(name));
         }
         g.at = d.at.min(g.pictures.len());
         g.pictures.insert(g.at, d.picture);
@@ -269,6 +246,8 @@ mod tests {
     use super::super::patches::patch_of;
     use super::*;
     use crate::input::KeyModifiers;
+    use crate::storage::{Folder, write};
+    use std::fs;
 
     #[test]
     fn keeping_passing_undoing_and_opening() {
@@ -279,7 +258,7 @@ mod tests {
         r.fill("waveform,tile").unwrap();
         let mine = r.to_text();
         assert!(r.open_gallery().is_err()); // nowhere to look
-        r.store = Some(Store::new(folder.clone()));
+        r.store = Some(Store::new(Folder(folder.clone())));
         assert!(r.open_gallery().is_err()); // nothing in it
         for (i, name) in ["cube", "orb", "terrain"].iter().enumerate() {
             let file = folder.join(format!("gallery/{:04}.toml", i + 7));
@@ -290,10 +269,11 @@ mod tests {
 
         let press = |r: &mut Rack, code| r.gallery_key(KeyEvent::new(code, KeyModifiers::NONE));
         let shown = |r: &Rack| r.layers().first().map(|l| l.component.to_owned()).unwrap();
-        let left = || files(&folder.join("gallery")).len();
+        let all = Store::new(Folder(folder.clone()));
+        let left = || all.numbered("gallery").len();
         let patches = || fs::read_dir(folder.join("patches")).map_or(0, |d| d.count());
-        let count = |answer| files(&folder.join("answers").join(answer)).len();
-        let answers = || ["yes", "no", "unpleasant"].map(count);
+        let count = |answer| all.numbered(&all.answers(answer)).len();
+        let answers = || Answer::ALL.map(count);
         assert_eq!((shown(&r).as_str(), r.layers().len()), ("cube", 2));
         press(&mut r, KeyCode::Left);
         assert_eq!(shown(&r), "terrain");

@@ -486,12 +486,12 @@ mod tests {
         fn new(r: &mut Rack, test: &str, patches: &[(&str, &str)]) -> Self {
             let id = std::process::id();
             let folder = std::env::temp_dir().join(format!("terminal-acid-{test}-{id}"));
-            let store = Store::new(folder.clone());
+            let store = Store::new(crate::storage::Folder(folder.clone()));
             for (name, text) in patches {
                 // With every slider, as they are when you save them.
                 let (slots, _) = r.read_patch(&patch_of(text)).unwrap();
                 let text = to_text(slots.iter().filter(|s| s.listed));
-                crate::config::write(&store.patch(name), &text).unwrap();
+                store.files.write(&store.patch(name), &text).unwrap();
             }
             r.store = Some(store);
             r.triggers[DROP].knobs[0].param.set(4.0);
@@ -532,8 +532,9 @@ mod tests {
                 ("dark", "cube out"),
             ],
         );
-        let broken = r.store.as_ref().unwrap().patch("broken");
-        crate::config::write(&broken, "what is this").unwrap();
+        let store = r.store.as_ref().unwrap();
+        let broken = store.patch("broken");
+        store.files.write(&broken, "what is this").unwrap();
         drops(&mut r);
         assert!(r.auto_status() == "auto drop!" && r.blend().last().unwrap().ghost);
         assert!(!r.changed && r.auto.hold <= 0.0);
@@ -602,18 +603,20 @@ mod tests {
     fn a_preset_is_not_replaced_without_asking() {
         let mut r = rack();
         let _saved = Saved::new(&mut r, "asks", &[("one", "orb")]);
-        let file = r.store.as_ref().unwrap().patch("one");
-        let now = || std::fs::read_to_string(&file).unwrap();
-        let before = now();
+        let now = |r: &Rack| {
+            let store = r.store.as_ref().unwrap();
+            store.files.read(&store.patch("one")).unwrap()
+        };
+        let before = now(&r);
         drops(&mut r);
         let orb = r.slots.iter_mut().find(|s| s.on).unwrap();
         orb.knobs[1].param.set(0.3);
         press(&mut r, 's');
         let enter = KeyEvent::from(KeyCode::Enter);
         r.key(enter);
-        assert!(r.message.contains("already exists") && now() == before);
+        assert!(r.message.contains("already exists") && now(&r) == before);
         r.key(enter);
-        assert!(!r.choosing() && now() != before);
+        assert!(!r.choosing() && now(&r) != before);
         // From now on it is yours to change.
         press(&mut r, 's');
         r.key(enter);

@@ -19,6 +19,7 @@ mod signals;
 mod slider;
 mod spec;
 mod status;
+mod storage;
 mod tempo;
 mod timeline;
 mod view;
@@ -38,6 +39,7 @@ use marks::Notes;
 use rack::Rack;
 use render::{Renderer, Uniforms};
 use screen::{Graphics, Screen, Wait};
+use storage::Folder;
 use timeline::Timeline;
 use view::{Action, View};
 
@@ -152,12 +154,13 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-    if let Some(folder) = config::folder() {
-        for news in convert::run(&folder) {
+    let folder = config::folder();
+    if let Some(folder) = &folder {
+        for news in convert::run(folder) {
             eprintln!("{news}");
         }
     }
-    let mut rack = Rack::load();
+    let mut rack = Rack::load(folder.map(Folder));
     if let Some(minutes) = options.sweep {
         let mut renderer = Renderer::new(16, 16)?;
         let minutes = minutes.unwrap_or(rack.config.sweep_minutes);

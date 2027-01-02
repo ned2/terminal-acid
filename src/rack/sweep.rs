@@ -6,16 +6,15 @@
 //! you choose. What you save is used as a parent, and so steers the next sweep.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use std::{fs, io};
 
 use super::evolve::{SMALL, audition};
 use super::ideas::Wish;
-use super::{Rack, Slot, gallery};
-use crate::config::write;
+use super::patches::numbered;
+use super::{Rack, Slot};
 use crate::render::Renderer;
 use crate::settings::Pace;
 
@@ -150,13 +149,13 @@ struct Judged {
 }
 
 struct Kept {
-    file: PathBuf,
+    file: String,
     text: String,
     look: Look,
 }
 
 struct Sweep {
-    folder: PathBuf,
+    folder: &'static str,
     full: usize,
     kept: Vec<Kept>,
     /// Patches that you saved.
@@ -191,7 +190,8 @@ impl Sweep {
             duds: 0,
             known: 0,
         };
-        for text in store.judged() {
+        let (judged, files) = (store.judged(), store.numbered(sweep.folder));
+        for text in judged {
             if rack.replace(&text).is_ok() {
                 let slots = std::mem::take(&mut rack.slots);
                 sweep.judged.push(Judged {
@@ -201,14 +201,14 @@ impl Sweep {
                 });
             }
         }
-        let files = gallery::files(&sweep.folder);
         let count = files.len();
         for (i, (number, file)) in files.into_iter().enumerate() {
             if !progress(i, count) {
                 break;
             }
             sweep.next = sweep.next.max(number + 1);
-            let Ok(text) = fs::read_to_string(&file) else {
+            let text = rack.store.as_ref().map(|s| s.files.read(&file));
+            let Some(Ok(text)) = text else {
                 continue;
             };
             if rack.replace(&text).is_ok()
@@ -262,12 +262,14 @@ impl Sweep {
         }
         rack.slots = slots.into_iter().filter(|s| s.on).collect();
         let text = rack.to_text();
-        let file = self.folder.join(format!("{:04}.toml", self.next));
+        let file = numbered(self.folder, self.next);
+        let nowhere = || io::Error::other("no home folder");
+        let files = &rack.store.as_ref().ok_or_else(nowhere)?.files;
         // The new one first, so that being stopped here loses nothing.
-        write(&file, &text)?;
+        files.write(&file, &text)?;
         self.next += 1;
         if let Some(i) = old {
-            let _ = fs::remove_file(self.kept.swap_remove(i).file);
+            let _ = files.remove(&self.kept.swap_remove(i).file);
         }
         self.kept.push(Kept { file, text, look });
         Ok(())
@@ -420,6 +422,8 @@ mod tests {
     use super::super::patches::patch_of;
     use super::super::patches::{Answer, Store};
     use super::*;
+    use crate::storage::Folder;
+    use std::fs;
 
     #[test]
     fn a_sweep_fills_the_gallery_and_then_spreads_it_out() {
@@ -429,7 +433,7 @@ mod tests {
         let mut renderer = Renderer::new(64, 36).unwrap();
         let mut r = Rack::fixed();
         r.compile(&mut renderer);
-        r.store = Some(Store::new(folder.clone()));
+        r.store = Some(Store::new(Folder(folder.clone())));
         let mut sweep = Sweep::open(&mut r, &mut renderer, 4, |_, _| true).unwrap();
         while sweep.kept.len() < 4 {
             sweep.step(&mut r, &mut renderer).unwrap();
@@ -440,7 +444,8 @@ mod tests {
         }
         let after = sweep.closest().unwrap().1;
         assert!(after >= before && before > 0.0, "{before} {after}");
-        assert_eq!(gallery::files(&folder.join("gallery")).len(), 4);
+        let store = Store::new(Folder(folder.clone()));
+        assert_eq!(store.numbered("gallery").len(), 4);
 
         // The next one starts from these, and judges them the same.
         let mut again = Sweep::open(&mut r, &mut renderer, 4, |_, _| true).unwrap();
@@ -448,13 +453,12 @@ mod tests {
         assert!((again.closest().unwrap().1 - after).abs() < 0.02);
 
         // What you have judged doesn't come back, whatever became of it.
-        let store = Store::new(folder.clone());
         let texts = [0, 1].map(|i| again.kept[i].text.clone());
         store.answer(Answer::Unpleasant, &texts[0]).unwrap();
         store.answer(Answer::Yes, &patch_of("gone")).unwrap();
-        crate::config::write(&store.patch("mine"), &texts[1]).unwrap();
-        for file in gallery::files(&folder.join("gallery")) {
-            fs::remove_file(file.1).unwrap();
+        store.files.write(&store.patch("mine"), &texts[1]).unwrap();
+        for file in store.numbered("gallery") {
+            store.files.remove(&file.1).unwrap();
         }
         let mut last = Sweep::open(&mut r, &mut renderer, 4, |_, _| true).unwrap();
         assert!(last.judged.iter().all(|j| j.look.is_none()));
