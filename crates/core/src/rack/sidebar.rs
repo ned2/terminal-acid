@@ -1,30 +1,22 @@
 //! Draws the rack's sidebar and handles the mouse in it.
 
-use super::defaults::names;
-use super::{AUTO, Entry, Kind, Knob, Menu, Rack, THRESHOLD};
+use super::{Entry, Kind, Knob, Menu, Rack};
 use crate::input::{Mouse, MouseButton};
-use crate::timeline::{MARKS, Mark};
+use crate::slider::Param;
 
 pub const WIDTH: u16 = 48;
 
 // Columns: " > label        ━━━●────────  0.50 pulse treble "
 const LABEL: usize = 13;
 const TRACK_START: usize = 3 + LABEL;
-const TRACK: usize = 12;
+pub const TRACK: usize = 12;
 const TAG_START: usize = TRACK_START + TRACK + 7;
 /// The clock that a slider follows, and after it what it hears.
 const CLOCK: usize = 5;
 const HEARD: usize = 6;
 const HEARD_START: usize = TAG_START + CLOCK + 1;
-const TAGS: usize = CLOCK + 1 + HEARD;
-/// The shared sliders have longer names, but follow nothing.
-const WIDER: usize = 2;
 /// Sources are on the left, operators on the right.
 const HALF: usize = WIDTH as usize / 2;
-/// There are three triggers side by side.
-const THIRD: usize = WIDTH as usize / 3;
-/// Shorter than this, they only show while one is selected.
-const TALL: usize = 16;
 /// Up to here in its column, a click on a component switches it in or out.
 const SWITCH: i32 = 3;
 
@@ -38,7 +30,7 @@ const NAME_HELP: [&str; 1] = [" enter when done   esc cancel"];
 
 /// Which arrows do what, beside the names of what they do it to.
 const SELECT: &str = "shift ↑↓←→";
-const SET: &str = "↑↓ ←→";
+pub const SET: &str = "↑↓ ←→";
 /// Where that goes beside the name of a component: above the sliders.
 const SET_START: usize = TRACK_START + 3;
 /// This many of a list go before the help.
@@ -46,17 +38,17 @@ const ENOUGH: usize = 6;
 /// How wide most names of patches are.
 const NAME: usize = 12;
 
-const BASE: &str = "\x1b[0;48;5;235;38;5;250m";
-const BRIGHT: &str = "\x1b[1;38;5;231m";
-const DIM: &str = "\x1b[38;5;244m";
-const PLAIN: &str = "\x1b[38;5;253m";
-const TEAL: &str = "\x1b[38;5;80m";
+pub const BASE: &str = "\x1b[0;48;5;235;38;5;250m";
+pub const BRIGHT: &str = "\x1b[1;38;5;231m";
+pub const DIM: &str = "\x1b[38;5;244m";
+pub const PLAIN: &str = "\x1b[38;5;253m";
+pub const TEAL: &str = "\x1b[38;5;80m";
 /// Clocks are violet and what is heard is orange, wherever they show. Nothing else
 /// on a slider has these colours. They are far apart for the colour-blind too.
-const VIOLET: &str = "\x1b[38;5;141m";
-const ORANGE: &str = "\x1b[38;5;215m";
+pub const VIOLET: &str = "\x1b[38;5;141m";
+pub const ORANGE: &str = "\x1b[38;5;215m";
 /// For what is locked.
-const YELLOW: &str = "\x1b[38;5;228m";
+pub const YELLOW: &str = "\x1b[38;5;228m";
 
 fn colour(kind: Kind) -> &'static str {
     match kind {
@@ -72,13 +64,8 @@ enum Row {
     /// The names of the two columns.
     Kinds,
     Slots([Option<usize>; 2]),
-    /// The name above the triggers, and the triggers.
-    Change,
-    Triggers,
     /// The name of whatever is listed below it.
     Heading,
-    /// The start of the sliders that don't belong to a component.
-    Global,
     Knob(usize),
     Picks([Option<usize>; 2]),
     Patch(usize),
@@ -95,10 +82,8 @@ impl Rack {
         let mut lines = vec![Row::Title];
         let (items, at, help): (Vec<Row>, _, &[&'static str]) = match self.menu {
             Menu::Closed => {
-                let own = self.knobs() - self.shared.len();
-                let mut list: Vec<Row> = (0..self.knobs()).map(Row::Knob).collect();
-                list.insert(own, Row::Global);
-                (list, self.knob + usize::from(self.knob >= own), &[])
+                let list = (0..self.own().len()).map(Row::Knob).collect();
+                (list, self.knob, &[])
             }
             Menu::Add(at) => {
                 let list = columns(self.choices(true), self.choices(false), Row::Picks);
@@ -114,18 +99,12 @@ impl Rack {
             Menu::Name { .. } => (vec![Row::Name], 0, &NAME_HELP),
         };
         // Leave space for the title, heading and message, and for a few items.
-        let chosen = self.trigger.is_some() && rows >= 9;
-        let triggers = self.menu_closed() && (rows >= TALL || chosen);
-        let taken = 3 + 2 * usize::from(triggers);
-        let space = rows.saturating_sub(taken + items.len().min(4)).max(1);
+        let space = rows.saturating_sub(3 + items.len().min(4)).max(1);
         let slots = columns(self.column(true), self.column(false), Row::Slots);
         let here = |r: &Row| matches!(r, Row::Slots(two) if two.contains(&Some(self.selected)));
         let at_slot = slots.iter().position(here).unwrap_or(0);
         let from = (at_slot + 1).saturating_sub(space);
         lines.extend(slots.into_iter().skip(from).take(space));
-        if triggers {
-            lines.extend([Row::Change, Row::Triggers]);
-        }
         lines.push(Row::Heading);
         // The help goes only when there is hardly any space. Long lists scroll.
         let room = rows.saturating_sub(lines.len() + 1);
@@ -143,11 +122,8 @@ impl Rack {
             self.top.set(first);
         }
         lines.extend(items.into_iter().skip(first).take(visible));
-        // The global sliders stay at the bottom, away from the component's own.
         let spare = rows.saturating_sub(1 + help.len() + lines.len());
-        let end = lines.iter().position(|r| *r == Row::Global);
-        let end = end.unwrap_or(lines.len());
-        lines.splice(end..end, vec![Row::Blank; spare]);
+        lines.extend(vec![Row::Blank; spare]);
         lines.push(Row::Info);
         lines.extend(help.iter().map(|h| Row::Help(h)));
         lines.truncate(rows);
@@ -176,23 +152,14 @@ impl Rack {
                     Menu::Add(at) => self.components[at].is_source,
                     _ => self.in_sources(),
                 };
-                let slots = self.trigger.is_none();
                 // In a menu, the arrows are for that.
                 let arrows = if self.menu_closed() { SELECT } else { "" };
                 let w = HALF - arrows.chars().count();
-                kind("Sources", slots && sources, HALF)
-                    + &kind("Operators", slots && !sources, w)
+                kind("Sources", sources, HALF)
+                    + &kind("Operators", !sources, w)
                     + &format!("{DIM}{arrows}{BASE}")
             }
             Row::Slots(two) => self.pair(two, |i| self.draw_slot(i)),
-            Row::Change => kind("Triggers: change the patch on", self.trigger.is_some(), W),
-            Row::Triggers => (0..self.triggers.len())
-                .map(|i| self.draw_trigger(i))
-                .collect(),
-            Row::Heading if self.trigger.is_some() && self.menu_closed() => {
-                let t = &self.triggers[self.trigger.unwrap_or(0)];
-                heading(&format!("{}: {}", t.name, t.hears), true)
-            }
             Row::Heading if self.menu_closed() && !self.slots.is_empty() => {
                 columns_heading(&self.slots[self.selected].title)
             }
@@ -206,25 +173,9 @@ impl Rack {
                     Menu::Name { .. } => "Save this rack as:",
                     _ => "Empty. Press a to add something.",
                 };
-                heading(text, false)
+                heading(text)
             }
-            Row::Global => format!("{TEAL} ── {:<w$}", "Global", w = W - 4),
-            Row::Knob(i) if self.shared_at(i).is_some() => {
-                let tag = match self.shared_at(i) {
-                    Some(THRESHOLD) if self.beat_light => (BRIGHT, "●"),
-                    Some(THRESHOLD) => (DIM, "·"),
-                    _ => (DIM, self.knob_at(i).param.unit.as_str()),
-                };
-                let (knob, names) = (self.knob_at(i), names(&self.spot(i)));
-                draw_knob(knob, i == self.knob, LABEL + WIDER, names, Some(tag))
-            }
-            Row::Knob(i) if self.trigger.is_some() => {
-                let k = self.knob_at(i);
-                let unit = Some((DIM, k.param.unit.as_str()));
-                let names = names(&self.spot(i));
-                draw_knob(k, i == self.knob, LABEL, names, unit)
-            }
-            Row::Knob(i) => draw_knob(self.knob_at(i), i == self.knob, LABEL, &[], None),
+            Row::Knob(i) => draw_knob(&self.own()[i], i == self.knob),
             Row::Picks(two) => self.pair(two, |i| self.draw_pick(i)),
             Row::Patch(i) => {
                 let chosen = matches!(self.menu, Menu::Patches { at, .. } if at == i);
@@ -274,7 +225,7 @@ impl Rack {
 
     fn draw_slot(&self, i: usize) -> String {
         let s = &self.slots[i];
-        let chosen = i == self.selected && self.trigger.is_none();
+        let chosen = i == self.selected;
         let back = if chosen { "\x1b[48;5;238m" } else { "" };
         let (shade, light) = match (s.locked, s.on) {
             (false, true) => ("\x1b[38;5;120m", "●"),
@@ -285,27 +236,6 @@ impl Rack {
         let name = if s.on { BRIGHT } else { DIM };
         let w = HALF - 3;
         format!("{back} {shade}{light}{name} {:<w$.w$}{BASE}", s.title)
-    }
-
-    fn draw_trigger(&self, i: usize) -> String {
-        let t = &self.triggers[i];
-        let back = if self.just_fired(i) {
-            "\x1b[48;5;130m" // it has just changed the patch
-        } else if self.trigger == Some(i) {
-            "\x1b[48;5;238m"
-        } else {
-            ""
-        };
-        // The same as on the timeline.
-        let Mark { symbol, colour } = MARKS[i];
-        let [r, g, b] = colour;
-        let (light, name) = if t.on {
-            (format!("\x1b[38;2;{r};{g};{b}m"), BRIGHT)
-        } else {
-            ("\x1b[38;5;240m".into(), DIM)
-        };
-        let w = THIRD - 3;
-        format!("{back} {light}{symbol}{name} {:<w$.w$}{BASE}", t.name)
     }
 
     fn menu_closed(&self) -> bool {
@@ -328,13 +258,10 @@ impl Rack {
     /// The line at the bottom, in its colours. If the slider isn't at its default and
     /// there is room, it says how to make it that.
     fn info(&self) -> Vec<(&'static str, String)> {
-        const KEEP: &str = "  D: keep";
         let mut line = self.about_selected();
-        let taken: usize = line.iter().map(|(_, text)| text.chars().count()).sum();
         let free = self.message.is_empty() && !self.choosing() && self.picking.is_none();
-        let fits = taken + KEEP.len() < WIDTH as usize;
-        if free && fits && !self.knob_at(self.knob).is_as_it_came() {
-            line.push((DIM, KEEP.into()));
+        if free && self.chosen().is_some_and(|k| !k.is_as_it_came()) {
+            say_how_to_keep(&mut line);
         }
         line
     }
@@ -344,17 +271,7 @@ impl Rack {
         if !self.message.is_empty() || self.choosing() {
             return plain(&self.message);
         }
-        let k = self.knob_at(self.knob);
-        match self.shared_at(self.knob) {
-            Some(THRESHOLD) => return plain("higher: fewer beats, for everything"),
-            Some(AUTO) => return plain("changes the patch by itself. Key: A"),
-            Some(_) => return plain("for g, m, undo and loading. 0: at once"),
-            None => {}
-        }
-        if let Some(t) = self.trigger {
-            return plain(&self.trigger_status(t));
-        }
-        let Some(slot) = self.slots.get(self.selected) else {
+        let (Some(slot), Some(k)) = (self.slots.get(self.selected), self.chosen()) else {
             return Vec::new();
         };
         if let Some(kind) = self.picking {
@@ -419,13 +336,6 @@ impl Rack {
                 Some(i) if mouse == Mouse::Down(MouseButton::Right) => self.lock(i),
                 _ => {}
             },
-            Row::Triggers if left => {
-                let i = (x as usize / THIRD).min(self.triggers.len() - 1);
-                self.select_trigger(Some(i));
-                if x % (THIRD as i32) < SWITCH {
-                    self.switch_trigger(i);
-                }
-            }
             Row::Picks(two) if left => {
                 if let Some(i) = one(two) {
                     self.add(i);
@@ -444,12 +354,11 @@ impl Rack {
                 }
             }
             Row::Knob(i) => {
-                let start = self.track_start(i) as i32;
+                let start = TRACK_START as i32;
                 let track = start - 1..=start + TRACK as i32;
                 self.knob = i;
                 // In the columns for it, everything is about what it follows.
                 let follows = match x as usize {
-                    _ if !self.can_follow() => None,
                     HEARD_START.. => Some(Kind::Heard),
                     TAG_START.. => Some(Kind::Clock),
                     _ => None,
@@ -488,20 +397,21 @@ impl Rack {
     }
 
     fn slide(&mut self, i: usize, x: i32) {
-        let fraction = (x - self.track_start(i) as i32) as f32 / (TRACK - 1) as f32;
-        self.by_hand(i, |k| {
-            let p = &mut k.param;
-            p.set(p.min + fraction.clamp(0.0, 1.0) * (p.max - p.min));
-        });
+        self.by_hand(i, |k| k.param.slide(along_track(x, TRACK_START)));
     }
+}
 
-    fn track_start(&self, i: usize) -> usize {
-        TRACK_START
-            + if self.shared_at(i).is_some() {
-                WIDER
-            } else {
-                0
-            }
+/// How far along a track is that starts here, from 0 to 1.
+pub fn along_track(x: i32, start: usize) -> f32 {
+    (x - start as i32) as f32 / (TRACK - 1) as f32
+}
+
+/// If there is room.
+pub fn say_how_to_keep(line: &mut Vec<(&'static str, String)>) {
+    const KEEP: &str = "  D: keep";
+    let taken: usize = line.iter().map(|(_, text)| text.chars().count()).sum();
+    if taken + KEEP.len() < WIDTH as usize {
+        line.push((DIM, KEEP.into()));
     }
 }
 
@@ -513,14 +423,9 @@ fn columns(left: Vec<usize>, right: Vec<usize>, row: fn([Option<usize>; 2]) -> R
     heading.into_iter().chain(pairs).collect()
 }
 
-/// The name above some sliders, with the arrows for those if there is space.
-fn heading(text: &str, sliders: bool) -> String {
-    let w = WIDTH as usize - 5;
-    let start = w - SET.chars().count();
-    if sliders && text.chars().count() < start {
-        return format!("{TEAL} ── {text:<start$}{DIM}{SET} ");
-    }
-    format!("{TEAL} ── {text:<w$.w$} ")
+/// The name above a list.
+pub fn heading(text: &str) -> String {
+    format!("{TEAL} ── {text:<w$.w$} ", w = WIDTH as usize - 5)
 }
 
 /// The same for a component, with the names of the columns for what its sliders
@@ -562,7 +467,7 @@ fn choices(k: &Knob, kind: Kind) -> Vec<(&'static str, String)> {
 }
 
 /// Puts some texts in a row that is exactly so wide.
-fn fit(texts: &[(&str, String)], width: usize) -> String {
+pub fn fit(texts: &[(&str, String)], width: usize) -> String {
     let (mut line, mut left) = (String::new(), width);
     for (style, text) in texts {
         let text: String = text.chars().take(left).collect();
@@ -588,25 +493,25 @@ fn digit(row: Option<usize>) -> char {
         .map_or(' ', |r| char::from(b'1' + r as u8))
 }
 
+/// The name of a slider in so many columns. One of your own defaults has a dot.
+pub fn label(p: &Param, width: usize) -> String {
+    let name = if p.is_yours() {
+        let short: String = p.label.chars().take(width - 2).collect();
+        format!("{short} •")
+    } else {
+        p.label.clone()
+    };
+    format!("{name:<width$.width$}")
+}
+
 /// The dot is where you set the slider. When it follows something, a thick line
 /// shows where that has taken it, in the colour of what did it: first the clock, then
 /// what is heard. If that takes back some of what the clock did, a thin line shows
 /// how much.
-/// `names` are for the positions, if they mean something other than a number.
-/// `tag` goes at the end, with its style. Without one, there is what it follows.
-fn draw_knob(
-    k: &Knob,
-    selected: bool,
-    label: usize,
-    names: &[&str],
-    tag: Option<(&str, &str)>,
-) -> String {
+fn draw_knob(k: &Knob, selected: bool) -> String {
     let p = &k.param;
     // What is outside the range shows at the end.
-    let cell = |value: f32| {
-        let at = (value - p.min) / (p.max - p.min);
-        (at.clamp(0.0, 1.0) * (TRACK - 1) as f32).round() as usize
-    };
+    let cell = |value: f32| cell(p, value);
     let (set, live) = (cell(p.value), cell(k.live));
     let clocked = match k.links {
         [None, _] => set,
@@ -625,30 +530,18 @@ fn draw_knob(
         })
         .collect();
     let (mark, style) = if selected { (">", BRIGHT) } else { (" ", "") };
-    // The default is one of yours.
-    let name = if p.is_yours() {
-        let short: String = p.label.chars().take(label - 2).collect();
-        format!("{short} •")
-    } else {
-        p.label.clone()
-    };
+    let name = label(p, LABEL);
     let value_style = if p.changed() { BRIGHT } else { "" };
-    let end = LABEL + TAGS - label;
-    let value = match names.get(k.live as usize) {
-        Some(name) => format!("{value_style}  {name:<w$}{BASE}", w = 5 + end),
-        None => {
-            let value = format!("{:.*}", p.decimals, k.live);
-            let tags = match tag {
-                Some((style, tag)) => format!("{style}{tag:<end$}"),
-                None => {
-                    let [clock, heard] = k.links.map(|l| l.map_or("", |l| l.signal.name()));
-                    format!("{VIOLET}{clock:<CLOCK$} {ORANGE}{heard:<HEARD$}")
-                }
-            };
-            format!("{value_style}{value:>6.6} {BASE}{tags}")
-        }
-    };
-    format!("{style} {mark} {name:<label$.label$}{BASE}{track}{BASE}{value} ",)
+    let value = p.shows(k.live);
+    let [clock, heard] = k.links.map(|l| l.map_or("", |l| l.signal.name()));
+    format!(
+        "{style} {mark} {name}{BASE}{track}{BASE}{value_style}{value:>6.6} {BASE}{VIOLET}{clock:<CLOCK$} {ORANGE}{heard:<HEARD$} "
+    )
+}
+
+/// The place on a track where a value is.
+pub fn cell(p: &Param, value: f32) -> usize {
+    (p.share(value) * (TRACK - 1) as f32).round() as usize
 }
 
 #[cfg(test)]
@@ -709,7 +602,7 @@ mod tests {
             ..Default::default()
         };
         k.update(&levels, crate::settings::Settings::fixed().pace(), 0.0, 0.0);
-        let line = draw_knob(&k, false, LABEL, &[], None);
+        let line = draw_knob(&k, false);
         let mut cells = String::new();
         for part in line.split('\x1b').skip(1) {
             let (code, rest) = part.split_once('m').unwrap();
@@ -765,9 +658,9 @@ mod tests {
                 .position(|l| l.starts_with(&[' ', '─', '─']))
                 .unwrap();
             assert_eq!(at(head, 4, title.len() + 1), format!("{title} "));
-            assert_eq!(at(head, TAG_START, TAGS), "clock signal");
+            assert_eq!(at(head, TAG_START, CLOCK + 1 + HEARD), "clock signal");
             if i == 1 {
-                assert_eq!(at(head + 2, TAG_START, TAGS), "pulse treble");
+                assert_eq!(at(head + 2, TAG_START, CLOCK + 1 + HEARD), "pulse treble");
                 assert!(text(&r.draw(40)[39]).contains("Size: pulse +1.0 <>  treble -1.0 ,."));
             }
         }
@@ -835,12 +728,8 @@ mod tests {
                 r.selected = 14;
                 r.slots[13].locked = true;
             }
-            for (rows, trigger) in [1, 2, 6, 9, 14, 23, 60]
-                .into_iter()
-                .flat_map(|rows| [(rows, None), (rows, Some(1))])
-            {
-                r.trigger = trigger;
-                for knob in 0..r.knobs() {
+            for rows in [1, 2, 6, 9, 14, 23, 60] {
+                for knob in 0..r.own().len() {
                     r.knob = knob;
                     let lines = r.draw(rows);
                     assert_eq!(lines.len(), rows as usize);
@@ -914,12 +803,8 @@ mod tests {
         assert!(!r.slots[3].locked && r.message == "unlocked Zoom trails");
         mouse(&mut r, left, 12, 3); // the cube's name
         assert!(r.slots[1].on && r.selected == 1);
-        mouse(&mut r, left, THIRD as i32 + 1, 5); // the light of Hit
-        assert!(!r.triggers[1].on && r.trigger == Some(1) && r.selected == 1);
-        mouse(&mut r, left, 12, 3);
-        // Title, column names, two rows, the triggers, heading, amount, then the
-        // cube's own sliders.
-        mouse(&mut r, left, TRACK_START as i32, 8);
+        // Title, column names, two rows, heading, amount, then the cube's own sliders.
+        mouse(&mut r, left, TRACK_START as i32, 6);
         mouse(&mut r, Mouse::Drag, 500, 20);
         assert_eq!(r.slots[1].knobs[1].param.value, 2.0);
         mouse(&mut r, Mouse::Up, 500, 20);
@@ -931,22 +816,22 @@ mod tests {
             (links[0], links[1])
         };
         let value = r.slots[1].knobs[2].param.value;
-        mouse(&mut r, left, heard, 9);
-        mouse(&mut r, left, clock, 9);
-        mouse(&mut r, left, clock, 9);
+        mouse(&mut r, left, heard, 7);
+        mouse(&mut r, left, clock, 7);
+        mouse(&mut r, left, clock, 7);
         assert!(text(&r.draw(40)[39]).contains("pulse‹bar›wave slow none"));
-        mouse(&mut r, Mouse::ScrollUp, clock, 9);
-        mouse(&mut r, Mouse::ScrollDown, heard, 9);
+        mouse(&mut r, Mouse::ScrollUp, clock, 7);
+        mouse(&mut r, Mouse::ScrollDown, heard, 7);
         let both = (Some((Signal::Bar, 0.3)), Some((Signal::Bass, 0.4)));
         assert_eq!(follows(&r), both);
         assert!(text(&r.draw(40)[39]).contains("bar +0.3 <>  bass +0.4 ,."));
-        mouse(&mut r, right, heard, 9);
+        mouse(&mut r, right, heard, 7);
         assert_eq!(follows(&r), (both.0, None));
         // Nothing to make stronger or to stop, so the slider is left alone too.
-        mouse(&mut r, Mouse::ScrollUp, heard, 9);
-        mouse(&mut r, right, heard, 9);
+        mouse(&mut r, Mouse::ScrollUp, heard, 7);
+        mouse(&mut r, right, heard, 7);
         assert_eq!(follows(&r), (both.0, None));
-        mouse(&mut r, right, 5, 9);
+        mouse(&mut r, right, 5, 7);
         assert_eq!(follows(&r), (None, None));
         assert_eq!(r.slots[1].knobs[2].param.value, value);
         r.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
@@ -961,19 +846,5 @@ mod tests {
             (5, "waveform")
         );
         mouse(&mut r, left, -4, 1); // outside
-        // The waveform has seven sliders, and the global ones are at the bottom.
-        let end = 40 - 1;
-        let expected = [
-            Row::Blank,
-            Row::Global,
-            Row::Knob(7),
-            Row::Knob(8),
-            Row::Knob(9),
-            Row::Info,
-        ];
-        assert_eq!(r.rows(40)[end - 5..=end], expected);
-        let row = r.rows(40).iter().position(|x| *x == Row::Knob(7)).unwrap() as u16;
-        mouse(&mut r, left, (TRACK_START + WIDER + TRACK - 1) as i32, row);
-        assert!((r.beat_threshold() - 0.6).abs() < 1e-5);
     }
 }

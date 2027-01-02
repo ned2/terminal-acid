@@ -2,13 +2,14 @@
 //! Nothing here touches the terminal, so that all of it can be tested.
 
 use crate::help::{self, Panel};
-use crate::input::{KeyCode, KeyEvent};
+use crate::input::{KeyCode, KeyEvent, Mouse};
 use crate::rack::{Rack, WIDTH};
-use crate::settings::Settings;
+use crate::settings::{Settings, Side};
 use crate::timeline::Look;
 
-/// The least that is left for the picture beside the controls.
+/// The least that is left for the picture beside a sidebar.
 const LEAST: u16 = 20;
+const NARROW: &str = "window too narrow";
 const NEEDS_KITTY: &str = "the timeline needs Kitty graphics";
 
 /// The size of the terminal, without the status line.
@@ -27,20 +28,17 @@ pub enum Action {
     Quit,
     /// You have just heard a drop.
     Mark,
-    SwitchInput,
-    Louder,
-    Quieter,
 }
 
 #[derive(Default)]
 pub struct View {
-    /// Whether the controls are showing.
-    open: bool,
-    /// Whether they will again after the gallery, which hides them.
-    reopen: bool,
+    /// The sidebar that is showing.
+    side: Option<Side>,
+    /// The one that will again after the gallery, which hides it.
+    reopen: Option<Side>,
     /// Whether the picture has the whole screen, and what was showing before.
     full: bool,
-    open_before: bool,
+    side_before: Option<Side>,
     help: bool,
     help_before: bool,
     timeline: Option<Look>,
@@ -48,29 +46,48 @@ pub struct View {
 }
 
 impl View {
-    /// What to begin with. Leaving full screen then brings the controls.
+    /// What to begin with. Leaving full screen then brings the sidebar.
     pub fn new(config: &Settings, room: Room) -> Self {
-        let mut view = Self::default();
-        if config.start_open {
-            view.switch_controls(room);
-        }
+        let mut view = Self {
+            side: config.start_sidebar.filter(|_| has_room(room)),
+            ..Self::default()
+        };
         if config.full_screen {
             view.switch_full(room);
         }
         view
     }
 
+    /// Whether there is a sidebar.
     pub fn controls(&self) -> bool {
-        self.open
+        self.side.is_some()
+    }
+
+    /// The sidebar, as so many lines.
+    pub fn draw(&self, rack: &Rack, rows: u16) -> Vec<String> {
+        match self.side {
+            Some(Side::Rack) => rack.draw(rows),
+            Some(Side::Settings) => rack.draw_settings(rows),
+            None => Vec::new(),
+        }
+    }
+
+    /// Handles the mouse. `x` is relative to the sidebar, which has so many `rows`.
+    pub fn mouse(&self, rack: &mut Rack, mouse: Mouse, x: i32, y: u16, rows: u16) {
+        match self.side {
+            Some(Side::Rack) => rack.mouse(mouse, x, y, rows),
+            Some(Side::Settings) => rack.settings_mouse(mouse, x, y, rows),
+            None => {}
+        }
     }
 
     pub fn full(&self) -> bool {
         self.full
     }
 
-    /// Columns taken by the controls.
+    /// Columns taken by the sidebar.
     pub fn sidebar(&self) -> u16 {
-        if self.open { WIDTH } else { 0 }
+        if self.controls() { WIDTH } else { 0 }
     }
 
     /// What the timeline shows, if you can see it. The help goes before it, as both are at
@@ -82,7 +99,7 @@ impl View {
 
     /// Whether every key is part of a name.
     pub fn typing(&self, rack: &Rack) -> bool {
-        self.open && rack.typing()
+        self.side == Some(Side::Rack) && rack.typing()
     }
 
     /// The list of keys, if it is showing. The gallery has keys of its own, in the
@@ -111,25 +128,29 @@ impl View {
             _ if typing => {
                 rack.key(key);
             }
+            // In Settings it is for what is selected there.
+            KeyCode::Char(' ') if self.side == Some(Side::Settings) => {
+                rack.settings_key(key);
+            }
             _ if rack.play(key) => {}
-            KeyCode::Char('a' | 's' | 'l') if !self.open => {
-                self.switch_controls(room);
-                if self.open {
+            KeyCode::Char('a' | 's' | 'l') if self.side != Some(Side::Rack) => {
+                if self.open(Side::Rack, rack, room) {
                     rack.key(key);
                 }
             }
-            KeyCode::Esc if self.open && rack.choosing() => {
+            KeyCode::Esc if self.side == Some(Side::Rack) && rack.choosing() => {
                 rack.key(key);
             }
             KeyCode::Char('?') => {
                 self.help = !self.help;
                 // If there isn't space for both, the last one asked for stays.
-                if self.help && self.open && !self.lay_out_help(room).1 {
-                    self.switch_controls(room);
+                if self.help && !self.lay_out_help(room).1 {
+                    self.side = None;
                 }
             }
             KeyCode::Esc if self.help => self.help = false,
-            KeyCode::Char('e') => self.switch_controls(room),
+            KeyCode::Char('e') => self.switch(Side::Rack, rack, room),
+            KeyCode::Char('o') => self.switch(Side::Settings, rack, room),
             KeyCode::Char('t') if !room.kitty => rack.tell(NEEDS_KITTY),
             KeyCode::Char('t') => {
                 // If the help is over it, this brings it out.
@@ -141,21 +162,21 @@ impl View {
                     Some(Look::Spectrogram) => None,
                 };
             }
-            KeyCode::Esc if self.open => self.switch_controls(room),
-            _ if self.open && rack.key(key) => {}
+            KeyCode::Esc if self.side == Some(Side::Settings) && rack.leave_page() => {}
+            KeyCode::Esc if self.controls() => self.side = None,
+            _ if self.side == Some(Side::Rack) && rack.key(key) => {}
+            _ if self.side == Some(Side::Settings) && rack.settings_key(key) => {}
             KeyCode::Esc if self.timeline.is_some() => self.timeline = None,
             KeyCode::Esc if self.full => {
                 self.full = false;
                 self.help = self.help_before;
                 self.timeline = self.timeline_before;
-                if self.open_before {
-                    self.switch_controls(room);
-                }
+                self.side = self.side_before.filter(|_| has_room(room));
             }
-            KeyCode::Char('q') | KeyCode::Esc => return Action::Quit,
-            KeyCode::Char('i') => return Action::SwitchInput,
-            KeyCode::Char('+' | '=') => return Action::Louder,
-            KeyCode::Char('-') => return Action::Quieter,
+            KeyCode::Char('q') => return Action::Quit,
+            KeyCode::Char('i') => rack.switch_input(),
+            KeyCode::Char('+' | '=') => rack.louder(1.0),
+            KeyCode::Char('-') => rack.louder(-1.0),
             _ => {}
         }
         Action::Nothing
@@ -163,17 +184,20 @@ impl View {
 
     /// Call it once a frame, after the keys.
     pub fn settle(&mut self, rack: &mut Rack, room: Room) {
-        if !self.open {
+        rack.set_kitty(room.kitty);
+        if self.side != Some(Side::Rack) {
             rack.controls_closed();
         }
-        // The gallery hides the controls, as its patches aren't in them.
-        if rack.in_gallery() && self.open {
-            self.open = false;
-            self.reopen = true;
-        } else if !rack.in_gallery() && std::mem::take(&mut self.reopen) && !self.open {
-            self.switch_controls(room);
+        if self.side != Some(Side::Settings) {
+            rack.settings_closed();
         }
-        self.help &= !self.open || self.lay_out_help(room).1;
+        // The gallery hides them, as its patches aren't in the rack.
+        if rack.in_gallery() {
+            self.reopen = self.side.take().or(self.reopen);
+        } else if let Some(side) = self.reopen.take() {
+            self.side = self.side.or(has_room(room).then_some(side));
+        }
+        self.help &= !self.controls() || self.lay_out_help(room).1;
         // The terminal turned out not to show any pictures.
         if self.timeline.is_some() && !room.kitty {
             self.timeline = None;
@@ -183,11 +207,26 @@ impl View {
 
     /// The terminal has another size.
     pub fn resized(&mut self, room: Room) {
-        self.open &= has_room(room);
+        self.side = self.side.filter(|_| has_room(room));
     }
 
-    fn switch_controls(&mut self, room: Room) {
-        self.open = !self.open && has_room(room);
+    /// Opens a sidebar in place of the other, or closes it.
+    fn switch(&mut self, side: Side, rack: &mut Rack, room: Room) {
+        if self.side == Some(side) {
+            self.side = None;
+        } else {
+            self.open(side, rack, room);
+        }
+    }
+
+    /// Returns whether there was room for it.
+    fn open(&mut self, side: Side, rack: &mut Rack, room: Room) -> bool {
+        if has_room(room) {
+            self.side = Some(side);
+        } else {
+            rack.tell(NARROW);
+        }
+        has_room(room)
     }
 
     fn switch_full(&mut self, room: Room) {
@@ -195,19 +234,18 @@ impl View {
         if self.full {
             self.help_before = std::mem::take(&mut self.help);
             self.timeline_before = std::mem::take(&mut self.timeline);
-            self.open_before = std::mem::take(&mut self.open) || std::mem::take(&mut self.reopen);
+            self.side_before = self.side.take().or(self.reopen.take());
         } else {
             self.help |= self.help_before;
             self.timeline = self.timeline.or(self.timeline_before);
             // In the gallery, `settle` hides them again until that is over.
-            if self.open_before && !self.open {
-                self.switch_controls(room);
-            }
+            let before = self.side_before.filter(|_| has_room(room));
+            self.side = self.side.or(before);
         }
     }
 }
 
-/// The controls need space for themselves and a picture worth looking at.
+/// A sidebar needs space for itself and a picture worth looking at.
 fn has_room(room: Room) -> bool {
     room.cols >= WIDTH + LEAST
 }
@@ -215,7 +253,9 @@ fn has_room(room: Room) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::KeyModifiers;
+    use crate::audio::Source;
+    use crate::input::{KeyModifiers, MouseButton};
+    use crate::settings::Name;
 
     const WIDE: Room = Room {
         cols: 200,
@@ -273,10 +313,10 @@ mod tests {
             }
         }
 
-        /// Whether the controls, the help and the full screen are on.
+        /// Whether a sidebar, the help and the full screen are on.
         fn on(&self) -> (bool, bool, bool) {
             let help = self.view.help(&self.rack, self.room).is_some();
-            (self.view.open, help, self.view.full)
+            (self.view.controls(), help, self.view.full)
         }
     }
 
@@ -297,7 +337,7 @@ mod tests {
         assert_eq!(t.event(stop), Action::Quit);
         // And then they do that again.
         t.press(ESC);
-        assert!(!t.view.typing(&t.rack) && t.view.open);
+        assert!(!t.view.typing(&t.rack) && t.view.controls());
         assert_eq!(t.press(KeyCode::Char('d')), Action::Mark);
         assert_eq!(t.press(KeyCode::Char('q')), Action::Quit);
     }
@@ -321,7 +361,9 @@ mod tests {
             assert_eq!(t.press(ESC), Action::Nothing);
             assert_eq!(t.on(), left);
         }
-        assert_eq!(t.press(ESC), Action::Quit);
+        // It never quits.
+        assert_eq!(t.press(ESC), Action::Nothing);
+        assert_eq!(t.press(KeyCode::Char('q')), Action::Quit);
     }
 
     #[test]
@@ -360,14 +402,12 @@ mod tests {
         assert_eq!(t.on(), (false, false, false));
         // It has keys of its own, but these still work.
         t.keys("e?ag ");
-        for (key, action) in [
-            ('q', Action::Quit),
-            ('i', Action::SwitchInput),
-            ('+', Action::Louder),
-            ('-', Action::Quieter),
-        ] {
-            assert_eq!(t.press(KeyCode::Char(key)), action);
-        }
+        assert_eq!(t.press(KeyCode::Char('q')), Action::Quit);
+        let gain = |t: &Test| t.rack.config[Name::Sensitivity].value;
+        t.keys("+");
+        assert_eq!(gain(&t), 1.25);
+        t.keys("--i");
+        assert_eq!((gain(&t), t.rack.config.input()), (0.8, Source::Mic));
         assert!(t.rack.in_gallery() && t.on() == (false, false, false));
         t.press(ESC);
         assert!(!t.rack.in_gallery() && t.on() == (true, true, false));
@@ -392,7 +432,7 @@ mod tests {
             assert_eq!(t.on(), (false, false, true));
             let ends = if full_last { [ESC, F11] } else { [F11, ESC] };
             t.press(ends[0]);
-            assert!(!t.view.open && t.view.full == full_last);
+            assert!(!t.view.controls() && t.view.full == full_last);
             t.press(ends[1]);
             assert!(!t.rack.in_gallery());
             assert_eq!(t.on(), (true, false, false), "{gallery_first} {full_last}");
@@ -413,8 +453,12 @@ mod tests {
     #[test]
     fn the_controls_need_room() {
         let mut t = Test::new(NARROW);
-        t.keys("eas");
-        assert!(!t.rack.choosing() && t.on() == (false, false, false));
+        for key in ["e", "o", "a", "s"] {
+            t.rack.tell("");
+            t.keys(key);
+            assert!(!t.rack.choosing() && t.on() == (false, false, false));
+            assert_eq!(t.rack.news(), Some(super::NARROW));
+        }
         t.room = WIDE;
         t.keys("s");
         assert!(t.view.typing(&t.rack));
@@ -430,7 +474,7 @@ mod tests {
         for key in ["a", "s", "l"] {
             let mut t = Test::new(WIDE);
             t.keys(key);
-            assert!(t.view.open && t.rack.choosing(), "{key}");
+            assert!(t.view.controls() && t.rack.choosing(), "{key}");
             assert_eq!(t.view.sidebar(), WIDTH);
         }
         // The others for building do nothing while they are closed.
@@ -440,6 +484,106 @@ mod tests {
         t.press(KeyCode::Right);
         t.press(KeyCode::Delete);
         assert!(t.rack.draw(60) == before && t.on() == (false, false, false));
+    }
+
+    #[test]
+    fn one_sidebar_takes_the_place_of_the_other() {
+        let (rack, settings) = (Some(Side::Rack), Some(Side::Settings));
+        for (before, key, after) in [
+            ("", "e", rack),
+            ("", "o", settings),
+            ("e", "e", None),
+            ("e", "o", settings),
+            ("o", "e", rack),
+            ("o", "o", None),
+            ("o", "a", rack),
+            ("o", "s", rack),
+            ("o", "l", rack),
+        ] {
+            let mut t = Test::new(WIDE);
+            t.keys(before);
+            t.keys(key);
+            assert_eq!(t.view.side, after, "{before} {key}");
+            assert_eq!(t.rack.choosing(), "asl".contains(key));
+        }
+        // A list in the rack closes along with it.
+        let mut t = Test::new(WIDE);
+        t.keys("ao");
+        assert!(!t.rack.choosing() && t.view.side == settings);
+        // The full screen, the gallery and both give back the right one.
+        for open in ["e", "o"] {
+            let mut t = Test::new(WIDE);
+            t.keys(open);
+            let side = t.view.side;
+            t.press(F11);
+            t.press(F11);
+            assert_eq!(t.view.side, side);
+            t.rack.show_gallery(&["cube", "orb"]);
+            t.view.settle(&mut t.rack, t.room);
+            t.press(F11);
+            assert_eq!(t.view.side, None);
+            t.press(ESC);
+            t.press(ESC);
+            assert_eq!(t.view.side, side);
+        }
+    }
+
+    #[test]
+    fn escape_goes_from_a_page_back_to_settings_first() {
+        let mut t = Test::new(WIDE);
+        t.keys("o");
+        t.press(KeyCode::Up); // round to the last one, the clocks
+        t.press(KeyCode::Enter);
+        let title = |t: &Test| t.view.draw(&t.rack, 30)[0].clone();
+        assert!(title(&t).contains("Settings › Clocks"));
+        t.keys("?");
+        t.press(ESC);
+        assert!(title(&t).contains("Clocks") && !t.view.help);
+        t.press(ESC);
+        assert!(!title(&t).contains("Clocks") && t.view.controls());
+        t.press(ESC);
+        assert!(!t.view.controls());
+    }
+
+    #[test]
+    fn keys_for_playing_work_in_settings() {
+        let mut t = Test::new(WIDE);
+        let on = |t: &Test| t.rack.config.is_on(Name::Auto);
+        let before = t.rack.layers().len();
+        t.keys("oA");
+        assert!(!on(&t));
+        t.keys("+i");
+        assert_eq!(t.rack.config[Name::Sensitivity].value, 1.25);
+        assert_eq!(t.rack.config.input(), Source::Mic);
+        t.keys("i");
+        // But space is for the setting: the first one of the next group.
+        t.press(KeyCode::Tab);
+        t.keys(" ");
+        assert!(on(&t) && t.rack.layers().len() == before);
+        // The selected one is remembered.
+        t.keys("oo ");
+        assert!(!on(&t));
+    }
+
+    #[test]
+    fn the_mouse_goes_to_the_sidebar_that_is_open() {
+        let mut t = Test::new(WIDE);
+        let click = Mouse::Down(MouseButton::Left);
+        // The right end of a slider, on any line.
+        let all = |t: &mut Test| {
+            for y in 0..40 {
+                t.view.mouse(&mut t.rack, click, 31, y, 40);
+                t.view.mouse(&mut t.rack, Mouse::Up, 31, y, 40);
+            }
+        };
+        let fade = |t: &Test| t.rack.config[Name::PatchFade].value;
+        all(&mut t);
+        t.keys("e");
+        all(&mut t);
+        assert_eq!(fade(&t), 3.0);
+        t.keys("o");
+        all(&mut t);
+        assert_eq!(fade(&t), 8.0);
     }
 
     #[test]
@@ -471,7 +615,7 @@ mod tests {
             t.keys(keys);
             assert!(shows(&t));
             t.keys("e");
-            assert!(shows(&t) && t.view.open);
+            assert!(shows(&t) && t.view.controls());
             // The help is in the same place. `t` brings back the timeline.
             t.keys("?");
             assert!(!shows(&t));
@@ -490,12 +634,11 @@ mod tests {
                 t.press(back);
                 assert!(shows(&t));
             }
-            // Escape closes it last, and only then quits.
+            // Escape closes it last.
             t.press(ESC);
-            assert!(shows(&t) && !t.view.open);
+            assert!(shows(&t) && !t.view.controls());
             assert_eq!(t.press(ESC), Action::Nothing);
             assert!(!shows(&t));
-            assert_eq!(t.press(ESC), Action::Quit);
         }
     }
 

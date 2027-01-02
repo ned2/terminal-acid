@@ -15,12 +15,12 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use capture::Capture;
 use screen::{Screen, Wait};
 use terminal_acid_core::audio::{Analyser, BUFFER, Source};
-use terminal_acid_core::input::{KeyEvent, Mouse, MouseButton};
+use terminal_acid_core::input::{KeyCode, KeyEvent, Mouse, MouseButton};
 use terminal_acid_core::log::Log;
 use terminal_acid_core::marks::Notes;
 use terminal_acid_core::rack::Rack;
 use terminal_acid_core::render::{Renderer, Uniforms};
-use terminal_acid_core::settings::Graphics;
+use terminal_acid_core::settings::{Graphics, Name};
 use terminal_acid_core::storage::Folder;
 use terminal_acid_core::timeline::Timeline;
 use terminal_acid_core::view::{Action, View};
@@ -54,7 +54,7 @@ Keys: shift with an arrow  select a component    space  bring it in or out
       x  no, not this one    z  worse: it is unpleasant to look at
       A  let it change by itself, on drops and beats
       s  save a patch   l  load one   b  look through the gallery
-      e  open or close the controls    ?  show all the keys
+      e  open or close the rack    o  the settings    ?  show all the keys
       t  show the last minute of the music, and when the triggers fired; again for its
          pitches, and again to close it
       i  switch between microphone and system audio
@@ -65,7 +65,7 @@ Edits in crates/core/src/shaders show up as soon as you save. A new .wgsl file
 in its components folder, with a .toml file beside it, becomes a new component.
 
 Every start is the same, unless you save something: s saves a patch, and D in the
-controls makes a slider's value your default. Your files are in
+rack or the settings makes a slider's value your default. Your files are in
 ~/.config/terminal-acid, and edits to them show up at once too.";
 
 struct Options {
@@ -204,10 +204,11 @@ fn stop_signals() -> Result<Arc<AtomicBool>> {
 fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     // Open the GPU before touching the terminal, so errors print normally.
     let mut renderer = Renderer::new(16, 16)?;
-    let mut capture = Capture::start(options.source.unwrap_or(rack.config.input));
+    if let Some(source) = options.source {
+        rack.set_input(source);
+    }
+    let mut capture = Capture::start(rack.config.input());
     let mut analyser = Analyser::new();
-    let mut usual_gain = rack.config.sensitivity.value;
-    analyser.gain = usual_gain;
     if let Some(path) = &options.mark {
         let notes = Notes::open(path).with_context(|| format!("could not write {path}"))?;
         analyser.beats.notes = Some(notes);
@@ -223,7 +224,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     let mut view = View::new(&rack.config, screen.room());
     // It is written all the time, so that the timeline is full when you open it. With as
     // much as it can ever show, a longer one is full at once too.
-    let seconds = &rack.config.timeline;
+    let seconds = &rack.config[Name::Timeline];
     let mut log = Log::new(seconds.max, capture.source);
     let mut timeline = Timeline::new(seconds.value);
     let (w, h) = screen.picture_size();
@@ -256,11 +257,14 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     // A click on a button is the same as its key, but isn't typed into a
                     // name.
                     if mouse == Some(Mouse::Down(MouseButton::Left)) && !view.typing(rack) {
-                        pressed = screen.button(event.column, event.row).map(KeyEvent::from);
+                        let button = screen.button(event.column, event.row);
+                        // In the gallery, that key is for something else.
+                        let other = rack.in_gallery() && button == Some(KeyCode::Char('o'));
+                        pressed = button.filter(|_| !other).map(KeyEvent::from);
                     }
                     if let Some(mouse) = mouse.filter(|_| pressed.is_none() && view.controls()) {
                         let x = event.column as i32 - (screen.cols as i32 - rack::WIDTH as i32);
-                        rack.mouse(mouse, x, event.row, screen.picture_rows());
+                        view.mouse(rack, mouse, x, event.row, screen.picture_rows());
                     }
                 }
                 Event::Resize(..) => {
@@ -275,32 +279,19 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                     Action::Nothing => {}
                     Action::Quit => quit = true,
                     Action::Mark => analyser.beats.notes.iter_mut().for_each(Notes::mark),
-                    Action::SwitchInput => {
-                        let source = if capture.source == Source::Mic {
-                            Source::System
-                        } else {
-                            Source::Mic
-                        };
-                        capture = Capture::start(source);
-                        log.input(source);
-                        // The two sources differ hugely in level, so start afresh.
-                        let gain = analyser.gain;
-                        let mut notes = analyser.beats.notes.take();
-                        if let Some(notes) = &mut notes {
-                            notes.start();
-                        }
-                        analyser = Analyser::new();
-                        analyser.beats.notes = notes;
-                        analyser.gain = gain;
-                    }
-                    Action::Louder => {
-                        analyser.gain = rack.config.sensitivity.louder(analyser.gain);
-                    }
-                    Action::Quieter => {
-                        analyser.gain = rack.config.sensitivity.quieter(analyser.gain);
-                    }
                 }
             }
+        }
+        if capture.source != rack.config.input() {
+            capture = Capture::start(rack.config.input());
+            log.input(capture.source);
+            // They differ hugely in level, so start afresh.
+            let mut notes = analyser.beats.notes.take();
+            if let Some(notes) = &mut notes {
+                notes.start();
+            }
+            analyser = Analyser::new();
+            analyser.beats.notes = notes;
         }
 
         let now = Instant::now();
@@ -313,8 +304,9 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         if quit || stop.load(Ordering::Relaxed) {
             return Ok(());
         }
+        analyser.gain = rack.config[Name::Sensitivity].value;
         analyser.beats.margin = rack.beat_threshold();
-        analyser.beats.tempo.bar_beats = rack.config.bar.value;
+        analyser.beats.tempo.set_bar(rack.config[Name::Bar].value);
         analyser.beats.hits.long = rack.drop_break();
         let levels = analyser.listen(&samples, fresh, dt);
         log.hear(&samples, fresh);
@@ -339,13 +331,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         let time = (now - start).as_secs_f32();
         let uniforms = Uniforms::new(size, time, dt, levels, analyser.scroll);
         rack.poll(&mut renderer);
-        // You may have edited your settings. What you have changed since stays.
-        let gain = rack.config.sensitivity.value;
-        if analyser.gain == usual_gain {
-            analyser.gain = gain;
-        }
-        usual_gain = gain;
-        timeline.seconds = rack.config.timeline.value;
+        timeline.seconds = rack.config[Name::Timeline].value;
         // In this order, a change on a beat is in the very next picture.
         rack.run_auto(&levels, dt);
         rack.grant();
@@ -375,11 +361,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 screen::status_room(screen.cols),
             )),
         };
-        let sidebar = if view.controls() {
-            rack.draw(screen.picture_rows())
-        } else {
-            Vec::new()
-        };
+        let sidebar = view.draw(rack, screen.picture_rows());
         let panel = view.help(rack, screen.room());
         if screen.show(
             &mut pixels,
@@ -407,7 +389,7 @@ fn snapshot(path: &str, rack: &mut Rack) -> Result<()> {
         bail!("shader error: {e}");
     }
     let mut analyser = Analyser::new();
-    analyser.beats.tempo.bar_beats = rack.config.bar.value;
+    analyser.beats.tempo.set_bar(rack.config[Name::Bar].value);
     let mut samples = vec![0.0; BUFFER];
     let mut pixels = Vec::new();
     let dt = 1.0 / 60.0;

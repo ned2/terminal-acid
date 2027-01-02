@@ -3,18 +3,15 @@
 //! follow is the signals, which don't care how the triggers are set. Only the break
 //! is for both, so that there is one answer to what a drop is.
 
+use super::Rack;
 use super::ideas::Wish;
-use super::{AUTO, Knob, Rack};
 use crate::audio::Levels;
 use crate::log::{What, Why};
-use crate::settings::{Settings, TriggerSettings};
-
-/// The positions of the slider for auto mode.
-pub const MODES: [&str; 2] = ["off", "on"];
+use crate::settings::{Name, SWITCH};
 
 /// Each with its name and what it listens for. If several fire at once, the first one
 /// wins.
-const TRIGGERS: [(&str, &str); 3] = [
+pub const TRIGGERS: [(&str, &str); 3] = [
     ("Drop", "the bass comes back"),
     ("Hit", "one of the hardest beats lately"),
     ("Beat", "any beat, after a while"),
@@ -31,46 +28,6 @@ const TAKEOVER: f32 = 0.35;
 const GLANCE: f32 = 0.5;
 /// Seconds that it shows which of them has fired.
 const SHOWN: f32 = 1.5;
-
-/// Something that changes the patch when it hears what it listens for.
-pub struct Trigger {
-    pub name: &'static str,
-    pub hears: &'static str,
-    pub on: bool,
-    /// What it does is always the first.
-    pub knobs: Vec<Knob>,
-}
-
-impl Trigger {
-    pub fn all(config: &Settings) -> [Self; 3] {
-        std::array::from_fn(|i| {
-            let (name, hears) = TRIGGERS[i];
-            let TriggerSettings { on, params, .. } = config.triggers[i].clone();
-            Self {
-                name,
-                hears,
-                on,
-                knobs: params.map(Knob::new).into(),
-            }
-        })
-    }
-
-    fn get(&self, slider: &str) -> Option<f32> {
-        let knob = self.knobs.iter().find(|k| k.param.name == slider)?;
-        Some(knob.param.value)
-    }
-
-    fn wish(&self) -> Wish {
-        Wish::ALL[self.knobs[0].param.value as usize]
-    }
-
-    /// Where a setting of it is in your file.
-    pub fn setting(&self, name: &str) -> Vec<String> {
-        ["triggers", &self.name.to_lowercase(), name]
-            .map(str::to_owned)
-            .into()
-    }
-}
 
 pub struct Auto {
     /// Seconds since the patch last changed in any way.
@@ -110,24 +67,26 @@ impl Auto {
 
 impl Rack {
     fn auto_on(&self) -> bool {
-        self.shared[AUTO].param.value > 0.5
+        self.config.is_on(Name::Auto)
     }
 
     pub(super) fn switch_auto(&mut self) {
-        let next = usize::from(!self.auto_on());
-        self.shared[AUTO].param.set(next as f32);
-        self.message = format!("auto {}", MODES[next]);
+        self.switch(Name::Auto);
+        self.message = format!("auto {}", SWITCH[usize::from(self.auto_on())]);
     }
 
-    pub(super) fn switch_trigger(&mut self, i: usize) {
-        let t = &mut self.triggers[i];
-        t.on = !t.on;
-        self.message = format!("{} {}", t.name, MODES[usize::from(t.on)]);
+    fn is_trigger_on(&self, i: usize) -> bool {
+        self.config.is_on(Name::TRIGGERS[i][0])
+    }
+
+    /// What a trigger asks for.
+    fn wants(&self, i: usize) -> Wish {
+        Wish::ALL[self.config[Name::TRIGGERS[i][1]].value as usize]
     }
 
     /// How long the bass has to be away for a drop.
     pub fn drop_break(&self) -> f32 {
-        self.triggers[DROP].get("break").unwrap_or(3.0)
+        self.config[Name::Break].value
     }
 
     /// Nothing changes under your hands.
@@ -137,8 +96,12 @@ impl Rack {
 
     /// Whether anything could ask for this, so that it's worth having ready.
     pub(super) fn is_useful(&self, wish: Wish) -> bool {
-        matches!(wish, Wish::Surprise | Wish::Mutate)
-            || self.auto_on() && self.triggers.iter().any(|t| t.on && t.wish() == wish)
+        matches!(wish, Wish::Surprise | Wish::Mutate) || self.auto_on() && self.does_any(wish)
+    }
+
+    /// Whether there is a trigger for this that is on.
+    fn does_any(&self, wish: Wish) -> bool {
+        (0..TRIGGERS.len()).any(|i| self.is_trigger_on(i) && self.wants(i) == wish)
     }
 
     /// Whether a trigger hears what it listens for.
@@ -155,7 +118,8 @@ impl Rack {
         let rest = match self.auto.last {
             // It takes over from the others at once, but not from itself.
             Some(DROP) if i == DROP => TAKEOVER,
-            _ => self.triggers[i].get("rest").unwrap_or(0.0),
+            _ if i == DROP => 0.0,
+            _ => self.config[Name::TRIGGERS[i][2]].value,
         };
         self.auto.hold.max(rest - self.auto.passed)
     }
@@ -171,15 +135,13 @@ impl Rack {
             self.auto.hold -= dt;
         }
         // Before any of them fires, as then the others have to rest.
-        let held: Vec<_> = (0..self.triggers.len())
-            .map(|i| self.held_back(i))
-            .collect();
+        let held: Vec<_> = (0..TRIGGERS.len()).map(|i| self.held_back(i)).collect();
         let mut late = self.wish.is_some();
         for (i, held) in held.into_iter().enumerate() {
             if !self.hears(i, levels) {
                 continue;
             }
-            let wish = self.triggers[i].wish();
+            let wish = self.wants(i);
             let why = match held {
                 _ if paused => Some(Why::Paused),
                 None if late => Some(Why::Late),
@@ -203,7 +165,7 @@ impl Rack {
         let left = self.resting(i);
         if !self.auto_on() {
             Some(Why::AutoOff)
-        } else if !self.triggers[i].on {
+        } else if !self.is_trigger_on(i) {
             Some(Why::Off)
         } else if left <= 0.0 {
             None
@@ -248,11 +210,6 @@ impl Rack {
         self.auto.last = Some(HIT);
     }
 
-    fn plays_presets(&self) -> bool {
-        let on = self.triggers.iter().filter(|t| t.on);
-        on.into_iter().any(|t| t.wish() == Wish::Preset)
-    }
-
     /// Whether a trigger has just changed the patch.
     pub(super) fn just_fired(&self, i: usize) -> bool {
         self.auto.last == Some(i) && self.auto.passed < SHOWN
@@ -260,9 +217,8 @@ impl Rack {
 
     /// What a trigger is waiting for.
     pub(super) fn trigger_status(&self, i: usize) -> String {
-        let t = &self.triggers[i];
         let left = self.resting(i);
-        if !t.on {
+        if !self.is_trigger_on(i) {
             "off: space switches it on".into()
         } else if !self.auto_on() {
             "auto mode is off: A switches it on".into()
@@ -272,7 +228,7 @@ impl Rack {
             format!("waits for you to finish: {:.0} s", left.ceil())
         } else if left > 0.0 {
             format!("resting: {:.0} s", left.ceil())
-        } else if t.wish() == Wish::Preset && !self.has_idea(Wish::Preset) {
+        } else if self.wants(i) == Wish::Preset && !self.has_idea(Wish::Preset) {
             "no other patch saved yet".into()
         } else {
             format!("ready for {}", ["a drop", "a hard beat", "any beat"][i])
@@ -281,13 +237,13 @@ impl Rack {
 
     /// For the status line.
     pub fn auto_status(&self) -> String {
-        let fired = (0..self.triggers.len()).find(|i| self.just_fired(*i));
+        let fired = (0..TRIGGERS.len()).find(|i| self.just_fired(*i));
         match fired {
             _ if !self.auto_on() => "auto off".into(),
             // Presets don't need any ideas.
-            _ if self.ideas.stopped && !self.plays_presets() => "auto stopped".into(),
+            _ if self.ideas.stopped && !self.does_any(Wish::Preset) => "auto stopped".into(),
             _ if self.auto_paused() => "auto paused".into(),
-            Some(i) => format!("auto {}!", self.triggers[i].name.to_lowercase()),
+            Some(i) => format!("auto {}!", TRIGGERS[i].0.to_lowercase()),
             None => "auto on".into(),
         }
     }
@@ -374,13 +330,13 @@ mod tests {
         near(wait(&mut r, 0.5), 45.0, BEAT, Wish::Surprise);
         assert_eq!((wait(&mut r, 0.2), wait(&mut r, 0.0)), (None, None));
         // Their sliders.
-        r.triggers[HIT].knobs[0].param.set(0.0);
-        r.triggers[HIT].knobs[1].param.set(3.0);
+        r.config[Name::HitDoes].set(0.0);
+        r.config[Name::HitRest].set(3.0);
         near(wait(&mut r, 0.9), 3.0, HIT, Wish::Surprise);
         // Switched off, the others still work.
-        r.switch_trigger(HIT);
+        r.switch(Name::HitOn);
         near(wait(&mut r, 1.0), 45.0, BEAT, Wish::Surprise);
-        r.switch_trigger(BEAT);
+        r.switch(Name::BeatOn);
         assert_eq!(wait(&mut r, 1.0), None);
         r.run_auto(&a_drop(), DT);
         assert!(r.wish.take().is_some() && r.auto.last == Some(DROP));
@@ -413,9 +369,9 @@ mod tests {
         };
         assert!(matches!(why(hear(&mut r, beat(1.0))), Why::Resting(left) if left > 9.0));
         r.auto.passed = 20.0;
-        r.triggers[HIT].knobs[0].param.set(4.0); // no patches are saved
+        r.config[Name::HitDoes].set(4.0); // no patches are saved
         assert_eq!(why(hear(&mut r, beat(1.0))), Why::NoIdea);
-        r.switch_trigger(HIT);
+        r.switch(Name::HitOn);
         assert_eq!(why(hear(&mut r, beat(1.0))), Why::Off);
         r.dragging = Some(1);
         assert_eq!(why(hear(&mut r, beat(1.0))), Why::Paused);
@@ -423,7 +379,7 @@ mod tests {
         r.switch_auto();
         assert_eq!(why(hear(&mut r, beat(1.0))), Why::AutoOff);
         r.switch_auto();
-        r.switch_trigger(HIT);
+        r.switch(Name::HitOn);
         r.slots[0].knobs[1].param.set(1.5);
         let events = hear(&mut r, a_drop());
         assert_eq!(events[0], What::You);
@@ -462,7 +418,7 @@ mod tests {
         let mut r = rack();
         assert!(!r.has_idea(Wish::Swap) && !r.is_useful(Wish::Tweak));
         for (i, wish) in [(2.0, Wish::Swap), (3.0, Wish::Tweak)] {
-            r.triggers[HIT].knobs[0].param.set(i);
+            r.config[Name::HitDoes].set(i);
             let begun = std::time::Instant::now();
             while !r.has_idea(wish) {
                 assert!(begun.elapsed().as_secs() < 30, "no {wish:?}");
@@ -477,7 +433,7 @@ mod tests {
             r.grant();
             assert_ne!(r.to_text(), before);
         }
-        r.switch_trigger(HIT);
+        r.switch(Name::HitOn);
         assert!(!r.is_useful(Wish::Tweak));
     }
 
@@ -496,8 +452,8 @@ mod tests {
                 store.files.write(&store.patch(name), &text).unwrap();
             }
             r.store = Some(store);
-            r.triggers[DROP].knobs[0].param.set(4.0);
-            assert_eq!(r.triggers[DROP].wish(), Wish::Preset);
+            r.config[Name::DropDoes].set(4.0);
+            assert_eq!(r.wants(DROP), Wish::Preset);
             Self(folder)
         }
     }
@@ -707,48 +663,5 @@ mod tests {
         r.components[0].source.push_str("// changed\n");
         r.compile(&mut Renderer::new(16, 16).unwrap());
         assert!(r.dragging.is_none());
-    }
-
-    #[test]
-    fn triggers_are_selected_and_set_like_components() {
-        let mut r = rack();
-        let shift = |r: &mut Rack, code| r.key(KeyEvent::new(code, KeyModifiers::SHIFT));
-        r.select(0, true);
-        shift(&mut r, KeyCode::Down); // the cube is the only source
-        assert_eq!(r.trigger, Some(DROP));
-        shift(&mut r, KeyCode::Right);
-        assert_eq!((r.trigger, r.knobs()), (Some(HIT), 2 + r.shared.len()));
-        r.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        r.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert!(r.triggers[HIT].knobs[1].param.value == 11.0);
-        let patch = r.to_text();
-        press(&mut r, 'c'); // these follow nothing
-        press(&mut r, 'k');
-        r.key(KeyEvent::from(KeyCode::Delete));
-        press(&mut r, ']');
-        press(&mut r, ' ');
-        assert!(!r.triggers[HIT].on && r.triggers[HIT].knobs[1].links == [None; 2]);
-        assert_eq!(r.to_text(), patch);
-        // A new patch leaves them alone, and selected.
-        press(&mut r, 'g');
-        r.grant();
-        assert_ne!(r.to_text(), patch);
-        assert_eq!((r.trigger, r.knob), (Some(HIT), 1));
-        press(&mut r, 'r');
-        assert!(r.triggers[HIT].knobs[1].param.value == 10.0);
-        shift(&mut r, KeyCode::Up);
-        assert_eq!((r.trigger, r.knob), (None, 0));
-        // From a trigger to what plays.
-        r.select_trigger(Some(HIT));
-        press_tab(&mut r);
-        assert!(r.trigger.is_none() && r.slots[r.selected].on);
-        // With the controls closed, space is for components.
-        r.trigger = Some(HIT);
-        r.controls_closed();
-        assert_eq!(r.trigger, None);
-    }
-
-    fn press_tab(r: &mut Rack) {
-        r.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     }
 }

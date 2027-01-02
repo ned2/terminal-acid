@@ -26,7 +26,7 @@ It always opens with the same rack. To start with something else, use `--patch` 
 the name of a patch or a list of components, such as
 `--patch cube,kaleidoscope,trails`. `--help` lists the other options.
 
-Nothing else carries over by itself either: how you have set the sliders and the triggers
+Nothing else carries over by itself either: how you have set the sliders and the settings
 is gone when you quit, unless you [save it](#your-own-defaults).
 
 What you had last time is in the list of patches (`l`) as `(last session)`, in case you
@@ -35,7 +35,9 @@ didn't save it.
 | Key | |
 |---|---|
 | `?` | show or hide the list of keys |
-| `e` | open or close the controls |
+| `e` | open or close the rack |
+| `o` | open or close the [settings](#the-settings) |
+| `esc` | close what is open, one thing at a time |
 | `t` | the timeline: the waveform, then the spectrogram, then off (needs Kitty graphics) |
 | `i` | switch between microphone and system audio |
 | `+` `-` | sensitivity |
@@ -52,7 +54,7 @@ bass, and a clock that goes on steadily, such as a slow wave, or both at once.
 
 | Key | |
 |---|---|
-| `shift` with an arrow | select another component or a trigger (`alt` works too) |
+| `shift` with an arrow | select another component (`alt` works too) |
 | `tab` | go to the next component that is playing |
 | `↑` `↓` | choose a slider |
 | `←` `→` | change it; faster with `ctrl` |
@@ -85,9 +87,31 @@ The list of patches stays open while you try them, and shows what is playing in 
 `esc` closes it.
 
 A new patch fades in over the old one, or the sliders glide if nothing else is
-different. **Patch fade**, under Global in the sidebar, sets how many seconds that
+different. **Patch fade**, in the settings, is how many seconds that
 takes; at 0 it changes at once. The old patch plays on while it fades, even if you
 change again before it has gone.
+
+## The settings
+
+Everything that isn't part of a patch is in a sidebar of its own, in the same place as the
+rack: how loud the sound is taken to be, how patches change, what the triggers do, how
+sharp the picture is and how fast the clocks go. What you change counts at once. The line
+at the bottom says what the selected setting does.
+
+| Key | |
+|---|---|
+| `↑` `↓` | choose a setting |
+| `tab` | go to the next group |
+| `←` `→` | change it; faster with `ctrl` |
+| `space` | switch it on or off; anywhere in a trigger's group, the trigger |
+| `enter` | open the page for the clocks; `esc` goes back |
+| `0` `D` | to your default, or make this your default |
+| `r` `R` | the same for the whole group |
+
+The keys for playing, such as `g`, `m` and `u`, work here too.
+
+The microphone is never switched on by accident: only `i`, a click on `mic`, or `enter`
+when it asks does that. To have it on at every start, `D` wants a second press.
 
 ## The music
 
@@ -104,7 +128,9 @@ jumps and when components react to a drop, even with the trigger or auto mode of
 
 **Clocks** move sliders as well, but steadily. `pulse` swells on each beat of the tempo,
 and `bar` once in four beats, though it can't tell which of them is the first. `wave`
-takes 8 seconds and `slow` 30, whatever is playing.
+takes 8 seconds and `slow` 30, whatever is playing. You can change all but the first on
+the **Clocks** page of the settings, which shows how each one moves. They are the same for
+every patch.
 
 The status bar shows the tempo. It takes a few seconds to find, and shows `–` if there
 is no steady beat; then `pulse` and `bar` are still. It may count half or twice as fast
@@ -126,18 +152,19 @@ as you would.
   before any comes again.
 
 **Rest** is how many seconds must have passed since the last change. When you change
-something yourself, they all wait five seconds. Select a trigger below the components
-to see what it is waiting for, and switch it on or off with `space`.
+something yourself, they all wait five seconds. Select a trigger in the settings to see
+what it is waiting for, and switch it on or off with `space`.
 
 Auto mode is on at the start; `A` switches it off. These changes hit at once, with
-only a short ghost of the old patch. Set **Patch fade** to 0 for a clean cut.
+only a short ghost of the old patch. Set **Patch fade** to 0 for a clean cut. It goes on
+while the settings are open, so you can see what the triggers do.
 
 In the status line, `drop ○` means that a drop may be coming, and `drop ●` that it
 has just come. `auto hit!` shows which trigger has just changed the patch.
 
 **The timeline** (`t`) shows the sound of the last minute over the top of the picture, with
 now at the right edge. Each trigger has its own symbol, which is also in front of its
-name in the controls: `▼` Drop, `▲` Hit and `■` Beat.
+name in the settings: `▼` Drop, `▲` Hit and `■` Beat.
 
 - A large symbol with a line below it is where the trigger changed the patch.
 - A small one at the bottom is a drop or a hard beat that was heard, but changed nothing:
@@ -151,16 +178,15 @@ edges: look for it going dark, for how long, and whether it comes back all at on
 `t` closes the timeline.
 
 There is a faint line every ten seconds. The timeline needs Kitty graphics, so it isn't
-there inside tmux or over SSH. How many seconds it shows is `timeline` under `[screen]`
-in the settings.
+there inside tmux or over SSH. **Timeline**, in the settings, is how many seconds it shows.
 
 Press `?` for the rest.
 
 ## Your own defaults
 
 `D` makes how the selected slider is set, and what it follows, your default. From then on
-it starts like that, and surprises begin there too. This works for the triggers and the
-Global sliders as well. A `•` after a name means that your default isn't the one that
+it starts like that, and surprises begin there too. This works in the settings as
+well. A `•` after a name means that your default isn't the one that
 ships. To go back to that one, press `0` twice and then `D`.
 
 Your files are in `~/.config/terminal-acid/`, and you can edit them too. They only say
@@ -195,10 +221,11 @@ sidebar = "rack"
 
 All the settings are in
 [`crates/core/src/settings.toml`](crates/core/src/settings.toml). The sliders of each
-component are in `crates/core/src/shaders/components/`. What is under `[start]`, the
-`input` and `full_screen` only count at the start.
+component are in `crates/core/src/shaders/components/`. What is under `[start]` and
+`full_screen` only count at the start, and so does an `input` of `"mic"`.
 
-A mistake in a file only costs the entry that it is in, and the program says where it is.
+A mistake in a file only costs the entry that it is in. The program says where it is, and
+the settings show it until the file is right.
 
 ## Patches
 

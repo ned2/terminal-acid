@@ -9,6 +9,7 @@ mod evolve;
 mod gallery;
 pub mod ideas;
 mod judge;
+mod options;
 mod patches;
 mod sidebar;
 mod sweep;
@@ -22,20 +23,21 @@ use crate::audio::Levels;
 use crate::input::{KeyCode, KeyEvent};
 use crate::patch::{Setting, tidy};
 use crate::render::{Blend, Layer, Renderer};
-use crate::settings::{Pace, Settings, Strengths};
+use crate::settings::{Name, Pace, Settings, Strengths};
 use crate::shaders::{FOLDER, INTERVAL, SETTINGS, read, read_all};
 use crate::signals::{Kind, Link, Signal};
 use crate::slider::{Param, alike};
 use crate::spec::{Spec, sliders};
 use crate::storage::Storage;
 use crate::yours::{lay, with_amount};
-use auto::{Auto, Trigger};
+use auto::Auto;
 use change::Changes;
 use defaults::{Yours, Zero};
 use evolve::{Rng, Step};
 use gallery::Gallery;
 use ideas::{Ideas, Wish};
 use judge::Disliked;
+use options::Panel;
 use patches::{Answer, Entry, Store};
 pub use sidebar::WIDTH;
 
@@ -91,10 +93,6 @@ const BUILT_IN: [(&str, &str, &str); 32] = built_in![
 
 /// Those that are out cost nothing to draw.
 const MAX_SLOTS: usize = 48;
-/// The places of the sliders that every component shows.
-const THRESHOLD: usize = 0;
-const FADE_TIME: usize = 1;
-const AUTO: usize = 2;
 /// The whole shader for a component but for its sliders. It comes first, to keep its
 /// line numbers.
 pub fn complete(component: &str) -> String {
@@ -690,29 +688,32 @@ fn layers(slots: &[Slot]) -> Vec<Layer<'_>> {
 }
 
 pub struct Rack {
-    /// How everything is set when it starts: what ships, with yours over it.
+    /// How everything is set that isn't part of a patch.
     pub config: Settings,
+    /// Which of that the sidebar shows.
+    panel: Panel,
     yours: Yours,
     common: String,
     components: Vec<Component>,
     /// Goes up with each component that is compiled.
     shaders: u32,
     slots: Vec<Slot>,
-    /// The beat threshold, the patch fade and auto mode, which are the same whatever
-    /// is playing.
-    shared: [Knob; 3],
     auto: Auto,
-    triggers: [Trigger; 3],
-    /// The selected trigger, if it isn't a component that is selected.
-    trigger: Option<usize>,
     changes: Changes,
     /// Lit for a moment on each beat.
     beat_light: bool,
+    /// Beats a minute, and where each clock is, from 0 to 1.
+    bpm: Option<f32>,
+    clocks: [f32; 4],
+    /// The speed of the clocks that go by themselves, and how many turns they are
+    /// ahead of where they would be if it had always been that.
+    speeds: [f32; 2],
+    ahead: [f32; 2],
     next_id: u64,
     selected: usize,
     /// The selected slider of the selected component.
     knob: usize,
-    /// The slider that was last selected, for each component and trigger.
+    /// The slider that was last selected, for each component.
     knobs_left: BTreeMap<String, usize>,
     menu: Menu,
     /// The list of patches, as it was when it was opened, and what plays in each.
@@ -769,24 +770,31 @@ impl Rack {
     fn new() -> Self {
         let config = Settings::shipped();
         let components = BUILT_IN.map(|(name, source, spec)| {
-            Component::new(name.into(), source.into(), spec.into(), &config.amount)
+            Component::new(
+                name.into(),
+                source.into(),
+                spec.into(),
+                &config[Name::Amount],
+            )
         });
         Self::with(config, components.into())
     }
 
     fn with(config: Settings, components: Vec<Component>) -> Self {
-        let shared = [&config.beat_threshold, &config.patch_fade, &config.auto];
+        let pace = config.pace();
         Self {
             common: COMMON.into(),
             components,
             shaders: 0,
             slots: Vec::new(),
-            shared: shared.map(|p| Knob::new(p.clone())),
             auto: Auto::new(),
-            triggers: Trigger::all(&config),
-            trigger: None,
+            panel: Panel::new(),
             changes: Changes::new(),
             beat_light: false,
+            bpm: None,
+            clocks: [0.0; 4],
+            speeds: [pace.wave, pace.slow],
+            ahead: [0.0; 2],
             next_id: 0,
             selected: 0,
             knob: 0,
@@ -839,7 +847,7 @@ impl Rack {
                 }
             }
             let (source, spec) = (source.into(), spec.to_string());
-            Component::new(name.into(), source, spec, &config.amount)
+            Component::new(name.into(), source, spec, &config[Name::Amount])
         });
         Self::with(config, components.into())
     }
@@ -939,9 +947,9 @@ impl Rack {
                 }
                 None => {
                     let spec = spec.unwrap_or_default();
-                    let mut c = Component::new(name, source, spec, &self.config.amount);
+                    let mut c = Component::new(name, source, spec, &self.config[Name::Amount]);
                     c.yours = self.yours.about(&c.name);
-                    c.lay_out(&self.config.amount);
+                    c.lay_out(&self.config[Name::Amount]);
                     self.components.push(c);
                 }
             }
@@ -957,7 +965,7 @@ impl Rack {
             if now == c.tried {
                 continue;
             }
-            let result = c.read_spec(&self.config.amount).and_then(|params| {
+            let result = c.read_spec(&self.config[Name::Amount]).and_then(|params| {
                 let whole = whole.clone() + &declare(&params);
                 match renderer.load_component(&c.name, &whole) {
                     Ok(()) => Ok((params, whole)),
@@ -978,7 +986,7 @@ impl Rack {
             }
         }
         self.sort();
-        self.knob = self.knob.min(self.knobs().saturating_sub(1));
+        self.knob = self.knob.min(self.own().len().saturating_sub(1));
     }
 
     /// The first component that doesn't compile.
@@ -988,27 +996,27 @@ impl Rack {
 
     /// Loudness jump that counts as a beat; higher means fewer beats.
     pub fn beat_threshold(&self) -> f32 {
-        self.shared[THRESHOLD].param.value
+        self.config[Name::BeatThreshold].value
     }
 
     /// Seconds to change from one patch to another.
     #[cfg(test)]
     fn patch_fade(&self) -> f32 {
-        self.shared[FADE_TIME].param.value
+        self.config[Name::PatchFade].value
     }
 
     #[cfg(test)]
     fn set_patch_fade(&mut self, value: f32) {
-        self.shared[FADE_TIME].param.set(value);
+        self.config[Name::PatchFade].set(value);
     }
 
     /// Moves everything on by one frame.
     pub fn update(&mut self, levels: &Levels, time: f32, dt: f32) {
         self.beat_light = levels.beat > 0.4;
-        let pace = self.config.pace();
-        let triggers = self.triggers.iter_mut().flat_map(|t| &mut t.knobs);
-        for knob in self.shared.iter_mut().chain(triggers) {
-            knob.update(levels, pace, time, dt);
+        let pace = self.pace(time);
+        self.bpm = levels.bpm;
+        for (now, clock) in self.clocks.iter_mut().zip(Kind::Clock.signals()) {
+            *now = clock.value(levels, pace, time);
         }
         if self.in_gallery() {
             self.changes.outgoing.clear();
@@ -1026,6 +1034,22 @@ impl Rack {
                 self.selected -= 1;
             }
             self.select(self.selected.min(self.slots.len().saturating_sub(1)), false);
+        }
+    }
+
+    /// A clock that gets another speed goes on from where it is.
+    fn pace(&mut self, time: f32) -> Pace {
+        let pace = self.config.pace();
+        let speeds = [pace.wave, pace.slow];
+        for (i, now) in speeds.into_iter().enumerate() {
+            let before = std::mem::replace(&mut self.speeds[i], now);
+            if before != now {
+                self.ahead[i] = (self.ahead[i] + time / before - time / now).fract();
+            }
+        }
+        Pace {
+            ahead: self.ahead,
+            ..pace
         }
     }
 
@@ -1132,38 +1156,27 @@ impl Rack {
             .filter(same)
             .map_or(end, |i| i + 1);
         self.slots.insert(at, slot);
-        self.select_trigger(None);
         self.select(at, true);
     }
 
     fn select(&mut self, slot: usize, force: bool) {
-        if self.trigger.is_some() {
-            // The patch may change while you set a trigger.
-            self.selected = slot;
-            return;
-        }
         let other = slot != self.selected || force;
         self.selected = slot;
         if other {
             self.back_to_knob();
         }
-        self.knob = self.knob.min(self.knobs().saturating_sub(1));
+        self.knob = self.knob.min(self.own().len().saturating_sub(1));
     }
 
-    /// The name of the selected component or trigger.
+    /// The name of the selected component.
     fn here(&self) -> Option<&str> {
-        match self.trigger {
-            Some(t) => Some(self.triggers[t].name),
-            None => self.slots.get(self.selected).map(|s| s.component.as_str()),
-        }
+        self.slots.get(self.selected).map(|s| s.component.as_str())
     }
 
     /// Selects a slider, and remembers that for when you come back.
     fn select_knob(&mut self, knob: usize) {
         self.knob = knob;
-        if self.shared_at(knob).is_none()
-            && let Some(here) = self.here().map(str::to_owned)
-        {
+        if let Some(here) = self.here().map(str::to_owned) {
             self.knobs_left.insert(here, knob);
         }
     }
@@ -1180,16 +1193,7 @@ impl Rack {
     /// Selects another component, if there is one that way.
     fn go_to(&mut self, slot: Option<usize>) {
         if let Some(slot) = slot {
-            self.select_trigger(None);
             self.select(slot, false);
-        }
-    }
-
-    /// Selects a trigger, or goes back to the components.
-    fn select_trigger(&mut self, trigger: Option<usize>) {
-        if trigger != self.trigger {
-            self.trigger = trigger;
-            self.back_to_knob();
         }
     }
 
@@ -1198,9 +1202,7 @@ impl Rack {
     fn step(&mut self, forward: bool) {
         let all = [self.column(true), self.column(false)].concat();
         let here = all.iter().position(|i| *i == self.selected);
-        let here = here.filter(|_| self.trigger.is_none());
         let plays = |i: &&usize| self.slots[**i].on;
-        // From a trigger, to the first or the last.
         let next = if forward {
             let (before, after) = all.split_at(here.map_or(0, |h| h + 1));
             after.iter().chain(before).find(plays)
@@ -1214,40 +1216,9 @@ impl Rack {
         }
     }
 
-    /// Selects the one below or above. The triggers are under both columns.
-    fn step_in_column(&mut self, down: bool) {
-        let column = self.column(self.in_sources());
-        let end = if down { column.last() } else { column.first() };
-        if self.trigger.is_some() {
-            let next = if down { column.first() } else { column.last() };
-            self.go_to(next.copied());
-        } else if end.is_none_or(|i| *i == self.selected) {
-            self.select_trigger(Some(0));
-        } else {
-            self.go_to(along(&column, self.selected, down));
-        }
-    }
-
-    /// The sliders of the selected component or trigger.
+    /// The sliders of the selected component.
     fn own(&self) -> &[Knob] {
-        match self.trigger {
-            Some(t) => &self.triggers[t].knobs,
-            None => self.slots.get(self.selected).map_or(&[], |s| &s.knobs),
-        }
-    }
-
-    /// Whether the selected slider can follow the music. The shared ones can't:
-    /// one even decides what counts as a beat in the first place.
-    fn can_follow(&self) -> bool {
-        self.trigger.is_none() && self.shared_at(self.knob).is_none()
-    }
-
-    /// Says so if something is only for components.
-    fn needs_component(&mut self) -> bool {
-        if self.trigger.is_some() {
-            self.message = "that is only for components".into();
-        }
-        self.trigger.is_some()
+        self.slots.get(self.selected).map_or(&[], |s| &s.knobs)
     }
 
     fn toggle(&mut self, slot: usize) {
@@ -1332,55 +1303,28 @@ impl Rack {
         self.selected = to;
     }
 
-    /// How many sliders the selected one has, with the shared ones last.
-    fn knobs(&self) -> usize {
-        self.own().len() + self.shared.len()
-    }
-
-    fn knob_at(&self, i: usize) -> &Knob {
-        self.own()
-            .get(i)
-            .unwrap_or_else(|| &self.shared[self.shared_at(i).unwrap_or(0)])
-    }
-
-    fn knob_at_mut(&mut self, i: usize) -> &mut Knob {
-        if let Some(shared) = self.shared_at(i) {
-            return &mut self.shared[shared];
-        }
-        match self.trigger {
-            Some(t) => &mut self.triggers[t].knobs[i],
-            None => &mut self.slots[self.selected].knobs[i],
-        }
+    /// The selected slider. There is none in an empty rack.
+    fn chosen(&self) -> Option<&Knob> {
+        self.own().get(self.knob)
     }
 
     /// Does something to a slider for you, and not for a surprise.
     fn by_hand<T>(&mut self, i: usize, change: impl FnOnce(&mut Knob) -> T) -> T {
-        let in_slot = self.trigger.is_none() && self.shared_at(i).is_none();
-        let knob = self.knob_at_mut(i);
+        let slot = &mut self.slots[self.selected];
+        let knob = &mut slot.knobs[i];
         let before = knob.clone();
         let result = change(knob);
         if !knob.is_set_like(&before) {
             knob.within = None; // it is about your range now
-            if in_slot {
-                self.slots[self.selected].notice_tuning();
-            }
+            slot.notice_tuning();
         }
         result
     }
 
-    /// Which of the shared sliders this is, if it is one.
-    fn shared_at(&self, i: usize) -> Option<usize> {
-        i.checked_sub(self.knobs() - self.shared.len())
-    }
-
     fn connect_selected(&mut self, kind: Kind) {
-        if !self.can_follow() {
-            self.message = "this one can't follow anything".into();
-        } else {
-            let usual = self.config.connect;
-            self.by_hand(self.knob, |k| k.connect_next(kind, usual));
-            self.picking = Some(kind);
-        }
+        let usual = self.config.connect;
+        self.by_hand(self.knob, |k| k.connect_next(kind, usual));
+        self.picking = Some(kind);
     }
 
     fn disconnect_selected(&mut self, kind: Kind) {
@@ -1398,9 +1342,7 @@ impl Rack {
     }
 
     fn deepen(&mut self, kind: Kind, by: f32) {
-        let can = self.can_follow();
-        match self.knob_at(self.knob).meant(kind) {
-            _ if !can => self.message = "this one can't follow anything".into(),
+        match self.chosen().and_then(|k| k.meant(kind)) {
             Some(kind) => self.by_hand(self.knob, |k| k.deepen(kind, by)),
             None => self.message = "press c or v to connect it first".into(),
         }
@@ -1420,22 +1362,28 @@ impl Rack {
         self.menu = Menu::Closed;
     }
 
-    /// Call while they are closed: nothing is left that only shows there.
+    /// Call while the rack's sidebar is closed: nothing is left that only shows there.
     pub fn controls_closed(&mut self) {
         self.close_menu();
-        self.select_trigger(None);
+        self.picking = None;
         self.dragging = None; // nobody will say when that ends
     }
 
-    /// The keys for playing, which work with the sidebar open or closed.
-    pub fn play(&mut self, key: KeyEvent) -> bool {
+    /// What the last key was about is over, unless this one goes on with it.
+    fn note_key(&mut self, key: KeyEvent) {
         self.picking = None;
         if !matches!(key.code, KeyCode::Char('0') | KeyCode::Backspace) {
             self.zero = None;
         }
+        self.panel.forget(key.code);
         if !self.choosing() {
             self.message.clear();
         }
+    }
+
+    /// The keys for playing, which work with the sidebar open or closed.
+    pub fn play(&mut self, key: KeyEvent) -> bool {
+        self.note_key(key);
         match key.code {
             _ if self.choosing() => return false,
             KeyCode::Char('g') => self.ask(Wish::Surprise),
@@ -1450,10 +1398,7 @@ impl Rack {
             }
             KeyCode::Char('u') => self.go_back(),
             KeyCode::Char('U') => self.go_forward(),
-            KeyCode::Char(' ') => match self.trigger {
-                Some(t) => self.switch_trigger(t),
-                None => self.toggle(self.selected),
-            },
+            KeyCode::Char(' ') => self.toggle(self.selected),
             _ => return false,
         }
         true
@@ -1471,7 +1416,7 @@ impl Rack {
                 return true;
             }
         }
-        let knobs = self.knobs();
+        let knobs = self.own().len();
         // Some terminals keep one of them for themselves.
         let shift = key.modifiers.shift || key.modifiers.alt;
         let faster = if key.modifiers.control { 5.0 } else { 1.0 };
@@ -1493,31 +1438,35 @@ impl Rack {
                 self.list_from(playing.as_ref());
             }
             KeyCode::Tab | KeyCode::BackTab => self.step(key.code == KeyCode::Tab),
-            KeyCode::Up | KeyCode::Down if shift => self.step_in_column(key.code == KeyCode::Down),
+            KeyCode::Up | KeyCode::Down if shift => {
+                let column = self.column(self.in_sources());
+                self.go_to(along(&column, self.selected, key.code == KeyCode::Down));
+            }
             KeyCode::Left | KeyCode::Right if shift => {
-                let to_sources = key.code == KeyCode::Left;
-                if let Some(t) = self.trigger {
-                    let next = if to_sources {
-                        t.checked_sub(1)
-                    } else {
-                        Some(t + 1)
-                    };
-                    if let Some(next) = next.filter(|t| *t < self.triggers.len()) {
-                        self.select_trigger(Some(next));
-                    }
-                } else if to_sources != self.in_sources() {
+                if (key.code == KeyCode::Left) != self.in_sources() {
                     let columns = [true, false].map(|c| self.column(c));
                     self.go_to(across(columns, self.selected));
                 }
             }
             KeyCode::Up if knobs > 0 => self.select_knob((self.knob + knobs - 1) % knobs),
             KeyCode::Down if knobs > 0 => self.select_knob((self.knob + 1) % knobs),
-            KeyCode::Left => self.nudge(-faster),
-            KeyCode::Right => self.nudge(faster),
-            KeyCode::Char('[' | ']' | 'k') | KeyCode::Delete if self.needs_component() => {}
             KeyCode::Delete => self.remove_selected(),
             KeyCode::Char('[') => self.shift(false),
             KeyCode::Char(']') => self.shift(true),
+            KeyCode::Char('k') => self.lock(self.selected),
+            KeyCode::Char('<' | '>' | ',' | '.' | 'c' | 'v' | 'C' | 'V')
+            | KeyCode::Char('0' | 'r' | 'D' | 'R')
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Backspace
+                if knobs == 0 =>
+            {
+                self.message = "nothing is selected".into();
+            }
+            KeyCode::Left => self.nudge(-faster),
+            KeyCode::Right => self.nudge(faster),
             KeyCode::Char('<') => self.deepen(Kind::Clock, -0.1),
             KeyCode::Char('>') => self.deepen(Kind::Clock, 0.1),
             KeyCode::Char(',') => self.deepen(Kind::Heard, -0.1),
@@ -1526,7 +1475,6 @@ impl Rack {
             KeyCode::Char('v') => self.connect_selected(Kind::Heard),
             KeyCode::Char('C') => self.disconnect_selected(Kind::Clock),
             KeyCode::Char('V') => self.disconnect_selected(Kind::Heard),
-            KeyCode::Char('k') => self.lock(self.selected),
             KeyCode::Char('0') | KeyCode::Backspace => self.press_zero(),
             KeyCode::Char('r') => self.reset_all(),
             KeyCode::Char('D') => self.keep_defaults(false),
@@ -1693,19 +1641,11 @@ impl Rack {
     }
 
     fn nudge(&mut self, steps: f32) {
-        self.by_hand(self.knob, |k| {
-            k.param.set(k.param.value + steps * k.param.step)
-        });
+        self.by_hand(self.knob, |k| k.param.nudge(steps));
     }
 
     /// Puts every slider of the selected component at its default.
     fn reset_all(&mut self) {
-        if let Some(t) = self.trigger {
-            let t = &mut self.triggers[t];
-            t.knobs.iter_mut().for_each(Knob::reset);
-            self.message = format!("reset {}", t.name);
-            return;
-        }
         let Some(slot) = self.slots.get(self.selected) else {
             return;
         };
@@ -1788,15 +1728,13 @@ mod tests {
         };
         use KeyCode::{BackTab, Down, Left, Right, Tab, Up};
         let shift = KeyModifiers::SHIFT;
-        // The terrain is above the orb, whatever the patch says. The triggers come
-        // between the last and the first.
-        assert_eq!(go(shift, &[Up, Up, Down, Down, Left]), [2, 2, 2, 0, 0]);
+        // The terrain is above the orb, whatever the patch says.
+        assert_eq!(go(shift, &[Up, Up, Down, Left]), [2, 1, 2, 2]);
         let alt = KeyModifiers::ALT;
-        assert_eq!(go(alt, &[Right, Right, Down, Down, Left]), [4, 4, 4, 3, 2]);
-        assert_eq!(go(shift, &[Up, Up, Right]), [2, 1, 4]); // the shorter column
+        assert_eq!(go(alt, &[Right, Right, Down, Left]), [3, 3, 4, 0]);
+        assert_eq!(go(shift, &[Down, Right]), [1, 4]); // the shorter column
         assert_eq!(go(KeyModifiers::NONE, &[Tab; 6]), [2, 0, 1, 3, 4, 2]);
-        assert_eq!(go(shift, &[BackTab, BackTab, Up]), [4, 3, 3]);
-        assert_eq!(go(shift, &[BackTab]), [4]); // from the triggers
+        assert_eq!(go(shift, &[BackTab, BackTab]), [4, 3]);
         // The number keys do nothing here.
         let key = KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE);
         assert!(!r.play(key) && !r.key(key) && r.slots.iter().all(|s| s.on));
@@ -1877,23 +1815,10 @@ mod tests {
         }
         assert_eq!(begin(&mut r, "orb"), 0);
         press(&mut r, KeyCode::Down);
-        r.select_trigger(Some(1));
-        assert_eq!(r.knob, 0);
-        press(&mut r, KeyCode::Down);
         assert_eq!((begin(&mut r, "cube"), begin(&mut r, "orb")), (3, 1));
-        r.select_trigger(Some(1));
-        assert_eq!(r.knob, 1);
-        // Also in another patch, but there is no going back to the shared ones.
+        // Also in another patch.
         r.change_to_text(&patch_of("cube"), None).unwrap();
         assert_eq!(begin(&mut r, "cube"), 3);
-        let shared = r.own().len() + 1;
-        r.select_knob(shared);
-        begin(&mut r, "twist");
-        assert_eq!(begin(&mut r, "cube"), 3);
-        // While you set a shared one, the patch can change.
-        r.select_knob(shared);
-        r.change_to_text(&patch_of("orb"), None).unwrap();
-        assert_eq!(r.shared_at(r.knob), Some(1));
     }
 
     #[test]
@@ -2117,7 +2042,7 @@ mod tests {
     fn what_ships_is_complete() {
         let r = Rack::new();
         for c in &r.components {
-            let read = c.read_spec(&r.config.amount);
+            let read = c.read_spec(&r.config[Name::Amount]);
             assert!(read.is_ok() && c.mistakes.is_empty(), "{read:?}");
             assert_eq!(c.find_useless(&read.unwrap()), None);
             let reacts = c.params.iter().any(|p| p.follows != [None; 2]);
@@ -2155,27 +2080,18 @@ mod tests {
     }
 
     #[test]
-    fn shared_sliders_are_under_every_component() {
-        let mut r = Rack::fixed();
-        for names in ["", "cube", "twist"] {
-            r.fill(names).unwrap();
-            r.select(r.slots.len().saturating_sub(1), true);
-            let before = (r.beat_threshold(), r.patch_fade());
-            r.knob = r.knobs() - r.shared.len() + 2;
-            for _ in 0..2 {
-                press(&mut r, KeyCode::Up);
-                press(&mut r, KeyCode::Right);
-                press(&mut r, KeyCode::Char('c'));
-                press(&mut r, KeyCode::Char('.'));
-            }
-            assert!((r.beat_threshold() - before.0 - 0.02).abs() < 1e-5);
-            assert_eq!(r.patch_fade(), before.1 + 0.25);
-            assert!(r.shared.iter().all(|k| k.links == [None; 2]));
-        }
-        press(&mut r, KeyCode::Char('0'));
-        assert_eq!(r.beat_threshold(), 0.12);
-        let text = r.to_text(); // they aren't part of a patch
-        assert!(!text.contains("threshold") && !text.contains("fade"));
+    fn a_clock_goes_on_from_where_it_is() {
+        let mut r = bare();
+        let mut at = |time: f32, wave: f32| {
+            r.config[Name::Wave].value = wave;
+            r.update(&Levels::default(), time, 0.0);
+            r.clocks[2]
+        };
+        let before = at(102.0, 8.0);
+        assert!((at(102.0, 30.0) - before).abs() < 1e-3);
+        assert!((at(117.0, 30.0) - (1.0 - before)).abs() < 1e-3); // half a turn
+        assert!((at(117.0, 5.0) - (1.0 - before)).abs() < 1e-3);
+        assert!((at(122.0, 5.0) - (1.0 - before)).abs() < 1e-3);
     }
 
     #[test]
@@ -2211,7 +2127,7 @@ mod tests {
         assert_eq!(complete(&c.source).lines().nth(own), COMMON.lines().next());
 
         let dots = "// Dots\nfn point( earlier(".into();
-        let c = Component::new("dots".into(), dots, String::new(), &r.config.amount);
+        let c = Component::new("dots".into(), dots, String::new(), &r.config[Name::Amount]);
         let whole = complete(&c.source);
         let after = format!("line {}: oops", whole.lines().count() + 1);
         assert_eq!(c.locate(&after, COMMON), "dots.toml: oops");
@@ -2261,7 +2177,7 @@ mod tests {
             (
                 c.title.clone(),
                 c.is_source,
-                c.read_spec(&r.config.amount).err(),
+                c.read_spec(&r.config[Name::Amount]).err(),
             )
         };
         assert!(mine(&r).2.unwrap().starts_with("mine.toml is missing"));

@@ -3,8 +3,9 @@
 //! single slider or component don't: they should act at once.
 
 use super::evolve::Moment;
-use super::{FADE_TIME, Rack, Slot, layers, smooth};
+use super::{Rack, Slot, layers, smooth};
 use crate::render::{Blend, MAX_FADES};
+use crate::settings::Name;
 
 /// Patches that follow each other faster than this many seconds would flash...
 const RUSH: f32 = 0.35;
@@ -113,7 +114,7 @@ impl Rack {
         if undoable && !takes_over {
             self.remember();
         }
-        let mut over = self.shared[FADE_TIME].param.value;
+        let mut over = self.config[Name::PatchFade].value;
         let mut ghost = std::mem::take(&mut self.changes.on_beat);
         // Two that belong together can't flash, as the next has to wait.
         if self.changes.since < RUSH && !takes_over {
@@ -124,8 +125,6 @@ impl Rack {
             over = over.min(GHOST);
         }
         self.changes.since = 0.0;
-        // You may be setting one that has nothing to do with the patch.
-        let shared = self.shared_at(self.knob);
         let mut old = std::mem::take(&mut self.slots);
         let mut slots = to.slots;
         let glide = glides(&old, &slots);
@@ -155,9 +154,6 @@ impl Rack {
         self.slots = slots;
         self.sort();
         self.select(to.selected.min(self.slots.len().saturating_sub(1)), true);
-        if let Some(shared) = shared {
-            self.knob = self.own().len() + shared;
-        }
         self.patch = to.patch;
         self.saved = to.saved;
         self.changed = self.is_changed();

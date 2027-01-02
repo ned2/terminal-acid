@@ -15,6 +15,8 @@ pub struct Param {
     pub min: f32,
     pub max: f32,
     pub step: f32,
+    /// What a press multiplies or divides it by instead, if it does.
+    pub times: Option<f32>,
     pub decimals: usize,
     pub default: f32,
     pub value: f32,
@@ -35,6 +37,7 @@ impl Param {
             min: 0.0,
             max: choices.saturating_sub(1) as f32,
             step: 1.0,
+            times: None,
             decimals: 0,
             default: chosen as f32,
             value: chosen as f32,
@@ -75,6 +78,56 @@ impl Param {
     pub fn set(&mut self, value: f32) {
         let steps = ((value - self.min) / self.step).round();
         self.value = (self.min + steps * self.step).clamp(self.min, self.max);
+    }
+
+    /// Goes some presses up, or down.
+    pub fn nudge(&mut self, steps: f32) {
+        let Some(times) = self.times else {
+            self.set(self.value + steps * self.step);
+            return;
+        };
+        // The ends may be less than a whole press away. Coming back from there, it
+        // goes through the same values again, and not past the 1.
+        let at = self.value.ln() / times.ln();
+        let from = match self.value {
+            v if v == self.max && steps < 0.0 => times.powf((at - 0.01).ceil()),
+            v if v == self.min && steps > 0.0 => times.powf((at + 0.01).floor()),
+            v => v,
+        };
+        self.value = (from * times.powf(steps)).clamp(self.min, self.max);
+    }
+
+    /// A value with as many decimals as it takes.
+    pub fn shows(&self, value: f32) -> String {
+        format!("{value:.*}", self.decimals)
+    }
+
+    pub fn shows_now(&self) -> String {
+        self.shows(self.value)
+    }
+
+    /// How far along its range a value is, from 0 to 1.
+    pub fn share(&self, value: f32) -> f32 {
+        let share = match self.times {
+            Some(_) => (value / self.min).ln() / (self.max / self.min).ln(),
+            None => (value - self.min) / (self.max - self.min),
+        };
+        share.clamp(0.0, 1.0)
+    }
+
+    /// Goes that far along its range, or near it.
+    pub fn slide(&mut self, share: f32) {
+        let share = share.clamp(0.0, 1.0);
+        match self.times {
+            Some(_) if share == 0.0 => self.value = self.min,
+            Some(_) if share == 1.0 => self.value = self.max,
+            Some(times) => {
+                let value = self.min * (self.max / self.min).powf(share);
+                let steps = (value.ln() / times.ln()).round();
+                self.value = times.powf(steps).clamp(self.min, self.max);
+            }
+            None => self.set(self.min + share * (self.max - self.min)),
+        }
     }
 
     #[cfg(test)]

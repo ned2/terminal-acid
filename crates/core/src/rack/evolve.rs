@@ -10,7 +10,7 @@ use super::patches::to_text;
 use super::{Knob, Link, MAX_SLOTS, Rack, Signal, Slot, advance, layers};
 use crate::audio::{Analyser, BUFFER, Levels, demo_with};
 use crate::render::Renderer;
-use crate::settings::{Pace, Settings};
+use crate::settings::{Name, Pace, Settings};
 
 /// How often to try again if a mutation changes nothing.
 const ATTEMPTS: usize = 20;
@@ -34,6 +34,8 @@ pub enum Step {
     Patch(Moment),
     /// Only this slider, and how it was.
     Slider(Spot, Box<Knob>),
+    /// Only these settings, and what they were.
+    Settings(Vec<(Name, f32)>),
 }
 
 impl Step {
@@ -41,7 +43,7 @@ impl Step {
     pub fn patch(&self) -> Option<&Moment> {
         match self {
             Self::Patch(moment) => Some(moment),
-            Self::Slider(..) => None,
+            Self::Slider(..) | Self::Settings(_) => None,
         }
     }
 }
@@ -141,6 +143,11 @@ impl Rack {
                 }
                 None => self.go_back(), // it has gone
             },
+            Some(Step::Settings(were)) => {
+                let (now, shown) = self.swap_settings(&were);
+                self.redo.push(Step::Settings(now));
+                self.message = format!("{shown} again; {} more", self.undo.len());
+            }
             Some(Step::Patch(m)) => {
                 let now = self.moment();
                 self.redo.push(Step::Patch(now));
@@ -166,6 +173,11 @@ impl Rack {
                 }
                 None => self.go_forward(),
             },
+            Some(Step::Settings(were)) => {
+                let (now, shown) = self.swap_settings(&were);
+                self.undo.push(Step::Settings(now));
+                self.message = format!("{shown} again");
+            }
             Some(Step::Patch(m)) => {
                 let now = self.moment();
                 self.undo.push(Step::Patch(now));
@@ -197,7 +209,7 @@ impl Rack {
             slot.on = false;
         }
 
-        let busy = self.config.most_playing.value as usize;
+        let busy = self.config[Name::MostPlaying].value as usize;
         let mood = rng.unit(); // one colour to build the others around
         let mut chosen = Vec::new();
         for is_source in [true, false] {
@@ -302,7 +314,7 @@ fn brief(done: &[String]) -> String {
 fn switch(slots: &mut [Slot], rng: &mut Rng, config: &Settings) -> Option<String> {
     let on = slots.iter().filter(|s| s.on).count();
     let sources = slots.iter().filter(|s| s.on && s.is_source).count();
-    let busy = config.most_playing.value as usize;
+    let busy = config[Name::MostPlaying].value as usize;
     let bring_in = on < 3 || (on < busy && rng.chance(0.5));
     let able = |bring_in: bool| -> Vec<usize> {
         let able = |i: &usize| {
@@ -517,7 +529,7 @@ fn film(
     slots.iter_mut().for_each(Slot::stop_gliding);
     renderer.at_size(SMALL, |renderer| {
         let mut analyser = Analyser::new();
-        analyser.beats.tempo.bar_beats = pace.bar;
+        analyser.beats.tempo.set_bar(pace.bar);
         let mut samples = vec![0.0; BUFFER];
         let mut film = Vec::new();
         let dt = 1.0 / fps as f32;

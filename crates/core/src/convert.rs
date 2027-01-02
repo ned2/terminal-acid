@@ -342,6 +342,7 @@ fn date(mut day: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Name;
     use crate::settings::{SHIPPED, Settings};
 
     /// A folder that is deleted afterwards.
@@ -464,10 +465,11 @@ amount = 1
         let text = folder.read("settings.toml");
         let (s, mistakes) = Settings::with_yours(SHIPPED, &text).unwrap();
         assert!(mistakes.is_empty(), "{mistakes:?}");
-        let [drop, hit, beat] = &s.triggers;
-        assert!(!drop.on && hit.on && !hit.params[0].is_yours());
-        assert_eq!((beat.params[0].value, beat.params[1].value), (2.0, 20.0));
-        assert_eq!(s.beat_threshold.value, 0.14);
+        assert!(!s.is_on(Name::DropOn) && s.is_on(Name::HitOn));
+        assert!(!s[Name::HitDoes].is_yours());
+        let beat = [Name::BeatDoes, Name::BeatRest].map(|n| s[n].value);
+        assert_eq!(beat, [2.0, 20.0]);
+        assert_eq!(s[Name::BeatThreshold].value, 0.14);
         // Yours isn't replaced, and a file with nothing of use makes none.
         folder.put(&[("params.txt", "patch_fade = 1\n")]);
         assert!(run(&folder.0).is_empty() && folder.read("settings.toml") == text);

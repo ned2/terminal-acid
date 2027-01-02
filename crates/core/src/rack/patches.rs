@@ -632,6 +632,7 @@ impl Rack {
 mod tests {
     use super::*;
     use crate::input::{KeyCode, KeyEvent, KeyModifiers};
+    use crate::settings::Name;
     use crate::storage;
     use std::fs;
     use std::path::PathBuf;
@@ -693,7 +694,7 @@ mod tests {
         let folder = Folder::new("round-trip");
         let mut r = folder.rack(Some("cube,twist,cube"));
         press(&mut r, "\t\t "); // the twist goes out
-        press(&mut r, "\t\t\t\t\tvvvv,cc"); // past the triggers, round to the second cube
+        press(&mut r, "\t\t\t\t\tvvvv,cc"); // round to the second cube
         press(&mut r, "sq hex/<\n"); // letters that are also commands
         assert_eq!((r.patch.as_deref(), r.changed), (Some("q hex"), false));
         let text = r.to_text();
@@ -961,7 +962,7 @@ mod tests {
         let folder = Folder::new("blocked");
         let mut r = folder.rack(Some("cube"));
         r.slots[0].knobs[1].param.set(1.5);
-        r.triggers[1].knobs[1].param.set(33.0);
+        r.config[Name::HitRest].set(33.0);
         fs::write(&folder.0, "in the way").unwrap();
         r.keep();
         assert!(r.message.contains("can't keep a copy"), "{}", r.message);
@@ -974,7 +975,7 @@ mod tests {
         press(&mut again, "l1"); // the last session
         assert_eq!(again.to_text(), r.to_text());
         // Settings don't come back by themselves.
-        assert_eq!(again.triggers[1].knobs[1].param.value, 10.0);
+        assert_eq!(again.config[Name::HitRest].value, 10.0);
     }
 
     #[test]
@@ -1005,7 +1006,7 @@ mod tests {
                 "mine".into(),
                 source.into(),
                 spec.into(),
-                &r.config.amount,
+                &r.config[Name::Amount],
             );
             r.components.push(mine);
             r.store = Some(Store::new(storage::Folder(folder.0.clone())));

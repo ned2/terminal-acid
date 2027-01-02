@@ -1,7 +1,9 @@
-//! Everything you can set that isn't part of a patch, as it is when the program
-//! starts.
+//! Everything you can set that isn't part of a patch.
+
+use std::ops::{Index, IndexMut};
 
 use crate::audio::Source;
+use crate::patch::tidy;
 use crate::signals::Signal;
 use crate::slider::Param;
 use crate::spec::{Fields, Place, Read, file};
@@ -11,6 +13,10 @@ pub const SHIPPED: &str = include_str!("settings.toml");
 
 /// What a trigger can do, in the order of its slider.
 pub const DOES: [&str; 5] = ["surprise", "mutate", "swap", "tweak", "preset"];
+/// The positions of a switch.
+pub const SWITCH: [&str; 2] = ["off", "on"];
+/// What it can listen to, in the same order as `Source::ALL`.
+const INPUTS: [&str; 3] = ["system", "demo", "mic"];
 
 /// How a terminal shows the picture.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,33 +27,148 @@ pub enum Graphics {
     Blocks,
 }
 
+/// What the sidebar shows. Only one of them is ever open.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Rack,
+    Settings,
+}
+
+/// A setting that is a slider, a switch or a choice. All but the first are in the
+/// sidebar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Name {
+    /// The slider that every component has first.
+    Amount,
+    Input,
+    /// How loud the sound is taken to be.
+    Sensitivity,
+    BeatThreshold,
+    Auto,
+    PatchFade,
+    ComponentFade,
+    /// Seconds that the triggers wait when you have changed something.
+    Hold,
+    DropOn,
+    DropDoes,
+    Break,
+    HitOn,
+    HitDoes,
+    HitRest,
+    BeatOn,
+    BeatDoes,
+    BeatRest,
+    /// At most this many components play at once after a change.
+    MostPlaying,
+    /// Of a Kitty frame, in pixels.
+    LongestSide,
+    FpsKitty,
+    FpsBlocks,
+    /// Seconds that the timeline shows.
+    Timeline,
+    Bar,
+    Wave,
+    Slow,
+}
+
+impl Name {
+    /// In the order that `Settings::read` finds them.
+    pub const ALL: [Self; 25] = [
+        Self::Amount,
+        Self::Input,
+        Self::Sensitivity,
+        Self::BeatThreshold,
+        Self::Auto,
+        Self::PatchFade,
+        Self::ComponentFade,
+        Self::Hold,
+        Self::DropOn,
+        Self::DropDoes,
+        Self::Break,
+        Self::HitOn,
+        Self::HitDoes,
+        Self::HitRest,
+        Self::BeatOn,
+        Self::BeatDoes,
+        Self::BeatRest,
+        Self::MostPlaying,
+        Self::LongestSide,
+        Self::FpsKitty,
+        Self::FpsBlocks,
+        Self::Timeline,
+        Self::Bar,
+        Self::Wave,
+        Self::Slow,
+    ];
+    /// Those of each trigger: whether it is on, what it does, and how long it waits.
+    pub const TRIGGERS: [[Self; 3]; 3] = [
+        [Self::DropOn, Self::DropDoes, Self::Break],
+        [Self::HitOn, Self::HitDoes, Self::HitRest],
+        [Self::BeatOn, Self::BeatDoes, Self::BeatRest],
+    ];
+
+    /// Where it is in the file.
+    pub fn path(self) -> &'static str {
+        [
+            "every_component.amount",
+            "sound.input",
+            "sound.sensitivity",
+            "sound.beat_threshold",
+            "change.auto",
+            "change.patch_fade",
+            "change.component_fade",
+            "change.hold",
+            "triggers.drop.on",
+            "triggers.drop.does",
+            "triggers.drop.break",
+            "triggers.hit.on",
+            "triggers.hit.does",
+            "triggers.hit.rest",
+            "triggers.beat.on",
+            "triggers.beat.does",
+            "triggers.beat.rest",
+            "surprise.most_playing",
+            "screen.longest_side",
+            "screen.fps_kitty",
+            "screen.fps_blocks",
+            "screen.timeline",
+            "clocks.bar",
+            "clocks.wave",
+            "clocks.slow",
+        ][self as usize]
+    }
+
+    /// The names for its positions, if it has those.
+    pub fn choices(self) -> &'static [&'static str] {
+        match self {
+            Self::Input => &INPUTS,
+            Self::DropDoes | Self::HitDoes | Self::BeatDoes => &DOES,
+            _ if self.is_switch() => &SWITCH,
+            _ => &[],
+        }
+    }
+
+    pub fn is_switch(self) -> bool {
+        use Name::*;
+        matches!(self, Auto | DropOn | HitOn | BeatOn)
+    }
+
+    /// A value as the file has it.
+    pub fn write(self, value: f32) -> String {
+        match self.choices().get(value as usize) {
+            Some(_) if self.is_switch() => (value > 0.5).to_string(),
+            Some(name) => format!("\"{name}\""),
+            None => tidy(value.into()).to_string(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Settings {
-    /// The slider that every component has first.
-    pub amount: Param,
-    pub input: Source,
-    pub sensitivity: Sensitivity,
-    pub beat_threshold: Param,
-    pub auto: Param,
-    pub patch_fade: Param,
-    pub component_fade: Param,
-    /// Seconds that the triggers wait when you have changed something.
-    pub hold: Param,
-    /// The drop, the hit and the beat.
-    pub triggers: [TriggerSettings; 3],
-    /// At most this many components play at once after a change.
-    pub most_playing: Param,
+    /// One for each `Name`.
+    params: Vec<Param>,
     /// What surprises and mutations may connect.
     pub signals: Vec<Signal>,
-    /// Of a Kitty frame, in pixels.
-    pub longest_side: Param,
-    pub fps_kitty: Param,
-    pub fps_blocks: Param,
-    /// Seconds that the timeline shows.
-    pub timeline: Param,
-    pub bar: Param,
-    pub wave: Param,
-    pub slow: Param,
     pub connect: Strengths,
     pub sweep_minutes: f32,
     /// How many patches a sweep keeps in the gallery.
@@ -56,38 +177,24 @@ pub struct Settings {
     pub graphics: Option<Graphics>,
     /// A patch or a list of components, or blank for the starting rack.
     pub start_patch: String,
-    /// Whether the controls are open at the start.
-    pub start_open: bool,
+    /// What is open at the start.
+    pub start_sidebar: Option<Side>,
     /// Whether it starts with only the picture.
     pub full_screen: bool,
 }
 
-/// How loud the sound is taken to be. It changes by a factor and not by a step.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Sensitivity {
-    pub value: f32,
-    min: f32,
-    max: f32,
-    times: f32,
-}
+impl Index<Name> for Settings {
+    type Output = Param;
 
-impl Sensitivity {
-    pub fn louder(&self, gain: f32) -> f32 {
-        (gain * self.times).min(self.max)
-    }
-
-    pub fn quieter(&self, gain: f32) -> f32 {
-        (gain / self.times).max(self.min)
+    fn index(&self, name: Name) -> &Param {
+        &self.params[name as usize]
     }
 }
 
-#[derive(Clone)]
-pub struct TriggerSettings {
-    pub on: bool,
-    /// The same as it ships.
-    pub shipped_on: bool,
-    /// What it does is always the first.
-    pub params: [Param; 2],
+impl IndexMut<Name> for Settings {
+    fn index_mut(&mut self, name: Name) -> &mut Param {
+        &mut self.params[name as usize]
+    }
 }
 
 /// How strongly a slider follows something at first, as a share of its range: on its
@@ -108,6 +215,9 @@ pub struct Pace {
     /// Seconds for these to go up and down.
     pub wave: f32,
     pub slow: f32,
+    /// How many turns those two are ahead, so that they don't jump to another place
+    /// when they get another speed.
+    pub ahead: [f32; 2],
 }
 
 impl Settings {
@@ -118,87 +228,80 @@ impl Settings {
     /// Those that ship with yours over them, and what is wrong with yours. Fails if
     /// one of the files isn't TOML, or if what ships has a mistake in it.
     pub fn with_yours(shipped: &str, yours: &str) -> Read<(Self, Vec<String>)> {
-        let mut first = Self::read(shipped)?;
+        let first = Self::read(shipped)?;
         let laid = lay(shipped, yours, &|text| Self::read(text).map(drop))?;
         let mut settings = Self::read(&laid.text)?;
-        for (now, shipped) in settings.params_mut().into_iter().zip(first.params_mut()) {
+        for (now, shipped) in settings.params.iter_mut().zip(&first.params) {
             now.compare_to(shipped);
-        }
-        for (now, shipped) in settings.triggers.iter_mut().zip(&first.triggers) {
-            now.shipped_on = shipped.on;
         }
         Ok((settings, laid.mistakes))
     }
 
-    /// Every slider, always in the same order.
-    fn params_mut(&mut self) -> Vec<&mut Param> {
-        let mut all = vec![
-            &mut self.amount,
-            &mut self.beat_threshold,
-            &mut self.auto,
-            &mut self.patch_fade,
-            &mut self.component_fade,
-            &mut self.hold,
-            &mut self.most_playing,
-            &mut self.longest_side,
-            &mut self.fps_kitty,
-            &mut self.fps_blocks,
-            &mut self.timeline,
-            &mut self.bar,
-            &mut self.wave,
-            &mut self.slow,
-        ];
-        all.extend(self.triggers.iter_mut().flat_map(|t| &mut t.params));
-        all
+    /// What you have changed in the old ones stays, as far as the ranges let it.
+    pub fn keep_changes(&mut self, old: &Self) {
+        for (now, old) in self.params.iter_mut().zip(&old.params) {
+            if old.changed() {
+                now.value = old.value.clamp(now.min, now.max);
+            }
+        }
+    }
+
+    pub fn input(&self) -> Source {
+        Source::ALL[self[Name::Input].value as usize]
+    }
+
+    pub fn is_on(&self, name: Name) -> bool {
+        self[name].value > 0.5
     }
 
     pub fn read(text: &str) -> Read<Self> {
         let set = |f: &mut Fields, key| f.slider(key, Place::Settings);
         file(text, |f| {
-            let amount = f.table("every_component", |f| set(f, "amount"))?;
-            let (input, sensitivity, beat_threshold) = f.table("sound", |f| {
-                let input = f.table("input", |f| {
-                    f.text("label")?;
-                    let names = Source::ALL.map(Source::name);
-                    Ok(Source::ALL[f.one_of("value", &names)?])
-                })?;
-                let sensitivity = f.table("sensitivity", sensitivity)?;
-                Ok((input, sensitivity, set(f, "beat_threshold")?))
+            let mut all = Vec::new();
+            all.push(f.table("every_component", |f| set(f, "amount"))?);
+            f.table("sound", |f| {
+                all.push(f.table("input", |f| choice(f, "input", &INPUTS))?);
+                all.push(f.table("sensitivity", sensitivity)?);
+                all.push(set(f, "beat_threshold")?);
+                Ok(())
             })?;
-            let [auto, patch_fade, component_fade, hold] = f.table("change", |f| {
-                let auto = f.table("auto", |f| {
+            f.table("change", |f| {
+                all.push(f.table("auto", |f| {
                     let (label, on) = (f.text("label")?, f.flag("value")?);
                     Ok(Param::choice("auto", label, 2, usize::from(on)))
-                })?;
-                Ok([
-                    auto,
-                    set(f, "patch_fade")?,
-                    set(f, "component_fade")?,
-                    set(f, "hold")?,
-                ])
+                })?);
+                for key in ["patch_fade", "component_fade", "hold"] {
+                    all.push(set(f, key)?);
+                }
+                Ok(())
             })?;
-            let triggers = f.table("triggers", |f| {
-                Ok([
-                    f.table("drop", |f| trigger(f, "break"))?,
-                    f.table("hit", |f| trigger(f, "rest"))?,
-                    f.table("beat", |f| trigger(f, "rest"))?,
-                ])
+            f.table("triggers", |f| {
+                for (key, other) in [("drop", "break"), ("hit", "rest"), ("beat", "rest")] {
+                    f.table(key, |f| {
+                        let on = usize::from(f.flag("on")?);
+                        all.push(Param::choice("on", "On", 2, on));
+                        all.push(f.table("does", |f| choice(f, "does", &DOES))?);
+                        all.push(set(f, other)?);
+                        Ok(())
+                    })?;
+                }
+                Ok(())
             })?;
-            let (most_playing, signals) = f.table("surprise", |f| {
-                Ok((set(f, "most_playing")?, f.signals("signals")?))
+            let signals = f.table("surprise", |f| {
+                all.push(set(f, "most_playing")?);
+                f.signals("signals")
             })?;
-            let (full_screen, screen) = f.table("screen", |f| {
-                let sliders = [
-                    set(f, "longest_side")?,
-                    set(f, "fps_kitty")?,
-                    set(f, "fps_blocks")?,
-                    set(f, "timeline")?,
-                ];
-                Ok((f.flag("full_screen")?, sliders))
+            let full_screen = f.table("screen", |f| {
+                for key in ["longest_side", "fps_kitty", "fps_blocks", "timeline"] {
+                    all.push(set(f, key)?);
+                }
+                f.flag("full_screen")
             })?;
-            let [longest_side, fps_kitty, fps_blocks, timeline] = screen;
-            let [bar, wave, slow] = f.table("clocks", |f| {
-                Ok([set(f, "bar")?, set(f, "wave")?, set(f, "slow")?])
+            f.table("clocks", |f| {
+                for key in ["bar", "wave", "slow"] {
+                    all.push(set(f, key)?);
+                }
+                Ok(())
             })?;
             let connect = f.table("connect", |f| {
                 Ok(Strengths {
@@ -210,38 +313,24 @@ impl Settings {
                 let minutes = f.number_in("minutes", (0.0, 10_000.0))? as f32;
                 Ok((minutes, f.number_in("keep", (1.0, 1000.0))? as usize))
             })?;
-            let (graphics, start_patch, start_open) = f.table("start", |f| {
+            let (graphics, start_patch, start_sidebar) = f.table("start", |f| {
                 let names = ["auto", "kitty", "blocks"];
                 let all = [None, Some(Graphics::Kitty), Some(Graphics::Blocks)];
                 let graphics = all[f.one_of("graphics", &names)?];
-                let open = f.one_of("sidebar", &["none", "rack"])? == 1;
-                Ok((graphics, f.text("patch")?.to_owned(), open))
+                let names = ["none", "rack", "settings"];
+                let all = [None, Some(Side::Rack), Some(Side::Settings)];
+                let sidebar = all[f.one_of("sidebar", &names)?];
+                Ok((graphics, f.text("patch")?.to_owned(), sidebar))
             })?;
             Ok(Self {
-                amount,
-                input,
-                sensitivity,
-                beat_threshold,
-                auto,
-                patch_fade,
-                component_fade,
-                hold,
-                triggers,
-                most_playing,
+                params: all,
                 signals,
-                longest_side,
-                fps_kitty,
-                fps_blocks,
-                timeline,
-                bar,
-                wave,
-                slow,
                 connect,
                 sweep_minutes,
                 sweep_keep,
                 graphics,
                 start_patch,
-                start_open,
+                start_sidebar,
                 full_screen,
             })
         })
@@ -249,16 +338,28 @@ impl Settings {
 
     pub fn pace(&self) -> Pace {
         Pace {
-            fade: self.component_fade.value,
-            bar: self.bar.value,
-            wave: self.wave.value,
-            slow: self.slow.value,
+            fade: self[Name::ComponentFade].value,
+            bar: self[Name::Bar].value,
+            wave: self[Name::Wave].value,
+            slow: self[Name::Slow].value,
+            ahead: [0.0; 2],
         }
     }
 }
 
-fn sensitivity(f: &mut Fields) -> Read<Sensitivity> {
-    f.text("label")?;
+/// One of a few names.
+fn choice(f: &mut Fields, name: &str, all: &[&str]) -> Read<Param> {
+    let label = f.text("label")?;
+    Ok(Param::choice(
+        name,
+        label,
+        all.len(),
+        f.one_of("value", all)?,
+    ))
+}
+
+fn sensitivity(f: &mut Fields) -> Read<Param> {
+    let label = f.text("label")?.to_owned();
     let (min, max) = f.ends("range")?;
     if min <= 0.0 {
         return Err(f.wrong("range", "`range` has to start above 0"));
@@ -267,25 +368,18 @@ fn sensitivity(f: &mut Fields) -> Read<Sensitivity> {
     if times <= 1.0 {
         return Err(f.wrong("times", "`times` has to be more than 1"));
     }
-    Ok(Sensitivity {
-        value: f.number_in("value", (min, max))? as f32,
+    let value = f.number_in("value", (min, max))? as f32;
+    Ok(Param {
+        label,
         min: min as f32,
         max: max as f32,
-        times: times as f32,
-    })
-}
-
-fn trigger(f: &mut Fields, other: &'static str) -> Read<TriggerSettings> {
-    let on = f.flag("on")?;
-    let does = f.table("does", |f| {
-        let label = f.text("label")?;
-        let does = f.one_of("value", &DOES)?;
-        Ok(Param::choice("does", label, DOES.len(), does))
-    })?;
-    Ok(TriggerSettings {
-        on,
-        shipped_on: on,
-        params: [does, f.slider(other, Place::Settings)?],
+        step: (min * (times - 1.0)) as f32,
+        times: Some(times as f32),
+        decimals: 2,
+        default: value,
+        value,
+        shipped: (value, [None; 2]),
+        ..Param::choice("sensitivity", "", 1, 0)
     })
 }
 
@@ -328,27 +422,61 @@ mod tests {
     fn yours_go_over_what_ships() {
         let yours = "change.patch_fade = 5\nsound.sensitivity = 2\ntriggers.hit = { on = false, does = \"swap\", rest = 99 }\n\n[start]\npatch = \"slow cube\"\nsidebar = \"settings\"\n";
         let (s, mistakes) = Settings::with_yours(SHIPPED, yours).unwrap();
-        let fade = &s.patch_fade;
+        let fade = &s[Name::PatchFade];
         assert!(fade.default == 5.0 && fade.is_yours() && fade.shipped.0 == 3.0);
-        assert!(s.sensitivity.value == 2.0 && s.start_patch == "slow cube" && !s.start_open);
-        let [_, hit, beat] = &s.triggers;
-        assert!(!hit.on && hit.shipped_on && hit.params[0].value == 2.0);
-        assert_eq!(
-            (hit.params[1].value, beat.params[1].is_yours()),
-            (60.0, false)
-        );
-        assert_eq!(mistakes.len(), 2, "{mistakes:?}");
+        assert!(s[Name::Sensitivity].value == 2.0 && s.start_patch == "slow cube");
+        assert!(s.start_sidebar == Some(Side::Settings));
+        let on = &s[Name::HitOn];
+        assert!(on.value == 0.0 && on.shipped.0 == 1.0 && s[Name::HitDoes].value == 2.0);
+        assert!(s[Name::HitRest].value == 60.0 && !s[Name::BeatRest].is_yours());
+        assert_eq!(mistakes.len(), 1, "{mistakes:?}");
         assert!(mistakes[0].starts_with("line 3: `rest` has to be from 1 to 60"));
-        assert!(mistakes[1].starts_with("line 7: `sidebar` has to be one of none, rack"));
         let bad = "sound = 3\nclock.bar = 2\nconnect.first = 7\nsurprise.signals = []\nscreen.timeline.unit = \"h\"";
         let (_, mistakes) = Settings::with_yours(SHIPPED, bad).unwrap();
         assert_eq!(mistakes.len(), 5, "{mistakes:?}");
     }
 
     #[test]
-    fn sensitivity_stays_in_range() {
-        let s = Settings::fixed().sensitivity;
-        assert_eq!((s.louder(1.0), s.quieter(1.0)), (1.25, 0.8));
-        assert_eq!((s.louder(7.9), s.quieter(0.13)), (8.0, 0.125));
+    fn every_name_is_in_its_place() {
+        let s = Settings::fixed();
+        assert_eq!(s.params.len(), Name::ALL.len());
+        for (i, name) in Name::ALL.into_iter().enumerate() {
+            let last = name.path().rsplit('.').next();
+            assert!(
+                name as usize == i && last == Some(&s[name].name),
+                "{name:?}"
+            );
+            let choices = name.choices().len();
+            assert!(choices == 0 || s[name].max as usize == choices - 1);
+        }
+        assert_eq!(INPUTS, Source::ALL.map(Source::name));
+        assert_eq!(Name::Auto.write(1.0), "true");
+        assert_eq!(Name::HitDoes.write(2.0), "\"swap\"");
+        assert_eq!(Name::BeatThreshold.write(0.14), "0.14");
+    }
+
+    #[test]
+    fn sensitivity_goes_by_a_factor() {
+        let mut s = Settings::fixed()[Name::Sensitivity].clone();
+        let mut from = |value, steps| {
+            s.value = value;
+            s.nudge(steps);
+            s.value
+        };
+        assert_eq!((from(1.0, 1.0), from(1.0, -1.0)), (1.25, 0.8));
+        assert_eq!(
+            (from(2.0, 1.0), from(7.9, 1.0), from(0.13, -1.0)),
+            (2.5, 8.0, 0.125)
+        );
+        // With the mouse, 1 is halfway.
+        s.slide(0.5);
+        assert!(s.value == 1.0 && s.share(1.0) == 0.5);
+        // From either end, the same presses go back to it.
+        for (end, value, by) in [(1.0, 8.0, -1.0), (0.0, 0.125, 1.0)] {
+            s.slide(end);
+            assert_eq!(s.value, value);
+            (0..10).for_each(|_| s.nudge(by));
+            assert!((s.value - 1.0).abs() < 1e-5, "{}", s.value);
+        }
     }
 }

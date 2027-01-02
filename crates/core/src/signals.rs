@@ -85,13 +85,15 @@ impl Signal {
     }
 
     pub fn value(self, l: &Levels, pace: Pace, time: f32) -> f32 {
-        let wave = |period: f32| 0.5 - 0.5 * (time * std::f32::consts::TAU / period).cos();
+        let wave = |period: f32, ahead: f32| {
+            0.5 - 0.5 * ((time / period + ahead) * std::f32::consts::TAU).cos()
+        };
         // Levels average 1, so an ordinary moment is about a half.
         match self {
             Self::Pulse => l.pulse,
             Self::Bar => l.bar,
-            Self::Wave => wave(pace.wave),
-            Self::Slow => wave(pace.slow),
+            Self::Wave => wave(pace.wave, pace.ahead[0]),
+            Self::Slow => wave(pace.slow, pace.ahead[1]),
             Self::Bass => (l.bass / 2.0).min(1.0),
             Self::Mid => (l.mid / 2.0).min(1.0),
             Self::Treble => (l.treble / 2.0).min(1.0),

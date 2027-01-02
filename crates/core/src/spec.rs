@@ -306,6 +306,7 @@ fn slider(name: &str, f: &mut Fields, place: Place) -> Read<Param> {
         min: min as f32,
         max: max as f32,
         step: step as f32,
+        times: None,
         decimals: step.to_string().split_once('.').map_or(0, |(_, d)| d.len()),
         default: value,
         value,

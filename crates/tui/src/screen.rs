@@ -15,7 +15,7 @@ use rustix::io::Errno;
 
 use terminal_acid_core::help::Panel;
 use terminal_acid_core::input::KeyCode;
-use terminal_acid_core::settings::{Graphics, Settings};
+use terminal_acid_core::settings::{Graphics, Name, Settings};
 use terminal_acid_core::view::Room;
 
 /// The best that this terminal can show.
@@ -40,7 +40,7 @@ fn suited(var: impl Fn(&str) -> String) -> Graphics {
 }
 
 /// Clickable, at the right end of the status line.
-const BUTTONS: &str = "e controls | F11 full screen | ? help ";
+const BUTTONS: &str = "e rack | o settings | F11 full | ? help ";
 
 /// How much of the picture shows through the help, and the grey over the rest.
 const THROUGH: f32 = 0.25;
@@ -80,8 +80,8 @@ impl Screen {
         // From here on, dropping this puts the terminal back, even on an error.
         let mut screen = Self {
             graphics,
-            longest_side: config.longest_side.value,
-            fps: [config.fps_kitty.value, config.fps_blocks.value],
+            longest_side: config[Name::LongestSide].value,
+            fps: fps(config),
             cols: 0,
             rows: 0,
             sidebar: 0,
@@ -126,9 +126,10 @@ impl Screen {
     /// Goes along with the settings. Returns whether this changed the size of the
     /// picture.
     pub fn set_up(&mut self, config: &Settings) -> bool {
-        self.fps = [config.fps_kitty.value, config.fps_blocks.value];
-        let changed = self.longest_side != config.longest_side.value;
-        self.longest_side = config.longest_side.value;
+        self.fps = fps(config);
+        let longest_side = config[Name::LongestSide].value;
+        let changed = self.longest_side != longest_side;
+        self.longest_side = longest_side;
         changed
     }
 
@@ -335,6 +336,11 @@ impl Drop for Screen {
             let _ = writeln!(io::stderr(), "{trouble}");
         }
     }
+}
+
+/// Frames a second with Kitty graphics, and with blocks.
+fn fps(config: &Settings) -> [f32; 2] {
+    [Name::FpsKitty, Name::FpsBlocks].map(|n| config[n].value)
 }
 
 pub enum Wait {
@@ -575,20 +581,23 @@ mod tests {
 
     #[test]
     fn the_status_line_always_fits() {
-        for cols in [0, 1, 20, 37, 38, 39, 80, 200] {
+        for cols in [0, 1, 20, 39, 40, 41, 80, 200] {
             let line = status_line(&" demo | 120 bpm".repeat(20), cols);
             assert_eq!(line.chars().count(), cols as usize);
-            assert_eq!(line.contains("help"), cols >= 38);
+            assert_eq!(line.contains("help"), cols >= 40);
         }
     }
 
     #[test]
     fn buttons_are_where_they_are_drawn() {
         let at = |text| button_at(BUTTONS.find(text).unwrap() as u16);
-        for text in ["e controls", "controls"] {
+        for text in ["e rack", "rack"] {
             assert_eq!(at(text), Some(KeyCode::Char('e')));
         }
-        for text in ["F11", "screen"] {
+        for text in ["o settings", "settings"] {
+            assert_eq!(at(text), Some(KeyCode::Char('o')));
+        }
+        for text in ["F11", "full"] {
             assert_eq!(at(text), Some(KeyCode::F(11)));
         }
         for text in ["? help", "help"] {

@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
-use super::auto::MODES;
 use super::evolve::Step;
-use super::{Component, FADE_TIME, Knob, Rack, THRESHOLD};
+use super::{Component, Knob, Rack};
+use crate::audio::Source;
 use crate::patch::tidy;
-use crate::settings::{DOES, SHIPPED, Settings};
+use crate::settings::{Name, SHIPPED, Settings};
 use crate::slider::{Param, alike};
 use crate::yours::{Mine, keep};
 
@@ -61,28 +61,29 @@ impl Yours {
     }
 }
 
-/// Where a slider is, whatever happens to the rack.
+/// Where a slider of a component is, whatever happens to the rack.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Spot {
-    home: Home,
+    component: String,
+    /// Which one of those with this name, as there can be several.
+    nth: usize,
     slider: String,
 }
 
+/// What a key was about.
 #[derive(Clone, PartialEq, Debug)]
-enum Home {
-    /// Which one of those with this name, as there can be several.
-    Component(String, usize),
-    Trigger(usize),
-    Shared,
+pub enum Target {
+    Slider(Spot),
+    Setting(Name),
 }
 
 /// What `0` did last.
 pub struct Zero {
-    spot: Spot,
+    pub target: Target,
     /// Whether it is as it ships now, or at your default.
-    shipped: bool,
+    pub shipped: bool,
     /// Whether undo knows how it was before.
-    undoable: bool,
+    pub undoable: bool,
 }
 
 impl Knob {
@@ -96,25 +97,70 @@ impl Knob {
         same(p, p.value, value) && alike(self.links, follows)
     }
 
+    /// What your file has to say for it to be like this from the start.
+    fn mine(&self) -> Mine {
+        let (p, (value, follows)) = (&self.param, self.param.shipped);
+        let value = (!same(p, p.value, value)).then(|| tidy(p.value.into()).to_string());
+        let follows = (!alike(self.links, follows)).then(|| {
+            let links = self.setting().follows.into_iter().flatten();
+            let links = links.map(|(s, amount)| format!("{} = {}", s.name(), tidy(amount)));
+            let links: Vec<String> = links.collect();
+            match links.is_empty() {
+                true => "{}".into(),
+                false => format!("{{ {} }}", links.join(", ")),
+            }
+        });
+        Mine {
+            path: vec!["sliders".into(), p.name.clone()],
+            value,
+            follows,
+        }
+    }
+
     /// Whether your range has room for how it is set.
     fn is_in_range(&self) -> bool {
         let p = &self.param;
         let fits = |strength: f32| strength.abs() < 1.0 + 1e-4;
         (p.min..=p.max).contains(&p.value) && self.links.iter().flatten().all(|l| fits(l.depth))
     }
-
-    /// Where its value is among those with a name, if it has any.
-    fn named(&self, value: f32, names: &[&str]) -> String {
-        match names.get(value as usize) {
-            Some(name) => (*name).to_owned(),
-            None => format!("{value:.*}", self.param.decimals),
-        }
-    }
 }
 
 /// Whether these are the same value for a slider, but for rounding.
-fn same(p: &Param, a: f32, b: f32) -> bool {
+pub fn same(p: &Param, a: f32, b: f32) -> bool {
     (a - b).abs() <= p.step * 0.01
+}
+
+/// What has come of making something your default.
+pub fn kept(label: &str, was_it: bool, is_yours: bool, new: &str, old: &str) -> String {
+    if was_it {
+        format!("{label}: {new} is its default already")
+    } else if !is_yours {
+        format!("{label}: default as it ships again, {new}")
+    } else if new == old {
+        format!("{label}: default now follows this too")
+    } else {
+        format!("{label}: default now {new}, was {old}")
+    }
+}
+
+/// The same for several at once, without those that were outside your range.
+pub fn kept_all(title: &str, count: usize, outside: &str) -> String {
+    match (count, outside) {
+        (0, "") => format!("{title}: at its defaults already"),
+        (0, _) => format!("not kept, outside your range: {outside}"),
+        (1, "") => format!("{title}: 1 new default"),
+        (_, "") => format!("{title}: {count} new defaults"),
+        _ => format!("{title}: {count} kept; outside: {outside}"),
+    }
+}
+
+/// What `0` has gone to.
+pub fn went_to(shipped: bool, is_yours: bool) -> &'static str {
+    match (shipped, is_yours) {
+        (true, _) => "as it ships. D keeps that",
+        (_, true) => "your default. 0: as it ships",
+        _ => "its default",
+    }
 }
 
 impl Rack {
@@ -207,26 +253,14 @@ impl Rack {
             }
         };
         let old = std::mem::replace(&mut self.config, settings);
-        let now = &self.config;
-        let renew = |knob: &mut Knob, param: &Param| {
-            knob.renew(param.clone());
-            let p = &mut knob.param;
-            p.value = p.value.clamp(p.min, p.max);
-        };
-        let shared = [&now.beat_threshold, &now.patch_fade, &now.auto];
-        for (knob, param) in self.shared.iter_mut().zip(shared) {
-            renew(knob, param);
+        self.config.keep_changes(&old);
+        // While it runs, only you can switch the microphone on, and not a file.
+        let input = &mut self.config[Name::Input];
+        let is_mic = |p: &Param| Source::ALL[p.value as usize] == Source::Mic;
+        if self.checked.is_some() && is_mic(input) && !is_mic(&old[Name::Input]) {
+            input.value = old[Name::Input].value;
         }
-        let triggers = self.triggers.iter_mut();
-        for ((t, old), now) in triggers.zip(&old.triggers).zip(&now.triggers) {
-            if t.on == old.on {
-                t.on = now.on;
-            }
-            for (knob, param) in t.knobs.iter_mut().zip(&now.params) {
-                renew(knob, param);
-            }
-        }
-        if old.amount != self.config.amount {
+        if old[Name::Amount] != self.config[Name::Amount] {
             (0..self.components.len()).for_each(|i| self.lay_out(i));
         }
         self.ideas.start_over();
@@ -237,7 +271,7 @@ impl Rack {
     pub(super) fn lay_out(&mut self, i: usize) {
         let c = &mut self.components[i];
         let old = std::mem::take(&mut c.params);
-        c.lay_out(&self.config.amount);
+        c.lay_out(&self.config[Name::Amount]);
         let names = |params: &[Param]| params.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
         if names(&old) != names(&c.params) {
             // Old states no longer fit.
@@ -249,7 +283,7 @@ impl Rack {
         let steps = self.undo.iter_mut().chain(&mut self.redo);
         let before = steps.filter_map(|s| match s {
             Step::Patch(moment) => Some(&mut moment.slots),
-            Step::Slider(..) => None,
+            Step::Slider(..) | Step::Settings(_) => None,
         });
         for slots in before.chain([&mut self.slots]) {
             let same = slots.iter_mut().filter(|s| s.component == c.name);
@@ -290,57 +324,49 @@ impl Rack {
         self.yours.told = mistakes;
     }
 
-    pub(super) fn spot(&self, i: usize) -> Spot {
-        let home = match (self.shared_at(i), self.trigger) {
-            (Some(_), _) => Home::Shared,
-            (_, Some(t)) => Home::Trigger(t),
-            _ => {
-                let name = &self.slots[self.selected].component;
-                let before = self.slots[..self.selected].iter();
-                let nth = before.filter(|s| s.component == *name).count();
-                Home::Component(name.clone(), nth)
-            }
-        };
-        let slider = self.knob_at(i).param.name.clone();
-        Spot { home, slider }
+    /// Where the selected slider is.
+    fn spot(&self) -> Option<Spot> {
+        let component = &self.slots.get(self.selected)?.component;
+        let before = self.slots[..self.selected].iter();
+        Some(Spot {
+            component: component.clone(),
+            nth: before.filter(|s| s.component == *component).count(),
+            slider: self.chosen()?.param.name.clone(),
+        })
     }
 
     /// Sets a slider as it was. Returns how it is now, and what it shows then.
     pub(super) fn swap_slider(&mut self, spot: &Spot, was: &Knob) -> Option<(Box<Knob>, String)> {
-        let slot = match &spot.home {
-            Home::Component(name, nth) => {
-                let all = self.slots.iter().enumerate();
-                let mut same = all.filter(|(_, s)| s.component == *name);
-                Some(same.nth(*nth)?.0)
-            }
-            _ => None,
-        };
-        let knobs = match spot.home {
-            Home::Component(..) => &mut self.slots[slot?].knobs,
-            Home::Trigger(t) => &mut self.triggers[t].knobs,
-            Home::Shared => &mut self.shared[..],
-        };
-        let knob = knobs.iter_mut().find(|k| k.param.name == spot.slider)?;
+        let slots = self.slots.iter_mut();
+        let mut same = slots.filter(|s| s.component == spot.component);
+        let slot = same.nth(spot.nth)?;
+        let mut knobs = slot.knobs.iter_mut();
+        let knob = knobs.find(|k| k.param.name == spot.slider)?;
         let now = Box::new(knob.clone());
         knob.carry(was);
-        let value = knob.named(knob.param.value, names(spot));
-        let shown = format!("{}: {value}", knob.param.label);
-        if let Some(slot) = slot {
-            self.slots[slot].notice_tuning();
-        }
+        let shown = format!(
+            "{}: {}",
+            knob.param.label,
+            knob.param.shows(was.param.value)
+        );
+        slot.notice_tuning();
         Some((now, shown))
     }
 
     /// Puts the selected slider at its default. Undo only brings that one back.
     /// Returns whether it can, now or from before.
     fn put_back(&mut self, shipped: bool, undoable: bool) -> bool {
-        let spot = self.spot(self.knob);
-        let before = self.knob_at(self.knob).clone();
-        self.by_hand(self.knob, |k| match shipped {
-            true => k.reset_to_shipped(),
-            false => k.reset(),
+        let (Some(spot), Some(before)) = (self.spot(), self.chosen().cloned()) else {
+            return false;
+        };
+        let same = self.by_hand(self.knob, |k| {
+            match shipped {
+                true => k.reset_to_shipped(),
+                false => k.reset(),
+            }
+            k.is_set_like(&before)
         });
-        if undoable || self.knob_at(self.knob).is_set_like(&before) {
+        if undoable || same {
             return undoable;
         }
         self.remember_step(Step::Slider(spot, Box::new(before)));
@@ -354,142 +380,68 @@ impl Rack {
 
     /// To your default, and straight after that to the one that ships, in turn.
     pub(super) fn press_zero(&mut self) {
-        let spot = self.spot(self.knob);
-        let last = self.zero.take().filter(|z| z.spot == spot);
+        let Some(target) = self.spot().map(Target::Slider) else {
+            return;
+        };
+        let last = self.zero.take().filter(|z| z.target == target);
         // A trigger may have changed the patch in between.
-        let last = last.filter(|z| self.knob_at(self.knob).is_at(z.shipped));
-        let is_yours = self.knob_at(self.knob).param.is_yours();
+        let is_at = |shipped| self.chosen().is_some_and(|k| k.is_at(shipped));
+        let last = last.filter(|z| is_at(z.shipped));
+        let is_yours = self.chosen().is_some_and(|k| k.param.is_yours());
         let shipped = is_yours && last.as_ref().is_some_and(|z| !z.shipped);
         let undoable = self.put_back(shipped, last.is_some_and(|z| z.undoable));
-        let k = self.knob_at(self.knob);
-        let value = k.named(k.param.value, names(&spot));
-        let what = match (shipped, is_yours) {
-            (true, _) => "as it ships. D keeps that",
-            (_, true) => "your default. 0: as it ships",
-            _ => "its default",
-        };
-        self.message = format!("{}: {value}, {what}", k.param.label);
+        if let Some(Param { label, .. }) = self.chosen().map(|k| &k.param) {
+            let value = self.own()[self.knob].param.shows_now();
+            self.message = format!("{label}: {value}, {}", went_to(shipped, is_yours));
+        }
         self.zero = Some(Zero {
-            spot,
+            target,
             shipped,
             undoable,
         });
     }
 
     /// Makes how the selected slider is set its default from now on, or the same for
-    /// all sliders of the component or trigger.
+    /// all sliders of the component.
     pub(super) fn keep_defaults(&mut self, all: bool) {
-        let chosen = match all {
-            true => 0..self.own().len(),
-            false => self.knob..self.knob + 1,
-        };
-        if chosen.is_empty() {
-            self.message = "nothing is selected".into();
+        let Some(slot) = self.slots.get(self.selected) else {
             return;
-        }
+        };
         let (mut mine, mut outside) = (Vec::new(), Vec::new());
-        for i in chosen {
-            let k = self.knob_at(i);
+        for (i, k) in slot.knobs.iter().enumerate() {
+            if !all && i != self.knob {
+                continue;
+            }
             if !k.is_in_range() {
                 outside.push(k.param.label.clone());
             } else if !all || !k.is_at(false) {
-                mine.push(self.mine(i));
+                mine.push(k.mine());
             }
         }
-        let (title, home) = match self.trigger {
-            Some(t) => (self.triggers[t].name.to_owned(), None),
-            None => match self.slots.get(self.selected) {
-                Some(s) => (s.title.clone(), Some(file_about(&s.component))),
-                None => (String::new(), None),
-            },
-        };
-        let shared = !all && self.shared_at(self.knob).is_some();
-        let file = home.filter(|_| !shared).unwrap_or(SETTINGS.into());
-        if let Some(t) = self.trigger.filter(|_| all) {
-            let (trigger, was) = (&self.triggers[t], &self.config.triggers[t]);
-            if trigger.on != was.on {
-                let value = (trigger.on != was.shipped_on).then(|| trigger.on.to_string());
-                mine.push(Mine {
-                    path: trigger.setting("on"),
-                    value,
-                    follows: None,
-                });
-            }
-        }
-        let (before, names) = (
-            self.knob_at(self.knob).clone(),
-            names(&self.spot(self.knob)),
-        );
+        let (title, file) = (slot.title.clone(), file_about(&slot.component));
+        let before = slot.knobs[self.knob].clone();
         if !mine.is_empty()
             && let Err(e) = self.write_yours(file, &mine)
         {
             self.message = e;
             return;
         }
-        let left = outside.join(", ");
-        self.message = match mine.len() {
-            0 if !all => format!("{left} is outside your range, so not kept"),
-            0 if outside.is_empty() => format!("{title} is at its defaults already"),
-            0 => format!("not kept, outside your range: {left}"),
-            1 if !all => {
-                let now = self.knob_at(self.knob);
-                let value = |p: &Param| now.named(p.default, names);
-                let (new, old) = (value(&now.param), value(&before.param));
-                let label = &now.param.label;
-                if before.is_at(false) {
-                    format!("{label}: {new} is its default already")
-                } else if !now.param.is_yours() {
-                    format!("{label}: default as it ships again, {new}")
-                } else if new == old {
-                    format!("{label}: default now follows this too")
-                } else {
-                    format!("{label}: default now {new}, was {old}")
-                }
-            }
-            n => {
-                let s = if n == 1 { "" } else { "s" };
-                let but = if left.is_empty() {
-                    String::new()
-                } else {
-                    format!("; outside: {left}")
-                };
-                format!("{title}: {n} new default{s}{but}")
-            }
+        let outside = outside.join(", ");
+        self.message = if all {
+            kept_all(&title, mine.len(), &outside)
+        } else if !outside.is_empty() {
+            format!("{outside} is outside your range, so not kept")
+        } else {
+            let now = &self.own()[self.knob].param;
+            let old = now.shows(before.param.default);
+            let new = now.shows(now.default);
+            kept(&now.label, before.is_at(false), now.is_yours(), &new, &old)
         };
     }
 
-    /// What your file has to say for a slider to be like this from the start.
-    fn mine(&self, i: usize) -> Mine {
-        let (k, spot) = (self.knob_at(i), self.spot(i));
-        let (value, follows) = k.param.shipped;
-        let names = names(&spot);
-        let value = (!same(&k.param, k.param.value, value)).then(|| match names {
-            _ if names == MODES => (k.param.value > 0.5).to_string(),
-            [] => tidy(k.param.value.into()).to_string(),
-            _ => format!("\"{}\"", k.named(k.param.value, names)),
-        });
-        let follows = (!alike(k.links, follows)).then(|| {
-            let links = k.setting().follows.into_iter().flatten();
-            let links = links.map(|(s, amount)| format!("{} = {}", s.name(), tidy(amount)));
-            let links: Vec<String> = links.collect();
-            match links.is_empty() {
-                true => "{}".into(),
-                false => format!("{{ {} }}", links.join(", ")),
-            }
-        });
-        let path = |path: [&str; 2]| path.map(str::to_owned).into();
-        let path = match (&spot.home, self.shared_at(i)) {
-            (Home::Trigger(t), _) => self.triggers[*t].setting(&spot.slider),
-            (_, Some(THRESHOLD)) => path(["sound", "beat_threshold"]),
-            (_, Some(FADE_TIME)) => path(["change", "patch_fade"]),
-            (_, Some(_)) => path(["change", "auto"]),
-            _ => path(["sliders", &spot.slider]),
-        };
-        Mine {
-            path,
-            value,
-            follows,
-        }
+    /// The same for settings.
+    pub(super) fn write_settings(&mut self, mine: &[Mine]) -> Result<(), String> {
+        self.write_yours(SETTINGS.into(), mine)
     }
 
     /// Changes only this in one of your files, as that is now.
@@ -513,17 +465,8 @@ impl Rack {
     }
 }
 
-/// The names for the positions of a slider, if it has those.
-pub fn names(spot: &Spot) -> &'static [&'static str] {
-    match (&spot.home, spot.slider.as_str()) {
-        (Home::Shared, "auto") => &MODES,
-        (Home::Trigger(_), "does") => &DOES,
-        _ => &[],
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::super::patches::{Store, patch_of};
     use super::super::{Kind, Wish};
     use super::*;
@@ -534,10 +477,10 @@ mod tests {
     use std::path::PathBuf;
 
     /// A rack with a cube and a folder, which is deleted afterwards.
-    struct Test(Rack, PathBuf);
+    pub struct Test(pub Rack, pub PathBuf);
 
     impl Test {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let id = std::process::id();
             let folder = std::env::temp_dir().join(format!("terminal-acid-yours-{name}-{id}"));
             let _ = fs::remove_dir_all(&folder);
@@ -561,16 +504,16 @@ mod tests {
             }
         }
 
-        fn write(&mut self, file: &str, text: &str) {
+        pub fn write(&mut self, file: &str, text: &str) {
             crate::storage::write(&self.1.join(file), text).unwrap();
             self.0.read_yours();
         }
 
-        fn read(&self, file: &str) -> Option<String> {
+        pub fn read(&self, file: &str) -> Option<String> {
             fs::read_to_string(self.1.join(file)).ok()
         }
 
-        fn cube(&self) -> &[Knob] {
+        pub fn cube(&self) -> &[Knob] {
             let mut slots = self.0.slots.iter();
             &slots.find(|s| s.component == "cube").unwrap().knobs
         }
@@ -580,7 +523,7 @@ mod tests {
         }
 
         /// What the bottom line says.
-        fn says(&self) -> &str {
+        pub fn says(&self) -> &str {
             &self.0.message
         }
     }
@@ -764,44 +707,6 @@ mod tests {
         assert!(t.says().starts_with("Cube: 1 new default"), "{}", t.says());
         let text = t.read(CUBE).unwrap();
         assert!(text.contains("range = [0.1, 0.5]") && text.contains("# calm"));
-    }
-
-    #[test]
-    fn settings_can_be_kept_and_edited_too() {
-        let mut t = Test::new("settings");
-        // The sliders under every component, and a trigger with its switch.
-        let own = t.0.own().len();
-        t.0.select_knob(own + FADE_TIME);
-        t.press("→D");
-        assert_eq!(t.says(), "Patch fade: default now 3.25, was 3.00");
-        t.press("0");
-        t.0.select_trigger(Some(1));
-        t.press("→ R");
-        assert_eq!(t.says(), "Hit: 2 new defaults");
-        let text = t.read("settings.toml").unwrap();
-        let want = "[change]\npatch_fade = 3.25\n\n[triggers.hit]\ndoes = \"swap\"\non = false\n";
-        assert_eq!(text, want);
-        t.press("00");
-        assert_eq!(t.says(), "Does: mutate, as it ships. D keeps that");
-        t.press("u");
-        assert_eq!(t.0.triggers[1].knobs[0].param.value, 2.0);
-        assert!(!t.0.triggers[1].on && t.0.mistakes().is_empty());
-        // What you have moved stays, and the rest goes along.
-        t.press("↓→");
-        let text = "triggers.hit.rest = 30\nchange = { patch_fade = 1, auto = false }\n\
-                    connect.first = 0.3\nevery_component.amount = 0.8\n";
-        t.write("settings.toml", text);
-        let hit = &t.0.triggers[1];
-        assert!(hit.on && hit.knobs[1].param.value == 11.0);
-        assert_eq!(t.0.patch_fade(), 1.0);
-        assert!(t.0.auto_status() == "auto off" && t.0.config.connect.first == 0.3);
-        assert_eq!(t.cube()[0].param.value, 0.8);
-        // The file of a component goes before that.
-        t.write(CUBE, "sliders.amount = 0.5");
-        assert_eq!(t.cube()[0].param.value, 0.5);
-        t.write("settings.toml", "[change\n");
-        assert_eq!(t.0.patch_fade(), 1.0);
-        assert!(t.0.mistakes()[0].starts_with("your settings.toml line 1: "));
     }
 
     #[test]

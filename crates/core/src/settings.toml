@@ -75,7 +75,7 @@ keep = 48
 [start]
 # The name of a patch, or a list of components. Blank for the starting rack.
 patch = ""
-# none or rack
+# none, rack or settings
 sidebar = "none"
 # auto, kitty or blocks
 graphics = "auto"

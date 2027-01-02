@@ -72,8 +72,9 @@ pub struct Tempo {
     owed: f32,
     /// The same as `shown`, but it never jumps, and starts again after `LAP`.
     clock: f64,
-    /// How many beats make a bar.
-    pub bar_beats: f32,
+    /// How many beats make a bar, and how many of them a bar begins early.
+    bar_beats: f64,
+    early: f64,
     /// Whether it is in time yet.
     locked: bool,
     sure: f32,
@@ -96,6 +97,7 @@ impl Tempo {
             owed: 0.0,
             clock: 0.0,
             bar_beats: 4.0,
+            early: 0.0,
             locked: false,
             sure: 0.0,
             until_look: LOOK,
@@ -121,12 +123,28 @@ impl Tempo {
     /// Swells into each beat and out of it again, from 0 to 1. Still if there is
     /// no steady beat.
     pub fn pulse(&self) -> f32 {
-        self.swell(1.0)
+        self.swell(self.shown)
     }
 
     /// The same, but once in a bar.
     pub fn bar(&self) -> f32 {
-        self.swell(self.bar_beats as f64)
+        self.swell(self.in_bar())
+    }
+
+    /// How many bars there have been.
+    fn in_bar(&self) -> f64 {
+        (self.shown + self.early) / self.bar_beats
+    }
+
+    /// Makes bars so many beats long. The one that is going on stays about as far as it
+    /// is, but bars always begin on a beat.
+    pub fn set_bar(&mut self, beats: f32) {
+        let beats = f64::from(beats);
+        if beats != self.bar_beats {
+            let part = self.in_bar().fract();
+            self.bar_beats = beats;
+            self.early = (part * beats - self.shown).round();
+        }
     }
 
     /// Beats so far, with the part of the one that is going on. It goes on at the
@@ -135,8 +153,8 @@ impl Tempo {
         self.clock as f32
     }
 
-    fn swell(&self, beats: f64) -> f32 {
-        let part = (self.shown / beats).fract() as f32;
+    fn swell(&self, turns: f64) -> f32 {
+        let part = turns.fract() as f32;
         let strength = ((self.sure() - SHOWN) / (1.0 - SHOWN)).max(0.0);
         strength * (0.5 + 0.5 * (std::f32::consts::TAU * part).cos())
     }

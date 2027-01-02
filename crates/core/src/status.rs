@@ -63,7 +63,7 @@ pub fn line(
         };
         let rank = if notes.error().is_some() { 1 } else { 4 };
         pieces.push(piece(rank, 0, marks(notes)));
-        pieces.push(piece(2, 0, format!("new drop {new}")));
+        pieces.push(piece(2, 0, format!("new {new}")));
     }
     if let Some(news) = news {
         pieces.push(piece(0, 0, news.into()));
@@ -116,7 +116,7 @@ mod tests {
 
     /// What is left of this many columns beside the buttons of the terminal.
     fn status_room(cols: usize) -> usize {
-        cols - 39
+        cols - 41
     }
 
     #[test]
@@ -151,7 +151,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("terminal-acid-status-{}", std::process::id()));
         a.beats.notes = Some(Notes::open(path.to_str().unwrap()).unwrap());
-        let marking = ["beat · drop ·", "d marks: 0", "new drop ·"];
+        let marking = ["beat · drop ·", "d marks: 0", "new ·"];
         for cols in [80, 120, 165] {
             assert!(has(&show(&a, cols, "auto on"), &marking), "{cols}");
         }

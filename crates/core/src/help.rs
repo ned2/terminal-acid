@@ -2,26 +2,20 @@
 
 type Group = (&'static str, &'static [(&'static str, &'static str)]);
 
-const GROUPS: [Group; 7] = [
+const GROUPS: [Group; 6] = [
     (
-        "Select (controls open)",
+        "Components (rack open)",
         &[
-            ("shift ↑↓←→", "component, or trigger"),
+            ("shift ↑↓←→", "choose one"),
             ("tab", "next one that plays"),
-        ],
-    ),
-    (
-        "Components (controls open)",
-        &[
             ("space", "switch on or off"),
-            ("a", "add another"),
-            ("delete", "remove"),
+            ("a delete", "add one, remove this one"),
             ("[ ]", "draw earlier or later"),
             ("k", "lock: g and m skip it"),
         ],
     ),
     (
-        "Sliders (controls open)",
+        "Sliders (rack or settings)",
         &[
             ("↑ ↓", "choose a slider"),
             ("← →", "change it; ctrl: faster"),
@@ -57,9 +51,11 @@ const GROUPS: [Group; 7] = [
     (
         "Screen",
         &[
-            ("e t", "controls, timeline views"),
+            ("e o", "rack, settings"),
+            ("t", "timeline, and its views"),
             ("?", "this list"),
             ("F11", "only the picture"),
+            ("esc", "close what is open"),
             ("q", "quit"),
         ],
     ),

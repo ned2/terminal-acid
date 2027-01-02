@@ -13,7 +13,7 @@ use super::evolve::{GLIMPSE, Moment, SMALL, audition};
 use super::patches::to_text;
 use super::{Rack, Slot};
 use crate::render::Renderer;
-use crate::settings::Pace;
+use crate::settings::{Name, Pace};
 
 /// Give up looking for something good after this many duds.
 const TRIES: usize = 12;
@@ -232,7 +232,7 @@ impl Rack {
     pub(super) fn notice_changes(&mut self) {
         let basis = self.basis();
         if self.ideas.check(basis) {
-            self.auto.changed(self.config.hold.value);
+            self.auto.changed(self.config[Name::Hold].value);
         }
     }
 
@@ -332,7 +332,7 @@ impl Rack {
         };
         let knob = self.knob;
         self.change(to, true);
-        self.knob = knob.min(self.knobs() - 1);
+        self.knob = knob.min(self.own().len().saturating_sub(1));
         self.message = idea.message;
     }
 }
