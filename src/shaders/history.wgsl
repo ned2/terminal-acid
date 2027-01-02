@@ -32,23 +32,31 @@ fn earlier(p: vec2f, seconds: f32) -> vec3f {
 // The same, for when the time differs from place to place. Something that moves would
 // come apart into steps, so this follows it from one picture to the next.
 fn earlier_smooth(p: vec2f, seconds: f32) -> vec3f {
-    const REACH: f32 = 4.0; // pixels of a kept picture
+    const TRIES: i32 = 5; // each way
+    const STEP: f32 = 2.0; // in pixels of a kept picture
     let f = pictures_ago(seconds);
     if f <= 0.0 || me.kept < 1.0 {
         return earlier(p, seconds);
     }
     let uv = p / aspect() * 0.5 + 0.5;
     let a = floor(f);
-    let step = REACH / vec2f(textureDimensions(past));
-    let x = vec2f(step.x, 0.0);
-    let y = vec2f(0.0, step.y);
-    let now = vec4f(bright(kept(uv - x, a)), bright(kept(uv + x, a)), bright(kept(uv - y, a)), bright(kept(uv + y, a)));
-    let b = a + 1.0;
-    let old = vec4f(bright(kept(uv - x, b)), bright(kept(uv + x, b)), bright(kept(uv - y, b)), bright(kept(uv + y, b)));
-    // Where it gets brighter both in time and to one side, it came from there.
-    let slope = 0.25 * (now.yw - now.xz + old.yw - old.xz);
-    let change = 0.25 * dot(old - now, vec4f(1.0));
-    let way = clamp(-change * slope / (dot(slope, slope) + 0.0004), vec2f(-2.0), vec2f(2.0)) * step;
-    let t = fract(f);
-    return mix(kept(uv - way * t, a), kept(uv + way * (1.0 - t), b), t);
+    let t = f - a;
+    let pixel = STEP / vec2f(textureDimensions(past));
+    // What moved through here was on one side before, and is on the other side after.
+    // So try lines through this place. Those with the same at both ends count the most,
+    // and bright ones more than dark ones. Two directions are enough to find an edge,
+    // whichever way it goes.
+    var sum = vec4f(0.0);
+    for (var i = -TRIES; i <= TRIES; i++) {
+        for (var k = select(0, 1, i == 0); k < 2; k++) {
+            let way = f32(i) * pixel * vec2f(f32(k), f32(1 - k));
+            let now = kept(uv - way * t, a);
+            let old = kept(uv + way * (1.0 - t), a + 1.0);
+            let apart = dot(abs(now - old), vec3f(1.0));
+            let both = min(bright(now), bright(old));
+            let fits = 12.0 * min(both, 1.0) - 14.0 * apart - 0.5 * f32(abs(i));
+            sum += vec4f(mix(now, old, t), 1.0) * exp(max(fits, -60.0));
+        }
+    }
+    return sum.rgb / sum.a;
 }

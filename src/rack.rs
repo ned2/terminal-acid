@@ -33,7 +33,7 @@ use patches::{Answer, Entry, Store};
 pub use sidebar::WIDTH;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
-const BUILT_IN: [(&str, &str); 30] = [
+const BUILT_IN: [(&str, &str); 31] = [
     ("waveform", include_str!("shaders/components/waveform.wgsl")),
     (
         "equaliser",
@@ -74,6 +74,7 @@ const BUILT_IN: [(&str, &str); 30] = [
     // kaleidoscope look better than a tiled kaleidoscope, for example.
     ("tile", include_str!("shaders/components/tile.wgsl")),
     ("glitch", include_str!("shaders/components/glitch.wgsl")),
+    ("slitscan", include_str!("shaders/components/slitscan.wgsl")),
     (
         "kaleidoscope",
         include_str!("shaders/components/kaleidoscope.wgsl"),
