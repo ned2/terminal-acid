@@ -34,6 +34,8 @@ pub struct Settings {
     pub longest_side: Param,
     pub fps_kitty: Param,
     pub fps_blocks: Param,
+    /// Seconds that the timeline shows.
+    pub timeline: Param,
     pub bar: Param,
     pub wave: Param,
     pub slow: Param,
@@ -131,11 +133,12 @@ impl Settings {
             let (most_playing, signals) = f.table("surprise", |f| {
                 Ok((set(f, "most_playing")?, f.signals("signals")?))
             })?;
-            let [longest_side, fps_kitty, fps_blocks] = f.table("screen", |f| {
+            let [longest_side, fps_kitty, fps_blocks, timeline] = f.table("screen", |f| {
                 Ok([
                     set(f, "longest_side")?,
                     set(f, "fps_kitty")?,
                     set(f, "fps_blocks")?,
+                    set(f, "timeline")?,
                 ])
             })?;
             let [bar, wave, slow] = f.table("clocks", |f| {
@@ -171,6 +174,7 @@ impl Settings {
                 longest_side,
                 fps_kitty,
                 fps_blocks,
+                timeline,
                 bar,
                 wave,
                 slow,

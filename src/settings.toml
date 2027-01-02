@@ -50,6 +50,8 @@ longest_side = { label = "Longest side", range = [320, 2560], step = 160, value 
 fps_kitty = { label = "Frame rate", range = [10, 120], step = 5, value = 60, unit = "fps" }
 # Blocks cost far more bytes.
 fps_blocks = { label = "Frame rate", range = [10, 120], step = 5, value = 30, unit = "fps" }
+# How much of the music the timeline shows.
+timeline = { label = "Timeline", range = [10, 300], step = 10, value = 60, unit = "sec" }
 
 # How long they take to go up and down once. Pulse is always one beat.
 [clocks]

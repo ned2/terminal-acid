@@ -5,6 +5,7 @@
 use super::ideas::Wish;
 use super::{AUTO, Knob, Rack};
 use crate::audio::Levels;
+use crate::log::{What, Why};
 use crate::settings::{Settings, TriggerSettings};
 
 /// The positions of the slider for auto mode.
@@ -78,6 +79,8 @@ pub struct Auto {
     /// Whether a change that is noticed now is its doing. Only until the end of the
     /// frame.
     pub(super) expected: bool,
+    /// What has happened since somebody last asked.
+    events: Vec<What>,
 }
 
 impl Auto {
@@ -87,6 +90,7 @@ impl Auto {
             hold: 0.0,
             last: None,
             expected: false,
+            events: Vec::new(),
         }
     }
 
@@ -96,6 +100,7 @@ impl Auto {
         if !std::mem::take(&mut self.expected) {
             self.hold = hold;
             self.last = None;
+            self.events.push(What::You);
         }
     }
 }
@@ -155,24 +160,58 @@ impl Rack {
     /// Asks for a change if this is the moment. Call it just before `grant`, so
     /// that the change comes on the beat and not after it.
     pub fn run_auto(&mut self, levels: &Levels, dt: f32) {
-        if self.auto_paused() || self.in_gallery() {
-            return;
+        let paused = self.auto_paused() || self.in_gallery();
+        if !paused {
+            // What you have just done comes before any trigger.
+            self.notice_changes();
+            self.auto.passed += dt;
+            self.auto.hold -= dt;
         }
-        // What you have just done comes before any trigger.
-        self.notice_changes();
-        self.auto.passed += dt;
-        self.auto.hold -= dt;
-        if !self.auto_on() || self.wish.is_some() {
-            return;
+        // Before any of them fires, as then the others have to rest.
+        let held: Vec<_> = (0..self.triggers.len())
+            .map(|i| self.held_back(i))
+            .collect();
+        let mut late = self.wish.is_some();
+        for (i, held) in held.into_iter().enumerate() {
+            if !self.hears(i, levels) {
+                continue;
+            }
+            let wish = self.triggers[i].wish();
+            let why = match held {
+                _ if paused => Some(Why::Paused),
+                None if late => Some(Why::Late),
+                // Without an idea at hand, the change would come too late.
+                None if !self.has_idea(wish) => Some(Why::NoIdea),
+                why => why,
+            };
+            late |= matches!(why, None | Some(Why::NoIdea));
+            self.auto.events.push(match why {
+                Some(why) => What::Passed(i, why),
+                None => What::Fired(i, wish),
+            });
+            if why.is_none() {
+                self.fire(i, wish);
+            }
         }
-        let fires = (0..self.triggers.len())
-            .find(|i| self.triggers[*i].on && self.hears(*i, levels) && self.resting(*i) <= 0.0);
-        let Some(i) = fires else { return };
-        let wish = self.triggers[i].wish();
-        // Without an idea at hand, the change would come too late.
-        if !self.has_idea(wish) {
-            return;
+    }
+
+    /// Why a trigger may not fire now, whatever the others do.
+    fn held_back(&self, i: usize) -> Option<Why> {
+        let left = self.resting(i);
+        if !self.auto_on() {
+            Some(Why::AutoOff)
+        } else if !self.triggers[i].on {
+            Some(Why::Off)
+        } else if left <= 0.0 {
+            None
+        } else if self.auto.hold >= left {
+            Some(Why::You(left))
+        } else {
+            Some(Why::Resting(left))
         }
+    }
+
+    fn fire(&mut self, i: usize, wish: Wish) {
         let takes_over = i == DROP && self.auto.last.is_some() && self.auto.passed < TAKEOVER;
         self.ask(wish);
         self.changes.on_beat = true;
@@ -180,6 +219,12 @@ impl Rack {
         self.auto.passed = 0.0;
         self.auto.last = Some(i);
         self.auto.expected = true;
+    }
+
+    /// What the triggers heard and did, and when you changed the patch, since the last
+    /// time.
+    pub fn take_events(&mut self) -> Vec<What> {
+        std::mem::take(&mut self.auto.events)
     }
 
     /// Whether a trigger changed the patch so recently that what you do now is
@@ -341,6 +386,45 @@ mod tests {
         r.auto.passed = 100.0;
         r.run_auto(&a_drop(), DT);
         assert!(r.wish.is_none());
+    }
+
+    #[test]
+    fn says_why_nothing_changed() {
+        let mut r = rack();
+        let hear = |r: &mut Rack, levels| {
+            r.take_events();
+            r.run_auto(&levels, DT);
+            r.wish = None;
+            r.auto.expected = false;
+            r.take_events()
+        };
+        r.auto.passed = 20.0;
+        assert_eq!(hear(&mut r, beat(0.0)), []);
+        let events = hear(&mut r, a_drop());
+        assert_eq!(events[0], What::Fired(DROP, Wish::Surprise));
+        assert_eq!(events[1], What::Passed(HIT, Why::Late));
+        assert!(matches!(events[2], What::Passed(BEAT, Why::Resting(_))));
+        let why = |events: Vec<What>| match events[..] {
+            [What::Passed(HIT, why), What::Passed(BEAT, _)] => why,
+            _ => panic!("{events:?}"),
+        };
+        assert!(matches!(why(hear(&mut r, beat(1.0))), Why::Resting(left) if left > 9.0));
+        r.auto.passed = 20.0;
+        r.triggers[HIT].knobs[0].param.set(4.0); // no patches are saved
+        assert_eq!(why(hear(&mut r, beat(1.0))), Why::NoIdea);
+        r.switch_trigger(HIT);
+        assert_eq!(why(hear(&mut r, beat(1.0))), Why::Off);
+        r.dragging = Some(1);
+        assert_eq!(why(hear(&mut r, beat(1.0))), Why::Paused);
+        r.dragging = None;
+        r.switch_auto();
+        assert_eq!(why(hear(&mut r, beat(1.0))), Why::AutoOff);
+        r.switch_auto();
+        r.switch_trigger(HIT);
+        r.slots[0].knobs[1].param.set(1.5);
+        let events = hear(&mut r, a_drop());
+        assert_eq!(events[0], What::You);
+        assert!(matches!(events[1], What::Passed(DROP, Why::You(_))));
     }
 
     #[test]

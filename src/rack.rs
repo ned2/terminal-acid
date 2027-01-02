@@ -6,7 +6,7 @@ mod auto;
 mod change;
 mod evolve;
 mod gallery;
-mod ideas;
+pub mod ideas;
 mod judge;
 mod patches;
 mod sidebar;

@@ -151,6 +151,7 @@ impl Screen {
         Room {
             cols: self.cols,
             rows: self.picture_rows(),
+            kitty: self.graphics == Graphics::Kitty,
         }
     }
 

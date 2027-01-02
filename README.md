@@ -33,6 +33,7 @@ didn't save it.
 |---|---|
 | `?` | show or hide the list of keys |
 | `e` | open or close the controls |
+| `t` | show or hide the timeline (needs Kitty graphics) |
 | `i` | switch between microphone and system audio |
 | `+` `-` | sensitivity |
 | `F11` | full screen: only the picture, until `F11` or `esc` |
@@ -126,6 +127,19 @@ only a short ghost of the old patch. Set **Patch fade** to 0 for a clean cut.
 
 In the status line, `drop ○` means that a drop may be coming, and `drop ●` that it
 has just come. `auto hit!` shows which trigger has just changed the patch.
+
+**The timeline** (`t`) shows the sound of the last minute over the top of the picture, with
+now at the right edge. Each trigger has its own symbol, which is also in front of its
+name in the controls: `▼` Drop, `▲` Hit and `■` Beat.
+
+- A large symbol with a line through the sound is where the trigger changed the patch.
+- A small one at the bottom is a drop or a hard beat that was heard, but changed nothing:
+  the trigger was resting or off, for instance. For ordinary beats there is none, as
+  there are two a second.
+
+There is a faint line every ten seconds. The timeline needs Kitty graphics, so it isn't
+there inside tmux or over SSH. How many seconds it shows is `timeline` in
+`src/settings.toml`.
 
 Press `?` for the rest. Settings and patches are kept in
 `~/.config/terminal-acid/`. A patch is a TOML file, which you can edit:

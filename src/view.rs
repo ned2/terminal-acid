@@ -8,12 +8,15 @@ use crate::rack::{Rack, WIDTH};
 
 /// The least that is left for the picture beside the controls.
 const LEAST: u16 = 20;
+const NEEDS_KITTY: &str = "the timeline needs Kitty graphics";
 
 /// The size of the terminal, without the status line.
 #[derive(Clone, Copy)]
 pub struct Room {
     pub cols: u16,
     pub rows: u16,
+    /// Whether it shows real pixels.
+    pub kitty: bool,
 }
 
 /// What a key asks for that isn't about the rack or the view.
@@ -39,6 +42,8 @@ pub struct View {
     open_before: bool,
     help: bool,
     help_before: bool,
+    timeline: bool,
+    timeline_before: bool,
 }
 
 impl View {
@@ -53,6 +58,11 @@ impl View {
     /// Columns taken by the controls.
     pub fn sidebar(&self) -> u16 {
         if self.open { WIDTH } else { 0 }
+    }
+
+    /// Whether the timeline is showing. The help goes before it, as both are at the top.
+    pub fn timeline(&self, rack: &Rack, room: Room) -> bool {
+        self.timeline && room.kitty && !self.help && !rack.in_gallery()
     }
 
     /// Whether every key is part of a name.
@@ -106,11 +116,19 @@ impl View {
             }
             KeyCode::Esc if self.help => self.help = false,
             KeyCode::Char('e') => self.switch_controls(room),
+            KeyCode::Char('t') if !room.kitty => rack.tell(NEEDS_KITTY),
+            KeyCode::Char('t') => {
+                // If the help is over it, this brings it out.
+                let hidden = std::mem::take(&mut self.help);
+                self.timeline = hidden || !self.timeline;
+            }
             KeyCode::Esc if self.open => self.switch_controls(room),
             _ if self.open && rack.key(key) => {}
+            KeyCode::Esc if self.timeline => self.timeline = false,
             KeyCode::Esc if self.full => {
                 self.full = false;
                 self.help = self.help_before;
+                self.timeline = self.timeline_before;
                 if self.open_before {
                     self.switch_controls(room);
                 }
@@ -137,6 +155,11 @@ impl View {
             self.switch_controls(room);
         }
         self.help &= !self.open || self.lay_out_help(room).1;
+        // The terminal turned out not to show any pictures.
+        if self.timeline && !room.kitty {
+            self.timeline = false;
+            rack.tell(NEEDS_KITTY);
+        }
     }
 
     /// The terminal has another size.
@@ -152,9 +175,11 @@ impl View {
         self.full = !self.full;
         if self.full {
             self.help_before = std::mem::take(&mut self.help);
+            self.timeline_before = std::mem::take(&mut self.timeline);
             self.open_before = std::mem::take(&mut self.open) || std::mem::take(&mut self.reopen);
         } else {
             self.help |= self.help_before;
+            self.timeline |= self.timeline_before;
             // In the gallery, `settle` hides them again until that is over.
             if self.open_before && !self.open {
                 self.switch_controls(room);
@@ -175,10 +200,19 @@ mod tests {
     const WIDE: Room = Room {
         cols: 200,
         rows: 60,
+        kitty: true,
     };
     /// Enough for the controls or the help, but not for both.
-    const EITHER: Room = Room { cols: 90, rows: 30 };
-    const NARROW: Room = Room { cols: 40, rows: 30 };
+    const EITHER: Room = Room {
+        cols: 90,
+        rows: 30,
+        kitty: true,
+    };
+    const NARROW: Room = Room {
+        cols: 40,
+        rows: 30,
+        kitty: true,
+    };
     const ESC: KeyCode = KeyCode::Esc;
     const F11: KeyCode = KeyCode::F(11);
 
@@ -386,6 +420,55 @@ mod tests {
         t.press(KeyCode::Right);
         t.press(KeyCode::Delete);
         assert!(t.rack.draw(60) == before && t.on() == (false, false, false));
+    }
+
+    #[test]
+    fn the_timeline_gives_way_to_the_rest() {
+        let mut t = Test::new(WIDE);
+        let shows = |t: &Test| t.view.timeline(&t.rack, t.room);
+        t.keys("t");
+        assert!(shows(&t));
+        t.keys("e");
+        assert!(shows(&t) && t.view.open);
+        // The help is in the same place. `t` brings back the timeline.
+        t.keys("?");
+        assert!(!shows(&t));
+        t.keys("?");
+        assert!(shows(&t));
+        t.keys("?t");
+        assert!(shows(&t) && t.on() == (true, false, false));
+        t.rack.show_gallery(&["cube", "orb"]);
+        t.keys("t");
+        assert!(!shows(&t));
+        t.press(ESC);
+        assert!(shows(&t));
+        for back in [F11, ESC] {
+            t.press(F11);
+            assert!(!shows(&t));
+            t.press(back);
+            assert!(shows(&t));
+        }
+        // Escape closes it last, and only then quits.
+        t.press(ESC);
+        assert!(shows(&t) && !t.view.open);
+        assert_eq!(t.press(ESC), Action::Nothing);
+        assert!(!shows(&t));
+        assert_eq!(t.press(ESC), Action::Quit);
+    }
+
+    #[test]
+    fn the_timeline_needs_kitty_graphics() {
+        let mut t = Test::new(WIDE);
+        t.keys("t");
+        t.room.kitty = false; // nobody read the pictures
+        t.view.settle(&mut t.rack, t.room);
+        assert!(!t.view.timeline && t.rack.news() == Some(NEEDS_KITTY));
+        let mut t = Test::new(Room {
+            kitty: false,
+            ..WIDE
+        });
+        t.keys("t");
+        assert!(!t.view.timeline && t.rack.news() == Some(NEEDS_KITTY));
     }
 
     #[test]

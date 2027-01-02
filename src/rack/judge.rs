@@ -65,6 +65,12 @@ impl Rack {
         self.judged_at = Some(Instant::now());
     }
 
+    /// Shows a message, also while the controls are closed.
+    pub fn tell(&mut self, message: &str) {
+        self.message = message.into();
+        self.judged_at = Some(Instant::now());
+    }
+
     /// What came of your answer, for a moment. While the controls are closed,
     /// nothing else would show that it was heard.
     pub fn news(&self) -> Option<&str> {

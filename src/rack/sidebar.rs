@@ -5,6 +5,7 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use super::auto::MODES;
 use super::{AUTO, Entry, Kind, Knob, Menu, Rack, THRESHOLD};
 use crate::settings::DOES;
+use crate::timeline::{MARKS, Mark};
 
 pub const WIDTH: u16 = 48;
 
@@ -301,13 +302,16 @@ impl Rack {
         } else {
             ""
         };
+        // The same as on the timeline.
+        let Mark { symbol, colour } = MARKS[i];
+        let [r, g, b] = colour;
         let (light, name) = if t.on {
-            ("\x1b[38;5;120m●", BRIGHT)
+            (format!("\x1b[38;2;{r};{g};{b}m"), BRIGHT)
         } else {
-            ("\x1b[38;5;240m○", DIM)
+            ("\x1b[38;5;240m".into(), DIM)
         };
         let w = THIRD - 3;
-        format!("{back} {light}{name} {:<w$.w$}{BASE}", t.name)
+        format!("{back} {light}{symbol}{name} {:<w$.w$}{BASE}", t.name)
     }
 
     fn menu_closed(&self) -> bool {

@@ -5,6 +5,7 @@ mod convert;
 mod drops;
 mod help;
 mod hits;
+mod log;
 mod marks;
 mod patch;
 mod rack;
@@ -17,6 +18,7 @@ mod slider;
 mod spec;
 mod status;
 mod tempo;
+mod timeline;
 mod view;
 
 use std::sync::Arc;
@@ -28,10 +30,12 @@ use crossterm::event::{self, Event, MouseButton, MouseEventKind};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use audio::{Analyser, BUFFER, Capture, Source};
+use log::Log;
 use marks::Notes;
 use rack::Rack;
 use render::{Renderer, Uniforms};
 use screen::{Graphics, Screen, Wait};
+use timeline::Timeline;
 use view::{Action, View};
 
 const HELP: &str = "\
@@ -63,6 +67,7 @@ Keys: shift with an arrow  select a component    space  bring it in or out
       A  let it change by itself, on drops and beats
       s  save a patch   l  load one   b  look through the gallery
       e  open or close the controls    ?  show all the keys
+      t  show the last minute of the music, and when the triggers fired
       i  switch between microphone and system audio
       +/-  sensitivity    q  quit
       F11  full screen: only the picture, until F11 or esc
@@ -201,6 +206,11 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         &rack.config,
     )?;
     let mut view = View::default();
+    // It is written all the time, so that the timeline is full when you open it. With as
+    // much as it can ever show, a longer one is full at once too.
+    let seconds = &rack.config.timeline;
+    let mut log = Log::new(seconds.max, capture.source);
+    let mut timeline = Timeline::new(seconds.value);
     let (w, h) = screen.picture_size();
     renderer.resize(w, h);
 
@@ -245,6 +255,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                                 Source::Mic
                             };
                             capture = Capture::start(source);
+                            log.input(source);
                             // The two sources differ hugely in level, so start afresh.
                             let gain = analyser.gain;
                             let mut notes = analyser.beats.notes.take();
@@ -292,6 +303,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         analyser.beats.tempo.bar_beats = rack.config.bar.value;
         analyser.beats.hits.long = rack.drop_break();
         let levels = analyser.listen(&samples, fresh, dt);
+        log.hear(&samples, fresh);
 
         // Full screen has no status line, unless something needs saying.
         let notes = analyser.beats.notes.as_ref();
@@ -315,9 +327,13 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         // In this order, a change on a beat is in the very next picture.
         rack.run_auto(&levels, dt);
         rack.grant();
+        rack.take_events().into_iter().for_each(|e| log.note(e));
         rack.update(&levels, time, dt);
         let (layers, blend) = (rack.layers(), rack.blend());
         renderer.frame_rack(&uniforms, &analyser, &layers, blend, &mut pixels)?;
+        if view.timeline(rack, screen.room()) {
+            timeline.draw(&mut pixels, size.0 as usize, &log, dt);
+        }
 
         let status = match capture.error() {
             _ if let Some(e) = rack.error() => Some(format!(" shader error: {e}")),
