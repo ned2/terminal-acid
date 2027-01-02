@@ -1,10 +1,12 @@
 mod audio;
 mod beat;
 mod config;
+mod convert;
 mod drops;
 mod help;
 mod hits;
 mod marks;
+mod patch;
 mod rack;
 mod render;
 mod screen;
@@ -41,7 +43,7 @@ Usage: terminal-acid [options]
   --system           listen to what the computer is playing (default)
   --demo             use a built-in test sound (makes no noise)
   --patch PATCH      start with a patch you saved, or a list of components, such
-                     as cube,kaleidoscope,trails (default: the last one you had)
+                     as cube,kaleidoscope,trails (default: the starting rack)
   --sweep[=MINUTES]  look for good patches by itself, for 10 minutes by default
   --gallery          look through what the sweeps found, and keep what you like
   --mark FILE        press d whenever you hear a drop, to check the detection;
@@ -142,6 +144,11 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
+    if let Some(folder) = config::folder() {
+        for news in convert::run(&folder) {
+            eprintln!("{news}");
+        }
+    }
     let mut rack = Rack::load();
     if let Some(minutes) = options.sweep {
         let mut renderer = Renderer::new(16, 16)?;
@@ -151,7 +158,7 @@ fn main() -> Result<()> {
             .sweep(&mut renderer, time, &*stop_signals()?)
             .map_err(anyhow::Error::msg);
     }
-    rack.start(options.patch.as_deref(), options.snapshot.is_none())
+    rack.start(options.patch.as_deref())
         .map_err(anyhow::Error::msg)?;
     if options.gallery {
         rack.open_gallery().map_err(anyhow::Error::msg)?;

@@ -1,0 +1,17 @@
+# The starting rack: what plays when the app starts without `--patch`. Unlike in
+# other patches, what isn't here is at its default.
+
+[[component]]
+name = "hexagons"
+on = true
+
+[component.sliders]
+bulge = { value = 0, follows = { wave = 1 } }
+
+[[component]]
+name = "cube"
+on = true
+
+[[component]]
+name = "trails"
+on = true

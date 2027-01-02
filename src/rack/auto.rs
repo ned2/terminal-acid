@@ -193,7 +193,7 @@ impl Rack {
     pub(super) fn auto_changes_to(&mut self, component: &str) {
         self.notice_changes();
         self.auto.expected = true;
-        self.change_to_text(&format!("[{component}] on\n"), None)
+        self.change_to_text(&super::patches::patch_of(component), None)
             .unwrap();
         self.notice_changes();
         self.auto.expected = false;
@@ -248,8 +248,8 @@ impl Rack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rack::Slot;
     use crate::rack::patches::Store;
+    use crate::rack::patches::{patch_of, to_text};
     use crate::render::Renderer;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -404,9 +404,8 @@ mod tests {
             let store = Store::new(folder.clone());
             for (name, text) in patches {
                 // With every slider, as they are when you save them.
-                let whole = r.read_patch(text).map(|(slots, _)| slots);
-                let whole = whole.map(|s| s.iter().map(Slot::to_text).collect());
-                let text: String = whole.unwrap_or(text.to_string());
+                let (slots, _) = r.read_patch(&patch_of(text)).unwrap();
+                let text = to_text(slots.iter().filter(|s| s.listed));
                 crate::config::write(&store.patch(name), &text).unwrap();
             }
             r.store = Some(store);
@@ -442,13 +441,14 @@ mod tests {
             &mut r,
             "presets",
             &[
-                ("one", "[orb] on\nsize = 0.30\n\n[tile] on\n"),
-                ("two", "[terrain] on\n"),
-                ("three", "[matrix] on\n"),
-                ("broken", "what is this"),
-                ("dark", "[cube] off\n"),
+                ("one", "orb size=0.3, tile"),
+                ("two", "terrain"),
+                ("three", "matrix"),
+                ("dark", "cube out"),
             ],
         );
+        let broken = r.store.as_ref().unwrap().patch("broken");
+        crate::config::write(&broken, "what is this").unwrap();
         drops(&mut r);
         assert!(r.auto_status() == "auto drop!" && r.blend().last().unwrap().ghost);
         assert!(!r.changed && r.auto.hold <= 0.0);
@@ -482,19 +482,15 @@ mod tests {
     #[test]
     fn presets_leave_alone_what_is_locked() {
         let mut r = rack();
-        let _saved = Saved::new(
-            &mut r,
-            "locked",
-            &[("one", "[orb] on locked\n\n[cube] on\nsize = 0.50\n")],
-        );
+        let _saved = Saved::new(&mut r, "locked", &[("one", "orb locked, cube size=0.5")]);
         r.slots[1].locked = true; // twist
         r.slots[1].knobs[1].param.set(0.3);
-        let mine = r.slots[1].to_text();
+        let mine = to_text([&r.slots[1]]);
         ready(&mut r);
         drops(&mut r);
         assert_eq!(playing(&r), ["orb", "cube", "twist"]);
         let locked: Vec<_> = r.slots.iter().filter(|s| s.locked).collect();
-        assert!(locked.len() == 1 && locked[0].to_text() == mine);
+        assert!(locked.len() == 1 && to_text([locked[0]]) == mine);
     }
 
     #[test]
@@ -512,7 +508,7 @@ mod tests {
         r.grant();
         drops(&mut r);
         assert!(r.just_fired(DROP) && !r.changed);
-        for slot in before.split_inclusive("\n\n") {
+        for slot in before.split("[[component]]") {
             assert!(r.to_text().contains(slot), "{slot}");
         }
     }
@@ -520,12 +516,13 @@ mod tests {
     #[test]
     fn a_preset_is_not_replaced_without_asking() {
         let mut r = rack();
-        let _saved = Saved::new(&mut r, "asks", &[("one", "[orb] on\n")]);
+        let _saved = Saved::new(&mut r, "asks", &[("one", "orb")]);
         let file = r.store.as_ref().unwrap().patch("one");
         let now = || std::fs::read_to_string(&file).unwrap();
         let before = now();
         drops(&mut r);
-        r.slots[0].knobs[1].param.set(0.3);
+        let orb = r.slots.iter_mut().find(|s| s.on).unwrap();
+        orb.knobs[1].param.set(0.3);
         press(&mut r, 's');
         let enter = KeyEvent::from(KeyCode::Enter);
         r.key(enter);

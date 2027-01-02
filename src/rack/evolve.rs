@@ -5,7 +5,8 @@ use std::time::{Instant, SystemTime};
 
 use super::ideas::Wish;
 use super::judge::playing;
-use super::{Link, MAX_SLOTS, Rack, Signal, Slot, advance, layers};
+use super::patches::to_text;
+use super::{Knob, Link, MAX_SLOTS, Rack, Signal, Slot, advance, layers};
 use crate::audio::{Analyser, BUFFER, Levels, demo_with};
 use crate::render::Renderer;
 use crate::settings::{Pace, Settings};
@@ -21,7 +22,7 @@ const FAINTEST: f32 = 0.3;
 pub struct Moment {
     pub slots: Vec<Slot>,
     pub selected: usize,
-    /// The patch it began as, and what is in its file.
+    /// The patch it began as, and how that was saved.
     pub patch: Option<String>,
     pub saved: Option<String>,
 }
@@ -194,6 +195,7 @@ impl Rack {
                 };
                 fresh.id = slots[i].id;
                 fresh.shake(&mut rng, mood, &self.config);
+                fresh.listed = true;
                 slots[i] = fresh;
                 chosen.push(i);
             }
@@ -212,10 +214,7 @@ impl Rack {
     pub(super) fn mutate(&mut self, wish: Wish) -> Option<(Vec<Slot>, String)> {
         // Changes can cancel out, such as one component going out and in again, or
         // there are none by chance.
-        let playing = |slots: &[Slot]| -> String {
-            let on = slots.iter().filter(|s| s.on && !s.leaving);
-            on.map(Slot::to_text).collect()
-        };
+        let playing = |slots: &[Slot]| to_text(slots.iter().filter(|s| s.on && !s.leaving));
         let before = playing(&self.slots);
         (0..ATTEMPTS)
             .filter_map(|_| self.change_some(wish))
@@ -283,6 +282,10 @@ fn switch(slots: &mut [Slot], rng: &mut Rng, config: &Settings) -> Option<String
         None => (!bring_in, rng.pick(&able(!bring_in))?),
     };
     slots[i].on = bring_in;
+    if !bring_in && !slots[i].is_kept() {
+        // Or it would come back later as this patch had it.
+        slots[i].knobs.iter_mut().for_each(Knob::reset);
+    }
     Some(format!(
         "{} {}",
         slots[i].title,
@@ -358,7 +361,9 @@ impl Slot {
         let mut names = Vec::new();
         for _ in 0..1 + rng.below(2) {
             let i = first + rng.below(self.knobs.len() - first);
-            let p = &mut self.knobs.get_mut(i)?.param;
+            let knob = self.knobs.get_mut(i)?;
+            knob.within = None;
+            let p = &mut knob.param;
             let before = p.value;
             let push = rng.bell();
             // At least a step, or nothing would happen.
@@ -401,6 +406,7 @@ impl Slot {
         // Never leave a component with no connection at all.
         let spare = links > 1;
         let knob = &mut self.knobs[i];
+        knob.within = None;
         let depth = |rng: &mut Rng| {
             let d = 0.2 + 0.1 * rng.below(4) as f32;
             if rng.chance(0.25) { -d } else { d }
@@ -824,7 +830,7 @@ mod tests {
         press(&mut r, ' '); // the orb goes out
         r.select(0, true);
         press(&mut r, 'k');
-        let cube = r.to_text().split("\n\n").next().unwrap().to_owned();
+        let cube = to_text([&r.slots[0]]);
         press(&mut r, 'g'); // lists everything
         let list = |r: &Rack| {
             r.slots
@@ -878,7 +884,7 @@ mod tests {
     #[test]
     fn a_mutation_always_changes_something() {
         let (mut r, _) = rack("cube,twist");
-        let text = |slots: &[Slot]| slots.iter().map(Slot::to_text).collect::<String>();
+        let text = |slots: &[Slot]| to_text(slots);
         let before = text(&r.slots);
         let (mut lone, _) = rack("cube");
         r.rng = Rng(12);
@@ -906,13 +912,13 @@ mod tests {
         let sliders = |slots: &[Slot]| {
             let mut all = slots.to_vec();
             all.iter_mut().for_each(|s| s.on = true);
-            all.iter().map(Slot::to_text).collect::<String>()
+            to_text(&all)
         };
         for _ in 0..40 {
             let before = r.slots.clone();
             let (tweaked, _) = r.mutate(Wish::Tweak).unwrap();
             assert_eq!(on(&tweaked), on(&before));
-            assert_eq!(tweaked[1].to_text(), before[1].to_text());
+            assert_eq!(to_text([&tweaked[1]]), to_text([&before[1]]));
             let (swapped, _) = r.mutate(Wish::Swap).unwrap();
             assert_eq!(sliders(&swapped), sliders(&before));
             let changed = on(&swapped).into_iter().zip(on(&before));

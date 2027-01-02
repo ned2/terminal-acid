@@ -20,6 +20,7 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::audio::Levels;
+use crate::patch::{Setting, tidy};
 use crate::render::{Blend, Layer, Renderer};
 use crate::settings::{Pace, Settings, Strengths};
 use crate::shaders::{FOLDER, INTERVAL, read, read_all};
@@ -147,6 +148,8 @@ struct Knob {
     links: [Option<Link>; 2],
     /// How strong they were when they were last there, for when they come back.
     depths: [Option<f32>; 2],
+    /// Where they stop, if that isn't the range: what it was when a patch was saved.
+    within: Option<(f32, f32)>,
     /// Where the slider was before the first of them, and where it was put to
     /// leave room to move.
     moved: Option<(f32, f32)>,
@@ -169,6 +172,7 @@ impl Knob {
             param,
             links: [None; 2],
             depths: [None; 2],
+            within: None,
             moved: None,
             glide_from: None,
             behind: 0.0,
@@ -182,8 +186,52 @@ impl Knob {
     fn reset(&mut self) {
         self.links = self.param.follows;
         self.depths = [None; 2];
+        self.within = None;
         self.moved = None;
         self.param.value = self.param.default;
+    }
+
+    fn is_set_like(&self, other: &Self) -> bool {
+        self.param.value == other.param.value
+            && self.links == other.links
+            && self.within == other.within
+    }
+
+    /// Whether it is as it came.
+    fn is_as_it_came(&self) -> bool {
+        !self.param.changed() && self.links == self.param.follows && self.within.is_none()
+    }
+
+    /// Sets it as it is in a patch, even if that is outside the range.
+    fn put(&mut self, setting: &Setting) {
+        let range = self.wide();
+        let share = |amount: f64| (amount / range) as f32;
+        self.reset();
+        self.param.value = setting.value;
+        self.links = setting.follows.map(|f| {
+            f.map(|(signal, amount)| Link {
+                signal,
+                depth: share(amount),
+            })
+        });
+        let now = (self.param.min, self.param.max);
+        self.within = setting.within.filter(|w| *w != now);
+        self.live = self.param.value;
+    }
+
+    /// How it is set, for a patch.
+    fn setting(&self) -> Setting {
+        let amount = |l: Link| (l.signal, f64::from(l.depth) * self.wide());
+        Setting {
+            value: self.param.value,
+            follows: self.links.map(|l| l.map(amount)),
+            within: Some(self.within.unwrap_or((self.param.min, self.param.max))),
+        }
+    }
+
+    /// How far it is from one end to the other.
+    fn wide(&self) -> f64 {
+        tidy(self.param.max.into()) - tidy(self.param.min.into())
     }
 
     fn update(&mut self, levels: &Levels, pace: Pace, time: f32, dt: f32) {
@@ -191,13 +239,16 @@ impl Knob {
         let push = self
             .links
             .map(|l| l.map_or(0.0, |l| l.depth * l.signal.value(levels, pace, time)));
-        let at = |push: f32| (p.value + push * (p.max - p.min)).clamp(p.min, p.max);
+        // A patch can have it outside its range, and then that is as far as it goes.
+        let (min, max) = self.within.unwrap_or((p.min, p.max));
+        let (min, max) = (min.min(p.value), max.max(p.value));
+        let at = |push: f32| (p.value + push * (p.max - p.min)).clamp(min, max);
         let target = at(push[0] + push[1]);
         if let Some(from) = self.glide_from.take() {
             self.behind = from - target;
         }
         let shown = |target: f32| {
-            let value = (target + self.behind).clamp(p.min, p.max);
+            let value = (target + self.behind).clamp(min, max);
             // Half a slice makes no sense.
             if p.step >= 1.0 { value.round() } else { value }
         };
@@ -263,7 +314,9 @@ impl Knob {
 
     fn deepen(&mut self, kind: Kind, by: f32) {
         if let Some(link) = &mut self.links[kind as usize] {
-            link.depth = ((link.depth + by) * 10.0).round().clamp(-10.0, 10.0) / 10.0;
+            // One from a patch can be stronger than the range, but not get more so.
+            let most = link.depth.abs().max(1.0);
+            link.depth = (((link.depth + by) * 10.0).round() / 10.0).clamp(-most, most);
             self.depths[kind as usize] = Some(link.depth);
         }
     }
@@ -368,6 +421,9 @@ struct Slot {
     on: bool,
     /// Left alone by surprises and mutations.
     locked: bool,
+    /// The patch has it, even while it is out.
+    listed: bool,
+    tuned: Tuned,
     /// Follows `on` smoothly, from 0 to 1.
     fade: f32,
     /// Fading out before it is taken off the stack.
@@ -377,30 +433,84 @@ struct Slot {
     knobs: Vec<Knob>,
     /// Saved settings that there are no sliders for, perhaps because of a mistake
     /// in the shader. They are kept until there are.
-    unplaced: Vec<(String, String)>,
+    unplaced: Vec<(String, Setting)>,
+}
+
+/// Whether you have set sliders of a component by hand since the start.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tuned {
+    No,
+    /// In another patch than this one, so it isn't part of this.
+    Before,
+    Now,
 }
 
 impl Slot {
-    /// Follows an edited shader: sliders that were moved stay where they are.
+    /// Whether it belongs to the patch even while it is out.
+    fn is_kept(&self) -> bool {
+        self.listed || self.tuned == Tuned::Now
+    }
+
+    fn is_as_it_came(&self) -> bool {
+        self.unplaced.is_empty() && self.knobs.iter().all(Knob::is_as_it_came)
+    }
+
+    /// Once it is as it came, there is nothing of yours to keep.
+    fn notice_tuning(&mut self) {
+        self.tuned = match self.is_as_it_came() {
+            true => Tuned::No,
+            false => Tuned::Now,
+        };
+    }
+
+    /// The same, but out.
+    fn out(self) -> Self {
+        Self { on: false, ..self }
+    }
+
+    /// How you have tuned it, if you have, for another patch that doesn't use it.
+    fn put_away(&self) -> Option<Self> {
+        let slot = || Self {
+            locked: false,
+            listed: false,
+            tuned: Tuned::Before,
+            ..self.clone().out()
+        };
+        (self.tuned != Tuned::No && !self.leaving).then(slot)
+    }
+
+    /// Follows an edited component: what was moved stays as it is, and the rest goes
+    /// to its new default.
     fn adopt(&mut self, component: &Component, amount: &Param) {
         self.title = component.title.clone();
         self.is_source = component.is_source;
         let mut old: Vec<Knob> = std::mem::take(&mut self.knobs);
         for param in std::iter::once(amount).chain(&component.params) {
             let mut knob = Knob::new(param.clone());
-            if let Some(i) = old.iter().position(|k| k.param.name == knob.param.name) {
-                let before = old.swap_remove(i);
+            let same = old.iter().position(|k| k.param.name == knob.param.name);
+            let before = same.map(|i| old.swap_remove(i));
+            if let Some(before) = before.filter(|b| !b.is_as_it_came()) {
+                let (wide, now) = (before.wide(), knob.wide());
                 if before.param.changed() {
-                    knob.param.set(before.param.value);
+                    knob.param.value = before.param.value;
                 }
+                // They stay as strong as they were, and stop where they did.
                 knob.links = before.links;
+                if wide != now {
+                    let share = |depth: f32| (f64::from(depth) * wide / now) as f32;
+                    let links = knob.links.iter_mut().flatten();
+                    links.for_each(|l| l.depth = share(l.depth));
+                }
+                let was = (before.param.min, before.param.max);
+                knob.within = (before.within.or(Some(was)))
+                    .filter(|w| knob.links != [None; 2] && *w != (knob.param.min, knob.param.max));
                 knob.depths = before.depths;
                 knob.moved = before.moved;
             }
             self.knobs.push(knob);
         }
-        for (name, text) in std::mem::take(&mut self.unplaced) {
-            self.apply(&name, &text);
+        for (name, setting) in std::mem::take(&mut self.unplaced) {
+            self.put(&name, setting);
         }
     }
 }
@@ -512,15 +622,18 @@ pub struct Rack {
     top: Cell<usize>,
     /// `None` if there is nowhere to save.
     store: Option<Store>,
-    /// The patch this began as, what is in its file, and whether the rack has
+    /// The patch this began as, how that was saved, and whether the rack has
     /// changed since.
     patch: Option<String>,
     saved: Option<String>,
     changed: bool,
     /// The presets that triggers have changed to, the latest one last.
     played: Vec<String>,
-    /// What was last written for next time, and when that was checked.
+    /// The rack that the last load replaced, and the patch that it was.
+    previous: Option<(String, Option<String>)>,
+    /// The last safety copy of the rack, and whether there is one of this session.
     kept: String,
+    has_session: bool,
     /// Whether the last try to keep something failed.
     keep_failed: bool,
     kept_at: Option<Instant>,
@@ -583,7 +696,9 @@ impl Rack {
             saved: None,
             played: Vec::new(),
             changed: false,
+            previous: None,
             kept: String::new(),
+            has_session: false,
             keep_failed: false,
             kept_at: None,
             wish: None,
@@ -650,19 +765,10 @@ impl Rack {
         (first.unwrap_or(ORDER.len()), listed.unwrap_or(last))
     }
 
-    /// Every component there is, with a few switched on to start with.
+    /// The starting rack.
     fn starter(&mut self) {
-        for name in self.in_order().iter().take(MAX_SLOTS) {
-            self.push(name);
-        }
-        for slot in &mut self.slots {
-            if slot.component == "hexagons"
-                && let Some(knob) = slot.knobs.iter_mut().find(|k| k.param.name == "bulge")
-            {
-                knob.connect(Signal::Wave, self.config.connect);
-            }
-            slot.on = ["hexagons", "cube", "trails"].contains(&slot.component.as_str());
-        }
+        self.apply(include_str!("starter.toml"))
+            .expect("a test reads it");
         self.selected = self
             .slots
             .iter()
@@ -873,6 +979,8 @@ impl Rack {
             is_source: false,
             on: true,
             locked: false,
+            listed: false,
+            tuned: Tuned::No,
             fade: 0.0,
             leaving: false,
             phase: 0.0,
@@ -1030,6 +1138,8 @@ impl Rack {
     fn toggle(&mut self, slot: usize) {
         if let Some(s) = self.slots.get_mut(slot).filter(|s| !s.leaving) {
             s.on = !s.on;
+            // So that it can be saved as it is now.
+            s.listed |= !s.on && s.tuned == Tuned::No && !s.is_as_it_came();
             self.go_to(Some(slot));
         }
     }
@@ -1128,6 +1238,21 @@ impl Rack {
         }
     }
 
+    /// Does something to a slider for you, and not for a surprise.
+    fn by_hand<T>(&mut self, i: usize, change: impl FnOnce(&mut Knob) -> T) -> T {
+        let in_slot = self.trigger.is_none() && self.shared_at(i).is_none();
+        let knob = self.knob_at_mut(i);
+        let before = knob.clone();
+        let result = change(knob);
+        if !knob.is_set_like(&before) {
+            knob.within = None; // it is about your range now
+            if in_slot {
+                self.slots[self.selected].notice_tuning();
+            }
+        }
+        result
+    }
+
     /// Which of the shared sliders this is, if it is one.
     fn shared_at(&self, i: usize) -> Option<usize> {
         i.checked_sub(self.knobs() - self.shared.len())
@@ -1138,31 +1263,30 @@ impl Rack {
             self.message = "this one can't follow anything".into();
         } else {
             let usual = self.config.connect;
-            self.knob_at_mut(self.knob).connect_next(kind, usual);
+            self.by_hand(self.knob, |k| k.connect_next(kind, usual));
             self.picking = Some(kind);
         }
     }
 
     fn disconnect_selected(&mut self, kind: Kind) {
         let usual = self.config.connect;
-        let knob = self.knob_at_mut(self.knob);
-        let label = knob.param.label.clone();
-        let link = knob.meant(kind).and_then(|k| knob.link(k));
-        self.message = match link {
-            Some(l) => {
-                knob.disconnect(l.signal.kind(), usual);
-                format!("{label} no longer follows {}", l.signal.name())
+        self.message = self.by_hand(self.knob, |knob| {
+            let label = knob.param.label.clone();
+            match knob.meant(kind).and_then(|k| knob.link(k)) {
+                Some(l) => {
+                    knob.disconnect(l.signal.kind(), usual);
+                    format!("{label} no longer follows {}", l.signal.name())
+                }
+                None => format!("{label} follows nothing"),
             }
-            None => format!("{label} follows nothing"),
-        };
+        });
     }
 
     fn deepen(&mut self, kind: Kind, by: f32) {
         let can = self.can_follow();
-        let knob = self.knob_at_mut(self.knob);
-        match knob.meant(kind) {
+        match self.knob_at(self.knob).meant(kind) {
             _ if !can => self.message = "this one can't follow anything".into(),
-            Some(kind) => knob.deepen(kind, by),
+            Some(kind) => self.by_hand(self.knob, |k| k.deepen(kind, by)),
             None => self.message = "press c or v to connect it first".into(),
         }
     }
@@ -1458,13 +1582,14 @@ impl Rack {
     }
 
     fn nudge(&mut self, steps: f32) {
-        let k = self.knob_at_mut(self.knob);
-        k.param.set(k.param.value + steps * k.param.step);
+        self.by_hand(self.knob, |k| {
+            k.param.set(k.param.value + steps * k.param.step)
+        });
     }
 
     /// Puts the selected slider back as it came.
     fn reset(&mut self) {
-        self.knob_at_mut(self.knob).reset();
+        self.by_hand(self.knob, Knob::reset);
     }
 
     /// Puts every slider of the selected component back as it came.
@@ -1480,7 +1605,7 @@ impl Rack {
         };
         let mut fresh = slot.knobs.clone();
         fresh.iter_mut().for_each(Knob::reset);
-        let same = |(a, b): (&Knob, &Knob)| a.param.value == b.param.value && a.links == b.links;
+        let same = |(a, b): (&Knob, &Knob)| a.is_set_like(b);
         let title = slot.title.clone();
         if slot.knobs.iter().zip(&fresh).all(same) {
             self.message = format!("{title} is as it came");
@@ -1488,12 +1613,14 @@ impl Rack {
         }
         self.remember();
         self.slots[self.selected].knobs = fresh;
+        self.slots[self.selected].notice_tuning();
         self.message = format!("reset {title}; u undoes it");
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::patches::patch_of;
     use super::*;
 
     fn press(r: &mut Rack, code: KeyCode) {
@@ -1584,23 +1711,26 @@ mod tests {
         };
         r.starter();
         let before = names(&r);
-        for patch in [
-            "[orb] on\n[matrix] on\n[twist] on\n",
-            "[twist] on\n[cube] on\n",
-        ] {
-            r.apply(patch).unwrap();
+        for patch in ["orb, matrix, twist", "twist, cube"] {
+            r.apply(&patch_of(patch)).unwrap();
             assert_eq!(names(&r), before);
         }
         // They are still drawn in the order of the patch.
-        r.apply("[orb] on\n[cube] off\n[matrix] on\n").unwrap();
-        r.select(0, true);
+        r.apply(&patch_of("orb, cube out, matrix")).unwrap();
+        let drawn = |r: &Rack| {
+            let some = stack(r).into_iter();
+            some.filter(|s| ["orb", "cube", "matrix"].contains(s))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(&r), ["orb", "cube", "matrix"]);
         press(&mut r, KeyCode::Char(']'));
-        assert_eq!(stack(&r)[..3], ["cube", "matrix", "orb"]);
-        assert!(r.message.contains("after Matrix") && r.selected == 2);
+        assert_eq!(drawn(&r), ["cube", "matrix", "orb"]);
+        assert!(r.message.contains("after Matrix") && r.slots[r.selected].component == "orb");
         press(&mut r, KeyCode::Char(']'));
         assert!(r.message.contains("nothing") && names(&r) == before);
         press(&mut r, KeyCode::Char('['));
-        assert_eq!(stack(&r)[..3], ["cube", "orb", "matrix"]);
+        assert_eq!(drawn(&r), ["cube", "orb", "matrix"]);
         // Removing one goes on with the one that is then in its place.
         press(&mut r, KeyCode::Delete);
         let place = before.iter().position(|n| n == "orb").unwrap();
@@ -1647,7 +1777,7 @@ mod tests {
         r.select_trigger(Some(1));
         assert_eq!(r.knob, 1);
         // Also in another patch, but there is no going back to the shared ones.
-        r.change_to_text("[cube] on\n", None).unwrap();
+        r.change_to_text(&patch_of("cube"), None).unwrap();
         assert_eq!(begin(&mut r, "cube"), 3);
         let shared = r.own().len() + 1;
         r.select_knob(shared);
@@ -1655,7 +1785,7 @@ mod tests {
         assert_eq!(begin(&mut r, "cube"), 3);
         // While you set a shared one, the patch can change.
         r.select_knob(shared);
-        r.change_to_text("[orb] on\n", None).unwrap();
+        r.change_to_text(&patch_of("orb"), None).unwrap();
         assert_eq!(r.shared_at(r.knob), Some(1));
     }
 
@@ -2075,6 +2205,23 @@ mod tests {
             ),
             (size, 0.05)
         );
+        // Another range changes neither what was set by hand nor how far it moves, but
+        // the rest goes to the new default.
+        let text = r.to_text();
+        let size = "follows = { beat = 0.38 }, within = [0.1, 2] }";
+        assert!(text.contains(size), "{text}");
+        let narrow = spec.replace("value = 0.02", "value = 0.05");
+        let narrow = narrow
+            .replace("[0.1, 2]", "[0.1, 0.6]")
+            .replace("value = 0.7", "value = 0.5");
+        let narrow = narrow.replace("value = 0.6 }", "value = 0.6, follows = { hit = 1 } }");
+        r.components[2].set_spec(narrow.replace("beat = 0.38", "beat = 0.2"));
+        r.compile(&mut renderer);
+        assert_eq!(r.error(), None);
+        assert!(r.to_text().contains(size) && r.to_text().contains("hit = 1"));
+        press(&mut r, KeyCode::Char('0'));
+        let now = "size = { value = 0.5, follows = { beat = 0.2 }, within = [0.1, 0.6] }";
+        assert!(r.to_text().contains(now), "{}", r.to_text());
     }
 
     /// Some components move by going round a short loop, which must not show.

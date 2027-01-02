@@ -192,7 +192,7 @@ mod tests {
     impl Test {
         fn new(room: Room) -> Self {
             let mut rack = Rack::fixed();
-            rack.start(Some("cube,twist"), false).unwrap();
+            rack.start(Some("cube,twist")).unwrap();
             Self {
                 view: View::default(),
                 rack,

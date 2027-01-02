@@ -10,6 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::evolve::{GLIMPSE, Moment, SMALL, audition};
+use super::patches::to_text;
 use super::{Rack, Slot};
 use crate::render::Renderer;
 use crate::settings::Pace;
@@ -233,13 +234,15 @@ impl Rack {
         let mut surprise = format!("{}\n", self.shaders);
         for slot in self.whole_list() {
             if slot.locked {
-                surprise += &slot.to_text();
+                surprise += &to_text([&slot]);
             } else {
                 surprise += &slot.component;
                 surprise.push('\n');
             }
         }
-        let patch = format!("{}\n{}", self.shaders, self.to_text());
+        // Those that are out as well, as they may come in.
+        let patch = to_text(self.slots.iter().filter(|s| !s.leaving));
+        let patch = format!("{}\n{patch}", self.shaders);
         [surprise, patch.clone(), patch.clone(), patch]
     }
 
@@ -301,9 +304,14 @@ impl Rack {
         if !named {
             // What the surprise doesn't use may have been set differently since.
             for (slot, now) in slots.iter_mut().zip(self.whole_list()) {
-                if slot.locked || !slot.on {
+                if slot.locked {
                     let on = slot.on;
                     *slot = Slot { on, ..now };
+                } else if !slot.on {
+                    *slot = match now.put_away() {
+                        Some(yours) => yours,
+                        None => self.make(&now.component).map_or(now, Slot::out),
+                    };
                 }
             }
         }
@@ -493,7 +501,7 @@ mod tests {
         wait(&mut r, stocked);
         // The surprises don't mind a slider, but don't undo it either.
         let max = r.slots[0].knobs[2].param.max;
-        r.slots[0].knobs[2].param.set(max);
+        r.by_hand(2, |k| k.param.set(max));
         r.grant();
         assert_eq!((ready(&r, Wish::Mutate), ready(&r, Wish::Surprise)), (0, 3));
         r.ideas.ready.retain(|i| {
@@ -536,5 +544,35 @@ mod tests {
         press(&mut r, 'g');
         wait(&mut r, |r| r.wish.is_none());
         assert!(r.message.contains("no good ideas"), "{}", r.message);
+    }
+    #[test]
+    fn what_a_surprise_switches_off_is_as_it_came_or_as_you_tuned_it() {
+        let mut r = Rack::fixed();
+        r.start(None).unwrap(); // the hexagons, the cube and the trails
+        r.select(
+            r.slots.iter().position(|s| s.component == "cube").unwrap(),
+            true,
+        );
+        press(&mut r, '>'); // nothing yet, as the size follows no clock
+        r.by_hand(1, |k| k.param.set(1.5));
+        let mut slots = r.slots.clone();
+        for slot in &mut slots {
+            slot.on = slot.component == "orb";
+            slot.knobs[1].param.value = slot.knobs[1].param.max;
+        }
+        r.carry_out(Idea {
+            wish: Wish::Surprise,
+            slots,
+            message: String::new(),
+        });
+        for slot in &r.slots {
+            match slot.component.as_str() {
+                "orb" => assert!(slot.on),
+                "cube" => assert_eq!(slot.knobs[1].param.value, 1.5),
+                name => assert!(!slot.on && slot.is_as_it_came(), "{name}"),
+            }
+        }
+        // The cube isn't part of this one.
+        assert!(r.to_text().contains("orb") && !r.to_text().contains("cube"));
     }
 }

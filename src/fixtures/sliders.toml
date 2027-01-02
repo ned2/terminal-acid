@@ -1,4 +1,5 @@
-# The sliders as they were when they moved to TOML. Tests use these, so that they
+# The sliders as they were when they moved to TOML. Old patches are converted with
+# these, as the strengths in them are shares of the range. Tests use them too, so they
 # don't depend on what ships. Don't change them along with the real ones.
 
 [city]

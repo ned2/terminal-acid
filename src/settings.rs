@@ -5,7 +5,7 @@ use crate::audio::Source;
 use crate::screen::Graphics;
 use crate::signals::Signal;
 use crate::slider::Param;
-use crate::spec::{Fields, Place, Read, file, range};
+use crate::spec::{Fields, Place, Read, file};
 
 const SHIPPED: &str = include_str!("settings.toml");
 
@@ -194,7 +194,7 @@ impl Settings {
 
 fn sensitivity(f: &mut Fields) -> Read<Sensitivity> {
     f.text("label")?;
-    let (min, max) = range(f)?;
+    let (min, max) = f.ends("range")?;
     if min <= 0.0 {
         return Err(f.wrong("range", "`range` has to start above 0"));
     }

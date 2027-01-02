@@ -453,13 +453,13 @@ impl Rack {
                     }
                     MouseEventKind::Down(MouseButton::Right) if let Some(kind) = follows => {
                         let usual = self.config.connect;
-                        self.knob_at_mut(i).disconnect(kind, usual);
+                        self.by_hand(i, |k| k.disconnect(kind, usual));
                     }
                     MouseEventKind::ScrollUp if let Some(kind) = follows => {
-                        self.knob_at_mut(i).deepen(kind, 0.1);
+                        self.by_hand(i, |k| k.deepen(kind, 0.1));
                     }
                     MouseEventKind::ScrollDown if let Some(kind) = follows => {
-                        self.knob_at_mut(i).deepen(kind, -0.1);
+                        self.by_hand(i, |k| k.deepen(kind, -0.1));
                     }
                     MouseEventKind::Down(MouseButton::Left) if track.contains(&x) => {
                         self.dragging = Some(i);
@@ -482,9 +482,10 @@ impl Rack {
 
     fn slide(&mut self, i: usize, x: i32) {
         let fraction = (x - self.track_start(i) as i32) as f32 / (TRACK - 1) as f32;
-        let k = self.knob_at_mut(i);
-        k.param
-            .set(k.param.min + fraction.clamp(0.0, 1.0) * (k.param.max - k.param.min));
+        self.by_hand(i, |k| {
+            let p = &mut k.param;
+            p.set(p.min + fraction.clamp(0.0, 1.0) * (p.max - p.min));
+        });
     }
 
     fn track_start(&self, i: usize) -> usize {
@@ -594,8 +595,11 @@ fn draw_knob(
     tag: Option<(&str, &str)>,
 ) -> String {
     let p = &k.param;
-    let cell =
-        |value: f32| ((value - p.min) / (p.max - p.min) * (TRACK - 1) as f32).round() as usize;
+    // What is outside the range shows at the end.
+    let cell = |value: f32| {
+        let at = (value - p.min) / (p.max - p.min);
+        (at.clamp(0.0, 1.0) * (TRACK - 1) as f32).round() as usize
+    };
     let (set, live) = (cell(p.value), cell(k.live));
     let clocked = match k.links {
         [None, _] => set,
@@ -741,7 +745,8 @@ mod tests {
     #[test]
     fn the_columns_line_up_with_their_names() {
         let mut r = rack();
-        r.slots[1].apply("size", "0.5, pulse +1.0, treble -1.0");
+        let links = [(Signal::Pulse, 1.0), (Signal::Treble, -1.0)];
+        r.slots[1].knobs[1].links = links.map(|(signal, depth)| Some(Link { signal, depth }));
         for (i, title) in [(1, "Cube"), (2, "Kaleidoscope")] {
             r.select(i, true);
             r.knob = 1;

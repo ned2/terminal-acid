@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::ideas::Wish;
-use super::patches::Answer;
+use super::patches::{Answer, to_text};
 use super::{Rack, Slot};
 
 const SHOWN: Duration = Duration::from_secs(3);
@@ -21,7 +21,8 @@ pub struct Disliked {
 /// What can be seen of a patch, as text, the same as a sweep would write it.
 pub fn playing(slots: &[Slot]) -> String {
     let on = slots.iter().filter(|s| s.on && !s.leaving).cloned();
-    on.map(|s| Slot { locked: false, ..s }.to_text()).collect()
+    let on: Vec<Slot> = on.map(|s| Slot { locked: false, ..s }).collect();
+    to_text(&on)
 }
 
 impl Rack {
@@ -103,7 +104,7 @@ impl Rack {
 #[cfg(test)]
 mod tests {
     use super::super::gallery::files;
-    use super::super::patches::Store;
+    use super::super::patches::{Store, patch_of};
     use super::*;
     use crate::audio::Levels;
     use crossterm::event::{KeyCode, KeyEvent};
@@ -119,12 +120,12 @@ mod tests {
             let mut r = Rack::fixed();
             r.compile(&mut crate::render::Renderer::new(16, 16).unwrap());
             r.store = Some(Store::new(folder.clone()));
-            r.apply("[orb] on\n").unwrap();
+            r.apply(&patch_of("orb")).unwrap();
             Self(r, folder)
         }
 
         fn to(&mut self, component: &str) {
-            let patch = format!("[{component}] on locked\n");
+            let patch = patch_of(&format!("{component} locked"));
             self.0.change_to_text(&patch, None).unwrap();
         }
 
@@ -167,9 +168,9 @@ mod tests {
         assert!(t.press("z").starts_with("unpleasant"));
         assert_eq!(t.0.news(), Some(t.0.message.as_str()));
         assert_eq!((t.shown(), t.answers()), ("cube".into(), [0, 0, 1]));
-        let file = t.1.join("answers/unpleasant/0001.txt");
+        let file = t.1.join("answers/unpleasant/0001.toml");
         let text = fs::read_to_string(file).unwrap();
-        assert!(text.starts_with("[terrain] on\n") && !text.contains("off"));
+        assert!(text.contains("\"terrain\"") && !text.contains("false"));
         // Not to the terrain, although that was the last one.
         assert!(t.press("x").starts_with("no;"));
         assert_eq!((t.shown(), t.answers()), ("orb".into(), [0, 1, 1]));
@@ -206,8 +207,8 @@ mod tests {
         t.0.auto_changes_to("terrain");
         assert!(t.press("z").contains("the one before"));
         assert_eq!(t.shown(), "terrain");
-        let file = t.1.join("answers/unpleasant/0001.txt");
-        assert!(fs::read_to_string(file).unwrap().starts_with("[cube]"));
+        let file = t.1.join("answers/unpleasant/0001.toml");
+        assert!(fs::read_to_string(file).unwrap().contains("\"cube\""));
         // A while later it is about this one, and not back to the cube.
         t.0.run_auto(&Levels::default(), 1.0);
         t.press("x");

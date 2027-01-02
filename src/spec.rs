@@ -2,6 +2,8 @@
 //! strict, and every mistake says which line it is on. Finding the files is up to
 //! others, as not every place that this runs in has a disk.
 
+use std::collections::BTreeMap;
+
 use toml_edit::{Document, Item, TableLike};
 
 use crate::signals::{Link, Signal};
@@ -12,11 +14,16 @@ pub type Read<T> = Result<T, String>;
 
 /// Reads a whole file. Whatever `read` doesn't ask for is a mistake.
 pub fn file<T>(text: &str, read: impl FnOnce(&mut Fields) -> Read<T>) -> Read<T> {
+    parse(text, |f| f.read(read))?
+}
+
+/// The same, but it is up to `read` what to do about mistakes.
+pub fn parse<T>(text: &str, read: impl FnOnce(Fields) -> T) -> Read<T> {
     let document = Document::parse(text).map_err(|e| {
         let line = line_at(text, e.span().map_or(0, |s| s.start));
         format!("line {line}: {}", e.message().replace('\n', ", "))
     })?;
-    Fields::new(text, 1, document.as_table()).read(read)
+    Ok(read(Fields::new(text, 1, document.as_table())))
 }
 
 fn line_at(text: &str, at: usize) -> usize {
@@ -44,13 +51,21 @@ impl<'a> Fields<'a> {
 
     fn read<T>(mut self, read: impl FnOnce(&mut Self) -> Read<T>) -> Read<T> {
         let result = read(&mut self)?;
-        for (key, _) in self.table.iter() {
-            if !self.known.contains(&key) {
-                let message = format!("no `{key}` goes here, only {}", self.known.join(", "));
-                return Err(self.wrong(key, &message));
-            }
+        match self.unknown().into_iter().next() {
+            Some(mistake) => Err(mistake),
+            None => Ok(result),
         }
-        Ok(result)
+    }
+
+    /// What is wrong with each entry that nothing has asked for.
+    pub fn unknown(&self) -> Vec<String> {
+        let keys = self.table.iter().map(|(key, _)| key);
+        keys.filter(|key| !self.known.contains(key))
+            .map(|key| {
+                let message = format!("no `{key}` goes here, only {}", self.known.join(", "));
+                self.wrong(key, &message)
+            })
+            .collect()
     }
 
     /// The line that something in here is on, or that this begins on.
@@ -147,6 +162,74 @@ impl<'a> Fields<'a> {
         Fields::new(self.text, self.line_of(key), table).read(read)
     }
 
+    /// Every table of a list, as in `[[component]]`.
+    pub fn tables(&mut self, key: &'static str) -> Vec<Fields<'a>> {
+        self.known.push(key);
+        let list = self.table.get(key).and_then(Item::as_array_of_tables);
+        let tables = list.into_iter().flatten();
+        tables
+            .map(|t| {
+                let line = t.span().map_or(self.line, |s| line_at(self.text, s.start));
+                Fields::new(self.text, line, t)
+            })
+            .collect()
+    }
+
+    /// Everything in a table: its name, and either a number or what is in the
+    /// braces. Anything else is a mistake.
+    pub fn entries(&mut self, key: &'static str) -> Read<Vec<Read<(&'a str, Entry<'a>)>>> {
+        let table = self.get(key, "a table", Item::as_table_like)?;
+        let fields = Fields::new(self.text, self.line_of(key), table);
+        let entries = table.iter().map(|(name, item)| {
+            if let Some(n) = number(item) {
+                return Ok((name, Entry::Number(n)));
+            }
+            let message = || format!("`{name}` has to be a number, or have a value in braces");
+            let inner = item.as_table_like();
+            let inner = inner.ok_or_else(|| fields.wrong(name, &message()))?;
+            let inner = Fields::new(fields.text, fields.line_of(name), inner);
+            Ok((name, Entry::Table(inner)))
+        });
+        Ok(entries.collect())
+    }
+
+    /// Two numbers, the lower one first.
+    pub fn ends(&mut self, key: &'static str) -> Read<(f64, f64)> {
+        let (min, max) = self.get(key, "two numbers, as in [0, 1]", |i| {
+            let ends: Vec<_> = i.as_array()?.iter().cloned().map(Item::Value).collect();
+            match ends.as_slice() {
+                [min, max] => Some((number(min)?, number(max)?)),
+                _ => None,
+            }
+        })?;
+        if min >= max {
+            let message = format!("`{key}` has to go from low to high");
+            return Err(self.wrong(key, &message));
+        }
+        Ok((min, max))
+    }
+
+    /// What a slider follows, the clock first, and how much that adds to its value
+    /// when the signal is at its highest.
+    pub fn follows(&mut self) -> Read<[Option<(Signal, f64)>; 2]> {
+        let what = "signals and strengths, as in { bass = 0.5 }";
+        let table = self.get("follows", what, Item::as_table_like)?;
+        let mut all = [None; 2];
+        for (name, item) in table.iter() {
+            let signal = self.signal("follows", name)?;
+            let amount = number(item)
+                .ok_or_else(|| self.wrong("follows", &format!("`{name}` has to be a number")))?;
+            if all[signal.kind() as usize]
+                .replace((signal, amount))
+                .is_some()
+            {
+                let message = "a slider can follow one clock and one thing that is heard, not two";
+                return Err(self.wrong("follows", message));
+            }
+        }
+        Ok(all)
+    }
+
     /// The slider with this name.
     pub fn slider(&mut self, key: &'static str, place: Place) -> Read<Param> {
         self.table(key, |f| slider(key, f, place))
@@ -175,6 +258,12 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// Something in a table of sliders.
+pub enum Entry<'a> {
+    Number(f64),
+    Table(Fields<'a>),
+}
+
 fn number(item: &Item) -> Option<f64> {
     let whole = item.as_integer().map(|n| n as f64);
     item.as_float().or(whole).filter(|n| n.is_finite())
@@ -190,7 +279,7 @@ pub enum Place {
 
 fn slider(name: &str, f: &mut Fields, place: Place) -> Read<Param> {
     let label = f.text("label")?.to_owned();
-    let (min, max) = range(f)?;
+    let (min, max) = f.ends("range")?;
     let step = f.number("step")?;
     if step <= 0.0 {
         return Err(f.wrong("step", "`step` has to be more than 0"));
@@ -218,46 +307,36 @@ fn slider(name: &str, f: &mut Fields, place: Place) -> Read<Param> {
     })
 }
 
-/// The lowest and the highest value.
-pub fn range(f: &mut Fields) -> Read<(f64, f64)> {
-    let (min, max) = f.get("range", "two numbers, as in [0, 1]", |i| {
-        let ends: Vec<_> = i.as_array()?.iter().cloned().map(Item::Value).collect();
-        match ends.as_slice() {
-            [min, max] => Some((number(min)?, number(max)?)),
-            _ => None,
-        }
-    })?;
-    if min >= max {
-        return Err(f.wrong("range", "`range` has to go from low to high"));
-    }
-    Ok((min, max))
-}
-
-/// What a slider follows, in its own units: how much is added to the value when the
-/// signal is at its highest.
+/// What a slider follows, as shares of its range.
 fn follows(f: &mut Fields, range: f64) -> Read<[Option<Link>; 2]> {
-    let what = "signals and strengths, as in { bass = 0.5 }";
-    let table = f.get("follows", what, Item::as_table_like)?;
-    let mut links = [None; 2];
-    for (name, item) in table.iter() {
-        let signal = f.signal("follows", name)?;
-        let share = number(item).map(|amount| amount / range);
+    let amounts = f.follows()?;
+    for (signal, amount) in amounts.into_iter().flatten() {
         // A little more may be from rounding.
-        let Some(share) = share.filter(|s| s.abs() <= 1.0 + 1e-6) else {
+        if (amount / range).abs() > 1.0 + 1e-6 {
+            let name = signal.name();
             let message = format!("`{name}` has to be a number from {} to {range}", -range);
             return Err(f.wrong("follows", &message));
-        };
-        let link = &mut links[signal.kind() as usize];
-        if link.is_some() {
-            let message = "a slider can follow one clock and one thing that is heard, not two";
-            return Err(f.wrong("follows", message));
         }
-        *link = Some(Link {
-            signal,
-            depth: share as f32,
-        });
     }
-    Ok(links)
+    Ok(amounts.map(|a| {
+        a.map(|(signal, amount)| Link {
+            signal,
+            depth: (amount / range) as f32,
+        })
+    }))
+}
+
+/// The sliders of many components, each in a table with its name.
+pub fn by_component(text: &str) -> Read<BTreeMap<String, Vec<Param>>> {
+    parse(text, |f| {
+        let components = f.table.iter().filter_map(|(name, item)| {
+            let table = item.as_table_like()?;
+            Some((name, Fields::new(f.text, f.line_of(name), table)))
+        });
+        components
+            .map(|(name, mut f)| Ok((name.to_owned(), f.sliders()?)))
+            .collect()
+    })?
 }
 
 /// What the file beside a component's shader says.

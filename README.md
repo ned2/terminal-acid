@@ -22,9 +22,12 @@ cargo run --release              # listen to what the computer is playing
 cargo run --release -- --mic     # listen to the microphone
 ```
 
-It opens with whatever you had last time. To start with something else, use
-`--patch` with the name of a patch or a list of components, such as
+It always opens with the same rack. To start with something else, use `--patch` with
+the name of a patch or a list of components, such as
 `--patch cube,kaleidoscope,trails`. `--help` lists the other options.
+
+What you had last time is in the list of patches (`l`) as `(last session)`, in case you
+didn't save it.
 
 | Key | |
 |---|---|
@@ -125,7 +128,24 @@ In the status line, `drop ○` means that a drop may be coming, and `drop ●` t
 has just come. `auto hit!` shows which trigger has just changed the patch.
 
 Press `?` for the rest. Settings and patches are kept in
-`~/.config/terminal-acid/`.
+`~/.config/terminal-acid/`. A patch is a TOML file, which you can edit:
+
+```toml
+[[component]]
+name = "cube"
+on = true
+
+[component.sliders]
+amount = 1
+size = { value = 0.7, follows = { wave = 0.57, beat = 0.38 }, within = [0.1, 2] }
+```
+
+`follows` is how much a signal adds at its highest, and `within` is where that stops.
+The components are in the order that they are drawn in. Those that are out are only
+there if you have tuned them, for when you bring them in.
+
+Patches from older versions are converted at the first start. The old files are then in
+`before-toml/`, in the same folder.
 
 ## The gallery
 

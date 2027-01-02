@@ -1,10 +1,4 @@
-//! Saving and loading the rack, as small text files:
-//!
-//! ```text
-//! [cube] on
-//! amount = 1.00
-//! size = 0.70, beat +0.3
-//! ```
+//! Saving and loading the rack, in the format that `crate::patch` describes.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -13,8 +7,9 @@ use std::path::PathBuf;
 
 use super::evolve::Moment;
 use super::judge::playing;
-use super::{Knob, Link, MAX_SLOTS, Menu, Rack, Signal, Slot, gallery};
+use super::{Knob, MAX_SLOTS, Menu, Rack, Slot, gallery};
 use crate::config::write;
+use crate::patch::{Part, Patch, Setting, began_as};
 use crate::slider::Param;
 
 /// Auto mode always starts switched on, however it was left.
@@ -45,8 +40,10 @@ pub struct Store {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Entry {
     Saved(String),
-    /// The rack that the last load replaced.
+    /// The rack that the last load replaced, for as long as the program runs.
     Previous,
+    /// The safety copy of the rack when the program last ran.
+    Session,
     Starter,
 }
 
@@ -55,6 +52,7 @@ impl Entry {
         match self {
             Self::Saved(name) => name,
             Self::Previous => "(the one before this)",
+            Self::Session => "(last session)",
             Self::Starter => "(the starting rack)",
         }
     }
@@ -66,20 +64,21 @@ impl Store {
     }
 
     pub fn patch(&self, name: &str) -> PathBuf {
-        self.folder.join("patches").join(format!("{name}.txt"))
+        self.folder.join("patches").join(format!("{name}.toml"))
     }
 
-    /// The rack as it was when the program last ran.
-    fn last(&self) -> PathBuf {
-        self.folder.join("last-rack.txt")
+    /// A safety copy of the rack while the program runs...
+    pub fn session(&self) -> PathBuf {
+        self.folder.join("state/session.toml")
+    }
+
+    /// ...and the one from before, once there is a new one.
+    pub fn last_session(&self) -> PathBuf {
+        self.folder.join("state/last-session.toml")
     }
 
     fn settings(&self) -> PathBuf {
         self.folder.join("params.txt")
-    }
-
-    fn previous(&self) -> PathBuf {
-        self.folder.join("previous-rack.txt")
     }
 
     /// Where a sweep leaves the patches it found.
@@ -102,7 +101,7 @@ impl Store {
     pub fn answer(&self, answer: Answer, patch: &str) -> io::Result<PathBuf> {
         let folder = self.answers(answer);
         let last = gallery::files(&folder).last().map_or(0, |(n, _)| *n);
-        let file = folder.join(format!("{:04}.txt", last + 1));
+        let file = folder.join(format!("{:04}.toml", last + 1));
         write(&file, patch)?;
         Ok(file)
     }
@@ -139,7 +138,7 @@ impl Store {
             .flatten()
             .flatten();
         let mut names: Vec<String> = files
-            .filter_map(|f| Some(f.file_name().to_str()?.strip_suffix(".txt")?.to_owned()))
+            .filter_map(|f| Some(f.file_name().to_str()?.strip_suffix(".toml")?.to_owned()))
             .filter(|n| check_name(n).is_ok())
             .collect();
         names.sort_by_key(|n| n.to_lowercase());
@@ -161,93 +160,96 @@ pub fn check_name(name: &str) -> Result<(), &'static str> {
     }
 }
 
-impl Slot {
-    pub fn to_text(&self) -> String {
-        let (on, locked) = (
-            if self.on { "on" } else { "off" },
-            if self.locked { " locked" } else { "" },
-        );
-        let mut text = format!("[{}] {on}{locked}\n", self.component);
-        for k in &self.knobs {
-            text += &format!("{} = {:.*}", k.param.name, k.param.decimals, k.param.value);
-            for l in k.links.iter().flatten() {
-                text += &format!(", {} {:+.1}", l.signal.name(), l.depth);
+/// These components as the text of a patch.
+pub fn to_text<'a>(slots: impl IntoIterator<Item = &'a Slot>) -> String {
+    let parts = slots.into_iter().map(|s| s.part().write());
+    parts.collect()
+}
+
+/// The text of a patch such as "cube size=0.3, orb locked, twist out".
+#[cfg(test)]
+pub fn patch_of(patch: &str) -> String {
+    let part = |part: &str| {
+        let mut words = part.split_whitespace();
+        let mut part = Part {
+            name: words.next().unwrap().to_owned(),
+            on: true,
+            locked: false,
+            sliders: Vec::new(),
+        };
+        for word in words {
+            match word.split_once('=') {
+                Some((name, value)) => {
+                    let setting = Setting::plain(value.parse().unwrap());
+                    part.sliders.push((name.to_owned(), setting));
+                }
+                None if word == "out" => part.on = false,
+                None => part.locked = word == "locked",
             }
-            text.push('\n');
         }
-        for (name, value) in &self.unplaced {
-            text += &format!("{name} = {value}\n");
+        part.write()
+    };
+    patch.split(',').map(part).collect()
+}
+
+impl Slot {
+    fn part(&self) -> Part {
+        let knobs = self.knobs.iter().map(|k| (&k.param.name, k.setting()));
+        let unplaced = self.unplaced.iter().map(|(name, s)| (name, *s));
+        Part {
+            name: self.component.clone(),
+            on: self.on,
+            locked: self.locked,
+            sliders: knobs
+                .chain(unplaced)
+                .map(|(name, s)| (name.clone(), s))
+                .collect(),
         }
-        text.push('\n');
-        text
     }
 
-    /// Sets a slider. `text` is like "0.70, wave +0.2, beat +0.3".
-    pub(super) fn apply(&mut self, name: &str, text: &str) {
-        let Some(knob) = self.knobs.iter_mut().find(|k| k.param.name == name) else {
-            self.unplaced.push((name.to_owned(), text.to_owned()));
-            return;
-        };
-        let mut parts = text.split(',').map(str::trim);
-        let value = parts.next().and_then(|v| v.parse().ok());
-        if let Some(value) = value.filter(|v: &f32| v.is_finite()) {
-            knob.param.set(value);
+    /// Sets a slider as it is in a patch.
+    pub(super) fn put(&mut self, name: &str, setting: Setting) {
+        match self.knobs.iter_mut().find(|k| k.param.name == name) {
+            Some(knob) => knob.put(&setting),
+            None => self.unplaced.push((name.to_owned(), setting)),
         }
-        let link = |text: &str| {
-            let (signal, depth) = text.split_once(' ')?;
-            let signal = Signal::named(signal)?;
-            let depth: f32 = depth.trim().parse().ok()?;
-            let depth = depth.is_finite().then_some(depth.clamp(-1.0, 1.0))?;
-            Some(Link { signal, depth })
-        };
-        (knob.links, knob.moved) = ([None; 2], None);
-        for l in parts.filter_map(link) {
-            knob.links[l.signal.kind() as usize] = Some(l);
-        }
-        knob.live = knob.param.value;
     }
 }
 
 impl Rack {
-    /// The rack as text, leaving out anything on its way out.
+    /// The rack as a patch. What is out is only in it if it was there already, or if
+    /// you have tuned it since.
     pub(super) fn to_text(&self) -> String {
         let staying = self.slots.iter().filter(|s| !s.leaving);
-        staying.map(Slot::to_text).collect()
+        to_text(staying.filter(|s| s.on || s.is_kept()))
     }
 
     /// Puts the patch in `text` into the rack, without a fade. Components that it
     /// doesn't mention are listed too, switched off.
     pub(super) fn apply(&mut self, text: &str) -> Result<(), String> {
-        if !text.lines().any(|l| l.starts_with('[')) {
-            return Err("there is no patch in that file".into());
-        }
+        let patch = Patch::read(text)?;
         self.slots.clear();
         let mut missing = Vec::new();
-        let mut known = false;
-        for line in text.lines().map(str::trim) {
-            if let Some((name, state)) = line.strip_prefix('[').and_then(|l| l.rsplit_once(']')) {
-                known = self.slots.len() < MAX_SLOTS && self.push(name);
-                match self.slots.last_mut() {
-                    Some(slot) if known => {
-                        slot.on = state.split_whitespace().any(|w| w == "on");
-                        slot.locked = state.split_whitespace().any(|w| w == "locked");
-                    }
-                    _ => missing.push(name.to_owned()),
-                }
-            } else if let Some((name, value)) = line.split_once('=').filter(|_| known)
-                && let Some(slot) = self.slots.last_mut()
-            {
-                slot.apply(name.trim(), value.trim());
+        for part in patch.parts {
+            if self.slots.len() >= MAX_SLOTS || !self.push(&part.name) {
+                missing.push(part.name);
+                continue;
+            }
+            let slot = self.slots.last_mut().expect("just added");
+            (slot.on, slot.locked, slot.listed) = (part.on, part.locked, true);
+            for (name, setting) in part.sliders {
+                slot.put(&name, setting);
             }
         }
-        self.list_the_rest();
         self.sort();
+        self.list_the_rest();
         let first = self.slots.iter().position(|s| s.on).unwrap_or(0);
         self.select(first, true);
-        self.message = if missing.is_empty() {
-            String::new()
-        } else {
-            format!("missing: {}", missing.join(", "))
+        self.message = match patch.mistakes.as_slice() {
+            _ if !missing.is_empty() => format!("missing: {}", missing.join(", ")),
+            [] => String::new(),
+            [one] => one.clone(),
+            [first, rest @ ..] => format!("{} mistakes: {first}", rest.len() + 1),
         };
         Ok(())
     }
@@ -260,16 +262,34 @@ impl Rack {
         })
     }
 
+    /// How a patch is saved, written as the rack would be if it were the same.
+    fn saved_text(&mut self, patch: &str) -> Option<String> {
+        let text = fs::read_to_string(self.store.as_ref()?.patch(patch)).ok()?;
+        self.aside(|r| {
+            r.apply(&text).ok()?;
+            Some(r.to_text())
+        })
+    }
+
+    /// Components that another patch doesn't mention stay as you have tuned them.
+    fn keep_tuned(&self, slots: &mut [Slot]) {
+        for slot in slots.iter_mut().filter(|s| !s.on && !s.listed) {
+            let mut mine = self.slots.iter().filter(|s| s.component == slot.component);
+            if let Some(mine) = mine.find_map(Slot::put_away) {
+                *slot = mine;
+            }
+        }
+    }
+
     /// Changes to the patch in `text`, which has this name if it was saved.
     pub(super) fn change_to_text(
         &mut self,
         text: &str,
         patch: Option<String>,
     ) -> Result<(), String> {
-        let (slots, missing) = self.read_patch(text)?;
-        let saved = patch
-            .as_ref()
-            .and_then(|p| fs::read_to_string(self.store.as_ref()?.patch(p)).ok());
+        let (mut slots, missing) = self.read_patch(text)?;
+        self.keep_tuned(&mut slots);
+        let saved = patch.as_ref().and_then(|p| self.saved_text(p));
         let to = Moment {
             selected: slots.iter().position(|s| s.on).unwrap_or(0),
             slots,
@@ -281,48 +301,37 @@ impl Rack {
         Ok(())
     }
 
-    /// Adds every component not in the rack yet, switched off.
+    /// Adds every component not in the rack yet, switched off. Each goes before the
+    /// first one that is usually drawn after it.
     fn list_the_rest(&mut self) {
         for name in self.in_order() {
-            if self.slots.len() < MAX_SLOTS
-                && !self.slots.iter().any(|s| s.component == name)
-                && self.push(&name)
-            {
-                self.slots.last_mut().expect("just added").on = false;
+            if self.slots.len() >= MAX_SLOTS || self.slots.iter().any(|s| s.component == name) {
+                continue;
             }
+            let Some(new) = self.make(&name).map(Slot::out) else {
+                continue;
+            };
+            let place = (!new.is_source, self.place(&name));
+            let later = |s: &Slot| (!s.is_source, self.place(&s.component)) > place;
+            let at = self.slots.iter().position(later);
+            self.slots.insert(at.unwrap_or(self.slots.len()), new);
         }
     }
 
     /// Sets up the rack when the program starts: a saved patch, a list of
-    /// components, or by default whatever was there last time. `stays` is whether it
-    /// will take the place of that.
-    pub fn start(&mut self, what: Option<&str>, stays: bool) -> Result<(), String> {
-        let read = |path: PathBuf| fs::read_to_string(path).ok();
-        let last = self.store.as_ref().and_then(|s| read(s.last()));
+    /// components, or by default the starting rack.
+    pub fn start(&mut self, what: Option<&str>) -> Result<(), String> {
         self.load_settings();
         match what.filter(|w| !w.is_empty()) {
-            None => {
-                // The first line may say which patch it began as.
-                let text = last.unwrap_or_default();
-                if self.apply(&text).is_err() {
-                    self.starter();
-                }
-                self.patch = text
-                    .lines()
-                    .next()
-                    .and_then(|l| l.strip_prefix("# "))
-                    .map(str::to_owned);
-            }
+            None => self.starter(),
             Some(what) => {
-                let saved = self
-                    .store
-                    .as_ref()
-                    .filter(|_| check_name(what).is_ok())
-                    .and_then(|s| read(s.patch(what)));
+                let store = self.store.as_ref().filter(|_| check_name(what).is_ok());
+                let saved = store.and_then(|s| fs::read_to_string(s.patch(what)).ok());
                 match saved {
                     Some(text) => {
                         self.apply(&text)?;
                         self.patch = Some(what.to_owned());
+                        self.saved = Some(self.to_text());
                     }
                     None => self.fill(what).map_err(|e| {
                         let names = self.store.as_ref().map(Store::names).unwrap_or_default();
@@ -333,61 +342,30 @@ impl Rack {
                         }
                     })?,
                 }
-                if let (Some(store), Some(last)) = (&self.store, last.filter(|_| stays)) {
-                    let _ = write(&store.previous(), &last);
-                }
             }
         }
         self.kept = self.with_name();
-        self.saved = self
-            .patch
-            .as_ref()
-            .and_then(|p| read(self.store.as_ref()?.patch(p)));
-        self.changed = self.is_changed();
+        self.changed = false;
         Ok(())
     }
 
     fn with_name(&self) -> String {
-        let name = self
-            .patch
-            .as_ref()
-            .map(|p| format!("# {p}\n"))
-            .unwrap_or_default();
-        name + &self.to_text()
+        let name = self.patch.as_deref().map(began_as);
+        name.unwrap_or_default() + &self.to_text()
     }
 
     pub(super) fn is_changed(&self) -> bool {
-        // Components that were only listed after the patch was saved, and are
-        // still off, don't count.
-        let text = self.to_text();
-        let blocks = |text: &str| {
-            text.split("\n\n")
-                .map(|b| b.trim().to_owned())
-                .collect::<Vec<_>>()
-        };
-        let same = |saved: &String| {
-            let saved = blocks(saved);
-            let known = |b: &String| {
-                saved.contains(b) || !b.lines().next().is_some_and(|l| l.contains("] off"))
-            };
-            let name = |b: &String| b.split(']').next().map(str::to_owned);
-            // One that was saved and has since changed does count.
-            let listed = |b: &String| saved.iter().any(|s| name(s) == name(b));
-            blocks(&text)
-                .into_iter()
-                .filter(|b| known(b) || listed(b))
-                .eq(saved.iter().cloned())
-        };
-        self.saved.as_ref().is_some_and(|s| !same(s))
+        self.saved.as_ref().is_some_and(|s| *s != self.to_text())
     }
 
-    /// Remembers the rack and the settings for next time, if they have changed.
+    /// Keeps a safety copy of the rack, and the settings for next time, if they
+    /// have changed.
     pub fn keep(&mut self) {
         self.changed = self.is_changed();
         let text = self.with_name();
         let mut result = Ok(());
         if text != self.kept {
-            result = self.write_to(Store::last, &text);
+            result = self.keep_session(&text);
             if result.is_ok() {
                 self.kept = text;
             }
@@ -397,9 +375,31 @@ impl Rack {
         if let Err(e) = &result
             && !self.keep_failed
         {
-            self.message = format!("can't remember this for next time: {e}");
+            self.message = format!("can't keep a copy of this: {e}");
         }
         self.keep_failed = result.is_err();
+    }
+
+    /// The first one makes way for the copy from the last session, so that starting
+    /// the program and quitting at once doesn't lose that.
+    fn keep_session(&mut self, text: &str) -> io::Result<()> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let session = store.session();
+        if !self.has_session && session.exists() {
+            fs::rename(&session, store.last_session())?;
+        }
+        write(&session, text)?;
+        self.has_session = true;
+        Ok(())
+    }
+
+    /// The copy from the last session, if there is one.
+    fn last_session(&self) -> Option<PathBuf> {
+        let store = self.store.as_ref()?;
+        let session = Some(store.session()).filter(|f| !self.has_session && f.exists());
+        session.or(Some(store.last_session()).filter(|f| f.exists()))
     }
 
     /// Leaves it to the next `poll`, so that what goes wrong isn't hidden behind
@@ -407,13 +407,6 @@ impl Rack {
     fn keep_soon(&mut self) {
         self.changed = self.is_changed();
         self.kept_at = None;
-    }
-
-    /// Does nothing if there is nowhere to keep things.
-    fn write_to(&self, file: fn(&Store) -> PathBuf, text: &str) -> io::Result<()> {
-        self.store
-            .as_ref()
-            .map_or(Ok(()), |s| write(&file(s), text))
     }
 
     /// The sliders that aren't part of a patch.
@@ -475,7 +468,9 @@ impl Rack {
         if settings != self.settings {
             let lines = settings.iter().map(|(k, v)| format!("{k} = {v}\n"));
             let text: String = lines.collect();
-            self.write_to(Store::settings, &text)?;
+            if let Some(store) = &self.store {
+                write(&store.settings(), &text)?;
+            }
             self.settings = settings;
         }
         Ok(())
@@ -495,6 +490,9 @@ impl Rack {
             let _ = store.answer(Answer::Yes, &playing);
         }
         self.forgive(&playing);
+        for slot in &mut self.slots {
+            slot.listed = slot.on || slot.is_kept();
+        }
         self.patch = Some(name.to_owned());
         self.saved = Some(text);
         self.played.retain(|n| n != name);
@@ -507,41 +505,35 @@ impl Rack {
     }
 
     pub(super) fn load_entry(&mut self, entry: &Entry) -> Result<(), String> {
-        let store = self.store.as_ref().ok_or("no home folder to load from")?;
-        let path = match entry {
-            Entry::Saved(name) => Some(store.patch(name)),
-            Entry::Previous => Some(store.previous()),
-            Entry::Starter => None,
-        };
-        let previous = store.previous();
-        let text = path
-            .map(fs::read_to_string)
-            .transpose()
+        let (text, patch) = self
+            .open(entry)
             .map_err(|e| format!("could not load: {e}"))?;
-        let before = self.with_name();
+        let before = (self.to_text(), self.patch.clone());
         if let Entry::Saved(name) = entry {
             self.played.retain(|n| n != name);
         }
-        let patch = match entry {
-            Entry::Saved(name) => Some(name.clone()),
-            Entry::Previous => text
-                .as_ref()
-                .and_then(|t| t.lines().next()?.strip_prefix("# "))
-                .map(str::to_owned),
-            Entry::Starter => None,
-        };
-        let text = text.unwrap_or_else(|| {
-            self.aside(|r| {
-                r.starter();
-                r.to_text()
-            })
-        });
         self.change_to_text(&text, patch)?;
-        if let Err(e) = write(&previous, &before) {
-            self.message = format!("the old rack was not kept: {e}");
-        }
+        self.previous = Some(before);
         self.keep_soon();
         Ok(())
+    }
+
+    /// What is in an entry of the list, and the patch that it began as.
+    fn open(&self, entry: &Entry) -> io::Result<(String, Option<String>)> {
+        let gone = || io::Error::other("it is no longer there");
+        Ok(match entry {
+            Entry::Saved(name) => {
+                let store = self.store.as_ref().ok_or_else(gone)?;
+                (fs::read_to_string(store.patch(name))?, Some(name.clone()))
+            }
+            Entry::Previous => self.previous.clone().ok_or_else(gone)?,
+            Entry::Session => {
+                let text = fs::read_to_string(self.last_session().ok_or_else(gone)?)?;
+                let patch = Patch::read(&text).ok().and_then(|p| p.began_as);
+                (text, patch)
+            }
+            Entry::Starter => (include_str!("../starter.toml").into(), None),
+        })
     }
 
     /// What a trigger could change to: everything you saved but the one that is
@@ -588,6 +580,8 @@ impl Rack {
         if !slots.iter().any(|s| s.on) {
             return None;
         }
+        let saved = to_text(slots.iter().filter(|s| s.on || s.is_kept()));
+        self.keep_tuned(&mut slots);
         // What was locked when it was saved would stay for good.
         slots.iter_mut().for_each(|s| s.locked = false);
         for mine in self.slots.iter().filter(|s| s.locked && !s.leaving) {
@@ -607,7 +601,7 @@ impl Rack {
             selected: stays.unwrap_or(0),
             slots,
             patch: Some(name.to_owned()),
-            saved: Some(text),
+            saved: Some(saved),
         };
         self.change(to, true);
         self.message = missing;
@@ -649,16 +643,11 @@ impl Rack {
 
     /// The start of the name of each component that plays in it.
     fn inside(&self, entry: &Entry) -> String {
-        let file = self.store.as_ref().and_then(|s| match entry {
-            Entry::Saved(name) => Some(s.patch(name)),
-            Entry::Previous => Some(s.previous()),
-            Entry::Starter => None,
-        });
-        let text = file.and_then(|f| fs::read_to_string(f).ok());
-        let playing = text.as_deref().unwrap_or_default().lines().filter_map(|l| {
-            let (name, state) = l.strip_prefix('[')?.split_once("] ")?;
-            let on = state.split_whitespace().any(|w| w == "on");
-            let c = self.components.iter().find(|c| on && c.name == name)?;
+        let patch = self.open(entry).ok();
+        let patch = patch.and_then(|(text, _)| Patch::read(&text).ok());
+        let parts = patch.map_or(Vec::new(), |p| p.parts).into_iter();
+        let playing = parts.filter(|p| p.on).filter_map(|p| {
+            let c = self.components.iter().find(|c| c.name == p.name)?;
             Some(c.title.chars().take(3).collect())
         });
         playing.collect::<Vec<String>>().join(" ")
@@ -673,8 +662,11 @@ impl Rack {
             .into_iter()
             .map(Entry::Saved)
             .collect();
-        if self.store.as_ref().is_some_and(|s| s.previous().exists()) {
+        if self.previous.is_some() {
             self.entries.push(Entry::Previous);
+        }
+        if self.last_session().is_some() {
+            self.entries.push(Entry::Session);
         }
         self.entries.push(Entry::Starter);
         self.inside = self.entries.iter().map(|e| self.inside(e)).collect();
@@ -701,7 +693,7 @@ mod tests {
         fn rack(&self, what: Option<&str>) -> Rack {
             let mut r = Rack::fixed();
             r.store = Some(Store::new(self.0.clone()));
-            r.start(what, true).unwrap();
+            r.start(what).unwrap();
             r
         }
     }
@@ -751,20 +743,11 @@ mod tests {
         press(&mut r, "sq hex/<\n"); // letters that are also commands
         assert_eq!((r.patch.as_deref(), r.changed), (Some("q hex"), false));
         let text = r.to_text();
-        assert!(
-            text.contains("amount = 0.50, bar +0.2, beat +0.4"),
-            "{text}"
-        );
+        let amount =
+            "amount = { value = 0.5, follows = { bar = 0.2, beat = 0.4 }, within = [0, 1] }";
+        assert!(text.contains(amount), "{text}");
         let again = folder.rack(Some("q hex"));
-        // The rest are listed too, each at the end of its section.
-        let all = again.to_text();
-        let mut blocks = all.split("\n\n").map(str::trim);
-        assert!(
-            text.split("\n\n")
-                .map(str::trim)
-                .all(|b| blocks.any(|x| x == b)),
-            "{all}"
-        );
+        assert_eq!(again.to_text(), text);
         assert_eq!(playing(&again), ["cube", "cube"]);
         assert_eq!(again.slots.len(), super::super::BUILT_IN.len() + 1); // the rest are listed too
     }
@@ -774,7 +757,7 @@ mod tests {
         let folder = Folder::new("list");
         let mut r = folder.rack(Some("orb,twist"));
         press(&mut r, "sa\n");
-        let other = "[matrix] on\n[cube] off\n[trails] on locked\n";
+        let other = &patch_of("matrix, cube out, trails locked");
         r.change_to_text(other, None).unwrap();
         press(&mut r, "sb\n");
         let at = |r: &Rack| match r.menu {
@@ -876,26 +859,139 @@ mod tests {
     }
 
     #[test]
-    fn the_last_rack_comes_back() {
+    fn every_start_is_the_same_and_the_last_session_is_in_the_list() {
         let folder = Folder::new("last");
+        let title = |r: &Rack, i: usize| r.entries.get(i).map(|e| e.title().to_owned());
         let mut r = folder.rack(None);
         r.keep();
         assert!(!folder.0.exists()); // nothing was touched, so nothing is written
         r.select(0, true);
         press(&mut r, " ");
         r.keep();
-        let mut r = folder.rack(None);
-        r.select(0, true);
-        assert_eq!(playing(&r), ["starfield", "hexagons", "cube", "trails"]);
+        // It is drawn where it usually is, behind the others.
+        let stars = ["starfield", "hexagons", "cube", "trails"];
+        assert_eq!(playing(&r), stars);
+        press(&mut r, "l");
+        assert_eq!(title(&r, 0).as_deref(), Some("(the starting rack)"));
+        press(&mut r, "l");
         press(&mut r, "sstars\n ");
         r.keep();
-        assert!(r.changed);
-        let r = folder.rack(None);
-        assert_eq!((r.patch.as_deref(), r.changed), (Some("stars"), true));
-        // Starting with something else doesn't lose it.
+        // Starting and quitting at once changes nothing.
+        for _ in 0..2 {
+            let mut r = folder.rack(None);
+            r.keep();
+            assert_eq!((playing(&r), r.patch.as_deref()), (stars[1..].into(), None));
+        }
         let mut r = folder.rack(Some("orb"));
+        press(&mut r, " ");
+        r.keep(); // now there are two copies
+        press(&mut r, "l");
+        assert_eq!(title(&r, 1).as_deref(), Some("(last session)"));
+        press(&mut r, "2");
+        assert_eq!((r.patch.as_deref(), r.changed), (Some("stars"), true));
+        assert_eq!(playing(&r), stars[1..]);
+        assert_eq!(title(&r, 1).as_deref(), Some("(the one before this)"));
+        r.keep();
+        // The one from the session before that is gone, and this is the last one.
+        let mut r = folder.rack(None);
         press(&mut r, "l2");
-        assert_eq!(playing(&r), ["hexagons", "cube", "trails"]);
+        assert_eq!((r.patch.as_deref(), r.changed), (Some("stars"), true));
+    }
+
+    #[test]
+    fn what_you_tuned_stays_out_of_other_patches() {
+        let folder = Folder::new("tuned");
+        let mut r = folder.rack(Some("orb"));
+        press(&mut r, "sround\n");
+        let orb = r.to_text();
+        r.change_to_text(&patch_of("cube, terrain out"), None)
+            .unwrap();
+        let find = |r: &Rack, name: &str| {
+            let slot = r.slots.iter().find(|s| s.component == name);
+            slot.unwrap().clone()
+        };
+        let select = |r: &mut Rack, name: &str| {
+            let i = r.slots.iter().position(|s| s.component == name).unwrap();
+            r.select(i, true);
+            r.knob = 1;
+        };
+        // Out, but tuned by hand or in the patch, and so a part of it.
+        select(&mut r, "twist");
+        press(&mut r, ">");
+        let twist = to_text([&find(&r, "twist")]);
+        let text = r.to_text();
+        assert!(text.contains(&twist) && text.contains("\"terrain\""));
+        assert_eq!(text.matches("[[component]]").count(), 3);
+        // It stays like that for another patch, without being a part of that one.
+        press(&mut r, "l1l");
+        assert_eq!((r.to_text(), r.is_changed()), (orb, false));
+        assert_eq!(to_text([&find(&r, "twist")]), twist);
+        assert!(find(&r, "cube").is_as_it_came());
+        // Nor does switching it on and off make it one, but saving it does.
+        select(&mut r, "twist");
+        press(&mut r, " ");
+        assert!(r.is_changed());
+        press(&mut r, " ");
+        assert!(!r.is_changed());
+        press(&mut r, " s\n ");
+        assert!(
+            r.to_text()
+                .contains(&twist.replace("on = true", "on = false"))
+        );
+        // As it came, there is nothing to keep.
+        press(&mut r, "r");
+        r.change_to_text(&patch_of("cube"), None).unwrap();
+        assert!(find(&r, "twist").is_as_it_came() && find(&r, "orb").is_as_it_came());
+    }
+
+    #[test]
+    fn a_patch_moves_as_it_did_whatever_the_range_is_now() {
+        let text = patch_of("cube").replace(
+            "sliders]\n",
+            "sliders]\nsize = { value = 3, \
+            follows = { beat = 2.85 }, within = [0.1, 3.5] }\nspeed = 9\n",
+        );
+        let mut r = Rack::fixed(); // where the size goes from 0.1 to 2
+        r.apply(&text).unwrap();
+        let quiet = crate::audio::Levels::default();
+        let loud = crate::audio::Levels {
+            beat: 1.0,
+            ..Default::default()
+        };
+        let live = |r: &mut Rack, levels: &_| {
+            r.update(levels, 0.0, 0.1);
+            let cube = r.slots.iter().find(|s| s.component == "cube").unwrap();
+            [cube.knobs[1].live, cube.knobs[2].live]
+        };
+        assert_eq!(live(&mut r, &quiet), [3.0, 9.0]);
+        assert_eq!(live(&mut r, &loud), [3.5, 9.0]);
+        assert!(
+            r.to_text()
+                .contains("follows = { beat = 2.85 }, within = [0.1, 3.5]")
+        );
+        // It can only get weaker, a tenth of the range at a time.
+        r.knob = 1;
+        press(&mut r, ".");
+        assert!(r.to_text().contains("beat = 2.85 }, within = [0.1, 3.5]"));
+        press(&mut r, ",");
+        // Now it is about today's range, but the value stays.
+        assert!(
+            r.to_text()
+                .contains("value = 3, follows = { beat = 2.66 }, within = [0.1, 2]")
+        );
+        assert_eq!(live(&mut r, &loud)[0], 3.0);
+        press(&mut r, ">"); // with an arrow, it goes inside
+        assert_eq!(live(&mut r, &loud)[0], 2.0);
+    }
+
+    #[test]
+    fn the_starting_rack_can_be_read() {
+        for mut r in [Rack::new(), Rack::fixed()] {
+            r.start(None).unwrap();
+            assert!(r.message.is_empty(), "{}", r.message);
+            assert_eq!(playing(&r), ["hexagons", "cube", "trails"]);
+            assert_eq!(r.slots.len(), super::super::BUILT_IN.len());
+        }
     }
 
     #[test]
@@ -944,15 +1040,15 @@ mod tests {
         r.triggers[1].knobs[1].param.set(33.0);
         fs::write(&folder.0, "in the way").unwrap();
         r.keep();
-        assert!(r.message.contains("can't remember"), "{}", r.message);
+        assert!(r.message.contains("can't keep a copy"), "{}", r.message);
         r.message.clear();
         r.keep();
         assert_eq!(r.message, ""); // once is enough
         fs::remove_file(&folder.0).unwrap();
         r.keep();
-        let again = folder.rack(None);
-        // The others are listed after it, switched off.
-        assert!(again.to_text().starts_with(&r.to_text()));
+        let mut again = folder.rack(None);
+        press(&mut again, "l1"); // the last session
+        assert_eq!(again.to_text(), r.to_text());
         assert_eq!(again.triggers[1].knobs[1].param.value, 33.0);
     }
 
@@ -962,14 +1058,14 @@ mod tests {
         let mut r = folder.rack(Some("cube"));
         let mut renderer = crate::render::Renderer::new(16, 16).unwrap();
         r.poll(&mut renderer);
-        // Patches can be written, but not the last rack.
-        let last = r.store.as_ref().unwrap().last();
-        fs::create_dir_all(&last).unwrap();
+        // Patches can be written, but not the copy of the rack.
+        fs::create_dir_all(&folder.0).unwrap();
+        fs::write(folder.0.join("state"), "in the way").unwrap();
         r.save("mine").unwrap();
         r.message = "saved mine".into();
         r.checked = None;
         r.poll(&mut renderer);
-        assert!(r.patch_exists("mine") && r.message.contains("can't remember"));
+        assert!(r.patch_exists("mine") && r.message.contains("can't keep a copy"));
     }
 
     #[test]
@@ -983,7 +1079,7 @@ mod tests {
             let mine = super::super::Component::new("mine".into(), source.into(), spec.into());
             r.components.push(mine);
             r.store = Some(Store::new(folder.0.clone()));
-            r.start(what, true).unwrap();
+            r.start(what).unwrap();
             r
         };
         let mine = |r: &Rack| r.slots.iter().find(|s| s.component == "mine").cloned();
@@ -991,42 +1087,29 @@ mod tests {
         for knob in &mut r.slots[0].knobs[1..] {
             knob.param.set(knob.param.max);
         }
-        r.keep();
-        let before = mine(&r).unwrap().to_text();
+        r.save("it").unwrap();
+        let before = to_text(&mine(&r));
 
-        let mut r = start(&bad, None);
+        let mut r = start(&bad, Some("it"));
         let mut renderer = crate::render::Renderer::new(16, 16).unwrap();
         r.compile(&mut renderer);
         assert!(r.error().is_some() && mine(&r).unwrap().knobs.len() == 1);
         // Something else changes, so it is all written again.
         r.slots.iter_mut().for_each(|s| s.on = true);
-        r.keep();
-        let mut r = start(&bad, None);
+        r.save("it").unwrap();
+        let mut r = start(&bad, Some("it"));
         let c = r.components.iter_mut().find(|c| c.name == "mine").unwrap();
         c.set_spec(good.into());
         r.compile(&mut renderer);
         let after = mine(&r).unwrap();
-        assert!(after.to_text() == before && after.unplaced.is_empty());
-    }
-
-    #[test]
-    fn only_a_rack_that_stays_replaces_the_last_one() {
-        let folder = Folder::new("stays");
-        let mut r = folder.rack(Some("orb"));
-        r.slots[0].locked = true;
-        r.keep();
-        let previous = r.store.as_ref().unwrap().previous();
-        for stays in [false, true] {
-            let mut r = Rack::fixed();
-            r.store = Some(Store::new(folder.0.clone()));
-            r.start(Some("cube"), stays).unwrap();
-            assert_eq!(previous.exists(), stays);
-        }
+        assert!(to_text([&after]) == before && after.unplaced.is_empty());
     }
 
     #[test]
     fn every_patch_comes_back_as_it_was() {
         let mut r = Rack::fixed();
+        let works = |c: &mut super::super::Component| c.working = Some(String::new());
+        r.components.iter_mut().for_each(works); // or a surprise wouldn't use them
         for _ in 0..300 {
             r.slots = r.surprise();
             let text = r.to_text();
@@ -1036,47 +1119,26 @@ mod tests {
     }
 
     #[test]
-    fn both_connections_are_saved_the_clock_first() {
-        let mut r = Rack::fixed();
-        for text in [
-            "wave +0.3, bass -0.2",
-            "bass -0.2, wave +0.3",
-            "bass -0.2,wave 0.3",
-        ] {
-            r.fill("").unwrap();
-            r.apply(&format!("[orb] on\nsize = 0.40, {text}\n"))
-                .unwrap();
-            let saved = r.to_text();
-            assert!(
-                saved.contains("size = 0.40, wave +0.3, bass -0.2\n"),
-                "{saved}"
-            );
-        }
-    }
-
-    #[test]
     fn odd_files_do_no_harm() {
         let mut r = Rack::fixed();
         r.fill("orb").unwrap();
-        assert!(r.apply("nonsense").is_err());
+        assert!(r.apply("nonsense").is_err() && r.apply("").is_err());
         assert_eq!(playing(&r), ["orb"]);
-        r.apply("size = 2\n[gone] on\nsize = 1\n[cube] on\nsize = 99, beat x\nspeed = NaN, bass 7\nwhat = 1\n[").unwrap();
-        settle(&mut r);
+        let sliders = "size = { value = 99, follows = { beet = 1 } }\nspeed = nan\nwhat = 1\n";
+        r.apply(&(patch_of("gone") + &patch_of("cube") + sliders))
+            .unwrap();
         assert!(r.message.contains("gone"));
-        let cube = &r.slots[0];
-        assert_eq!(
-            (cube.component.as_str(), cube.knobs[1].param.value),
-            ("cube", 2.0)
-        );
+        let cube = r.slots.iter().find(|s| s.on).unwrap();
+        assert!(cube.component == "cube" && cube.knobs[1].param.value == 99.0);
+        assert!(cube.knobs[1].links == [None; 2] && cube.knobs[2].is_as_it_came());
+        assert!(r.to_text().contains("what = 1\n")); // perhaps it comes back
+        r.apply(&(patch_of("cube") + sliders)).unwrap();
         assert!(
-            cube.knobs[1].links == [None; 2]
-                && cube.knobs[2].param.value == cube.knobs[2].param.default
+            r.message.starts_with("2 mistakes: line 7: "),
+            "{}",
+            r.message
         );
-        assert_eq!(
-            cube.knobs[2].link(super::super::Kind::Heard).unwrap().depth,
-            1.0
-        );
-        r.apply(&"[cube] on\n".repeat(200)).unwrap();
+        r.apply(&patch_of("cube").repeat(200)).unwrap();
         settle(&mut r);
         assert_eq!(r.slots.len(), MAX_SLOTS);
     }

@@ -15,7 +15,12 @@ pub fn files(folder: &Path) -> Vec<(usize, PathBuf)> {
     let found = fs::read_dir(folder).into_iter().flatten().flatten();
     let mut files: Vec<(usize, PathBuf)> = found
         .filter_map(|f| {
-            let number = f.file_name().to_str()?.strip_suffix(".txt")?.parse().ok()?;
+            let number = f
+                .file_name()
+                .to_str()?
+                .strip_suffix(".toml")?
+                .parse()
+                .ok()?;
             Some((number, f.path()))
         })
         .collect();
@@ -99,7 +104,7 @@ impl Rack {
         let pictures = components.iter().enumerate().map(|(number, name)| Picture {
             number,
             file: PathBuf::new(),
-            text: format!("[{name}] on\n"),
+            text: super::patches::patch_of(name),
         });
         self.gallery = Some(Gallery {
             pictures: pictures.collect(),
@@ -261,6 +266,7 @@ impl Rack {
 #[cfg(test)]
 mod tests {
     use super::super::patches::Store;
+    use super::super::patches::patch_of;
     use super::*;
     use crossterm::event::KeyModifiers;
 
@@ -276,10 +282,10 @@ mod tests {
         r.store = Some(Store::new(folder.clone()));
         assert!(r.open_gallery().is_err()); // nothing in it
         for (i, name) in ["cube", "orb", "terrain"].iter().enumerate() {
-            let file = folder.join(format!("gallery/{:04}.txt", i + 7));
-            write(&file, &format!("[{name}] on\n\n[twist] on\n")).unwrap();
+            let file = folder.join(format!("gallery/{:04}.toml", i + 7));
+            write(&file, &patch_of(&format!("{name}, twist"))).unwrap();
         }
-        write(&folder.join("gallery/notes.txt"), "not a patch").unwrap();
+        write(&folder.join("gallery/notes.toml"), "not a patch").unwrap();
         r.open_gallery().unwrap();
 
         let press = |r: &mut Rack, code| r.gallery_key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -302,8 +308,8 @@ mod tests {
         press(&mut r, KeyCode::Char('x'));
         assert_eq!((shown(&r).as_str(), left(), patches()), ("terrain", 1, 1));
         assert_eq!(answers(), [1, 1, 0]);
-        let said = fs::read_to_string(folder.join("answers/no/0001.txt")).unwrap();
-        assert!(said.starts_with("[orb] on"));
+        let said = fs::read_to_string(folder.join("answers/no/0001.toml")).unwrap();
+        assert!(said.contains("name = \"orb\"\non = true"));
         press(&mut r, KeyCode::Char('u'));
         press(&mut r, KeyCode::Char('u'));
         assert_eq!((shown(&r).as_str(), left(), patches()), ("cube", 3, 0));
@@ -312,7 +318,7 @@ mod tests {
         assert_eq!(r.to_text(), mine); // the rack is as it was
 
         press(&mut r, KeyCode::Char('o'));
-        assert!(r.gallery.is_none() && r.to_text().starts_with("[cube] on"));
+        assert!(r.gallery.is_none() && r.to_text().contains("\"cube\""));
         r.go_back();
         assert_eq!(r.to_text(), mine);
 
@@ -343,7 +349,7 @@ mod tests {
         assert_eq!(r.store.as_ref().unwrap().judged().len(), 3);
 
         // If it can't be remembered, nothing happens to the picture.
-        write(&folder.join("gallery/0001.txt"), "[cube] on\n").unwrap();
+        write(&folder.join("gallery/0001.toml"), &patch_of("cube")).unwrap();
         fs::remove_dir_all(folder.join("answers")).unwrap();
         fs::write(folder.join("answers"), "in the way").unwrap();
         r.open_gallery().unwrap();

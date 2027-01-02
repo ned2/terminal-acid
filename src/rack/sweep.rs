@@ -262,7 +262,7 @@ impl Sweep {
         }
         rack.slots = slots.into_iter().filter(|s| s.on).collect();
         let text = rack.to_text();
-        let file = self.folder.join(format!("{:04}.txt", self.next));
+        let file = self.folder.join(format!("{:04}.toml", self.next));
         // The new one first, so that being stopped here loses nothing.
         write(&file, &text)?;
         self.next += 1;
@@ -417,6 +417,7 @@ impl Rack {
 
 #[cfg(test)]
 mod tests {
+    use super::super::patches::patch_of;
     use super::super::patches::{Answer, Store};
     use super::*;
 
@@ -450,7 +451,7 @@ mod tests {
         let store = Store::new(folder.clone());
         let texts = [0, 1].map(|i| again.kept[i].text.clone());
         store.answer(Answer::Unpleasant, &texts[0]).unwrap();
-        store.answer(Answer::Yes, "[gone] on\n").unwrap();
+        store.answer(Answer::Yes, &patch_of("gone")).unwrap();
         crate::config::write(&store.patch("mine"), &texts[1]).unwrap();
         for file in gallery::files(&folder.join("gallery")) {
             fs::remove_file(file.1).unwrap();
@@ -471,7 +472,7 @@ mod tests {
         assert_eq!((last.known, last.kept.len()), (2, 2));
 
         // Every kind of idea has something to look at.
-        again.saved = vec!["[cube] on locked\n\n[twist] on\n".into()];
+        again.saved = vec![patch_of("cube locked, twist")];
         for _ in 0..30 {
             let slots = again.idea(&mut r);
             assert!(slots.iter().any(|s| s.on && s.is_source));

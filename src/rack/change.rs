@@ -225,9 +225,11 @@ fn glides(old: &[Slot], new: &[Slot]) -> bool {
     let new: Vec<&Slot> = new.iter().filter(|s| s.on).collect();
     old.len() == new.len()
         && old.iter().zip(new).all(|(a, b)| {
-            let steps = a.knobs.iter().zip(&b.knobs).any(|(a, b)| {
-                a.param.step >= 1.0 && (a.param.value != b.param.value || a.links != b.links)
-            });
+            let steps = a
+                .knobs
+                .iter()
+                .zip(&b.knobs)
+                .any(|(a, b)| a.param.step >= 1.0 && !a.is_set_like(b));
             a.on && a.component == b.component && !steps
         })
 }
@@ -366,7 +368,7 @@ mod tests {
             assert!(r.blend().is_empty());
         }
         r.go_back();
-        assert!(!r.blend().is_empty() && r.to_text().contains("[twist] on"));
+        assert!(!r.blend().is_empty() && r.slots.iter().any(|s| s.on && s.component == "twist"));
     }
 
     #[test]
@@ -431,7 +433,7 @@ mod tests {
         r.update(&Levels::default(), 0.0, DT);
         assert!(r.slots[0].knobs[1].live == max && !r.blend().is_empty());
         // What is saved is the new patch alone.
-        assert!(r.to_text().starts_with("[terrain] on") && !r.to_text().contains("orb"));
+        assert!(r.to_text().contains("\"terrain\"") && !r.to_text().contains("orb"));
     }
 
     /// Neither a new change nor a patch that stops may make the picture jump.
