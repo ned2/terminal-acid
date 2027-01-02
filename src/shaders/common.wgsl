@@ -127,6 +127,49 @@ fn turn_of(p: vec2f) -> f32 {
     return atan2(p.y, p.x) / (2.0 * PI) + 0.5;
 }
 
+// For flying through a space: x is to the right, y down and z ahead, as on the
+// screen. All who use this steer alike.
+struct Camera {
+    eye: vec3f,
+    right: vec3f,
+    down: vec3f,
+    ahead: vec3f,
+};
+
+const FOCAL: f32 = 1.1; // how much it zooms in
+// The way ahead repeats after this far. So must anything else along it.
+const LOOP: f32 = 120.0;
+
+// How far along the loop it is after flying this far.
+fn journey(far: f32) -> f32 {
+    return far - LOOP * floor(far / LOOP);
+}
+
+// Where the middle of the way is: about -1.5 to 1.5 both ways.
+fn course(z: f32) -> vec2f {
+    let a = z * 2.0 * PI / LOOP;
+    return vec2f(sin(a * 4.0) + 0.5 * sin(a * 3.0 + 1.0), 0.8 * cos(a * 3.0) + 0.4 * sin(a * 6.0));
+}
+
+// A camera on its way, where `bend` says how far the course goes to the side and up
+// or down. It leans into the curves by `bank`, from 0 to 1.
+fn flying(z: f32, bend: vec2f, bank: f32) -> Camera {
+    const LOOK: f32 = 3.0;
+    let here = course(z);
+    let there = course(z + LOOK);
+    let ahead = normalize(vec3f((there - here) * bend, LOOK));
+    let level = normalize(vec3f(ahead.z, 0.0, -ahead.x));
+    let curve = (there.x - 2.0 * here.x + course(z - LOOK).x) * bend.x;
+    let lean = clamp(curve * bank, -1.2, 1.2);
+    let right = level * cos(lean) + cross(ahead, level) * sin(lean);
+    return Camera(vec3f(here * bend, z), right, cross(ahead, right), ahead);
+}
+
+// The direction in which a point on the screen lies.
+fn ray_through(p: vec2f, c: Camera) -> vec3f {
+    return normalize(c.ahead * FOCAL + c.right * p.x + c.down * p.y);
+}
+
 fn palette(t: f32) -> vec3f {
     return 0.5 + 0.5 * cos(2.0 * PI * (t + vec3f(0.0, 0.33, 0.67)));
 }

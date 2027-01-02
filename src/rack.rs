@@ -33,7 +33,7 @@ use patches::{Answer, Entry, Store};
 pub use sidebar::WIDTH;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
-const BUILT_IN: [(&str, &str); 20] = [
+const BUILT_IN: [(&str, &str); 22] = [
     ("waveform", include_str!("shaders/components/waveform.wgsl")),
     (
         "equaliser",
@@ -54,6 +54,8 @@ const BUILT_IN: [(&str, &str); 20] = [
     ("glyphs", include_str!("shaders/components/glyphs.wgsl")),
     ("matrix", include_str!("shaders/components/matrix.wgsl")),
     ("seraph", include_str!("shaders/components/seraph.wgsl")),
+    // Last, as the other sources are its sky.
+    ("city", include_str!("shaders/components/city.wgsl")),
     // Each operator works on what the ones before it made: tiles folded by the
     // kaleidoscope look better than a tiled kaleidoscope, for example.
     ("tile", include_str!("shaders/components/tile.wgsl")),
@@ -66,6 +68,7 @@ const BUILT_IN: [(&str, &str); 20] = [
         "elsewhere",
         include_str!("shaders/components/elsewhere.wgsl"),
     ),
+    ("shaft", include_str!("shaders/components/shaft.wgsl")),
     ("twist", include_str!("shaders/components/twist.wgsl")),
     ("trails", include_str!("shaders/components/trails.wgsl")),
     ("colour", include_str!("shaders/components/colour.wgsl")),
@@ -2073,6 +2076,8 @@ mod tests {
             ("seraph", 0.0, 3.0),
             ("hexagons,elsewhere", 0.0, 2.0),
             ("hexagons,elsewhere", 1.0, 2.0),
+            ("hexagons,shaft", 0.0, 40.0),
+            ("city", 0.0, 40.0),
         ] {
             r.slots.clear();
             r.fill(names).unwrap();
@@ -2081,7 +2086,7 @@ mod tests {
             for knob in &mut slot.knobs {
                 match knob.param.name.as_str() {
                     "tunnel" => knob.live = tunnel,
-                    "nest" => knob.live = 0.0, // or it would remember the last one
+                    "nest" | "within" => knob.live = 0.0, // or it would remember the last one
                     _ => {}
                 }
             }

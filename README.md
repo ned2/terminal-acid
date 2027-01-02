@@ -39,8 +39,9 @@ It opens with whatever you had last time. To start with something else, use
 
 The rack is a stack of components. **Sources** draw something, such as a cube or
 a starfield. **Operators** change the picture so far, such as a kaleidoscope or
-zoom trails. Most sliders can follow something heard in the music, such as the bass,
-and a clock that goes on steadily, such as a slow wave, or both at once.
+zoom trails. The city is a source with an open sky: the sources before it show up
+behind its towers. Most sliders can follow something heard in the music, such as the
+bass, and a clock that goes on steadily, such as a slow wave, or both at once.
 
 | Key | |
 |---|---|

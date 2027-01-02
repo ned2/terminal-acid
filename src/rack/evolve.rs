@@ -724,6 +724,16 @@ mod tests {
         }
     }
 
+    /// Flying too fast makes the walls flash past.
+    #[test]
+    fn flying_is_calm_until_you_speed_up() {
+        for names in ["city", "seraph,city", "hexagons,shaft", "matrix,shaft"] {
+            let (r, mut renderer) = rack(names);
+            let film = audition(&mut renderer, &r.slots, 5.0, &|| true);
+            assert!(film.is_ok(), "{names}: {:?}", film.err());
+        }
+    }
+
     #[test]
     fn the_test_sound_has_two_beats_a_second() {
         let mut analyser = Analyser::new();
@@ -994,11 +1004,13 @@ mod tests {
         }
         assert!(far > 20 && mixed > 60, "{far} {mixed}");
         let mut slot = r.make("twist").unwrap();
+        let mut moved = false; // it may well end up back at the top
         for _ in 0..500 {
             slot.nudge_some(&mut r.rng);
             assert!(slot.knobs[0].param.value >= FAINTEST);
+            moved |= slot.knobs[0].param.changed();
         }
-        assert!(slot.knobs[0].param.changed());
+        assert!(moved);
     }
 
     /// Prints how often ideas are rejected, and how long they take.
