@@ -196,6 +196,30 @@ fn hash(p: vec2f) -> f32 {
     return fract((q.x + q.y) * q.x);
 }
 
+// From whole numbers, for when `hash` would show a pattern.
+fn scatter(p: vec3i) -> f32 {
+    var h = bitcast<vec3u>(p) * vec3u(1597334677u, 3812015801u, 2798796415u);
+    var n = h.x ^ h.y ^ h.z;
+    n = (n ^ (n >> 15u)) * 2246822519u;
+    n = (n ^ (n >> 13u)) * 3266489917u;
+    return f32((n ^ (n >> 16u)) >> 8u) / 16777216.0;
+}
+
+// Smooth hills and valleys from 0 to 1, about one to each step of 1.
+fn noise(p: vec3f) -> f32 {
+    let cell = vec3i(floor(p));
+    let at = fract(p);
+    let t = at * at * at * (at * (at * 6.0 - 15.0) + 10.0);
+    let x = vec2i(0, 1);
+    let near = mix(
+        mix(scatter(cell), scatter(cell + x.yxx), t.x),
+        mix(scatter(cell + x.xyx), scatter(cell + x.yyx), t.x), t.y);
+    let far = mix(
+        mix(scatter(cell + x.xxy), scatter(cell + x.yxy), t.x),
+        mix(scatter(cell + x.xyy), scatter(cell + x.yyy), t.x), t.y);
+    return mix(near, far, t.z);
+}
+
 // Symbols, in sets of 32: runes, alchemy and planets, hieroglyphs, cuneiform,
 // geometry and maths, and the terminal's own. These must match tools/glyphs.py,
 // which makes the picture that holds them.
