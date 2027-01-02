@@ -268,3 +268,18 @@ fn spectrum(x: f32, row: i32) -> f32 {
     let start = clamp(row, 0, HISTORY - 1) * BANDS;
     return mix(bands[start + i], bands[start + min(i + 1, BANDS - 1)], smoothstep(0.0, 1.0, fract(f)));
 }
+
+// How loud a pitch was so many seconds ago, up to about 2.8, without steps. With a
+// distance over a speed as the time, every beat becomes a ring that travels out.
+fn echo(x: f32, seconds: f32) -> f32 {
+    let row = seconds / 0.06 - u.scroll + 1.0; // the first row is still filling
+    if row < 1.0 {
+        return mix(spectrum(x, 0), spectrum(x, 1), seconds / 0.06 / max(u.scroll, 0.001));
+    }
+    return mix(spectrum(x, i32(row)), spectrum(x, i32(row) + 1), fract(row));
+}
+
+// How bright a colour looks.
+fn bright(c: vec3f) -> f32 {
+    return dot(c, vec3f(0.2126, 0.7152, 0.0722));
+}
