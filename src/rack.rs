@@ -7,6 +7,7 @@ mod change;
 mod evolve;
 mod gallery;
 mod ideas;
+mod judge;
 mod patches;
 mod sidebar;
 mod sweep;
@@ -27,7 +28,8 @@ use change::Changes;
 use evolve::{Moment, Rng};
 use gallery::Gallery;
 use ideas::{Ideas, Wish};
-use patches::{Entry, Store};
+use judge::Disliked;
+use patches::{Answer, Entry, Store};
 pub use sidebar::WIDTH;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
@@ -491,6 +493,9 @@ pub struct Rack {
     ideas: Ideas,
     undo: Vec<Moment>,
     redo: Vec<Moment>,
+    disliked: Vec<Disliked>,
+    /// When you last said no to something, or took that back.
+    judged_at: Option<Instant>,
     rng: Rng,
     /// Set while looking through the gallery.
     gallery: Option<Gallery>,
@@ -544,6 +549,8 @@ impl Rack {
             ideas: Ideas::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            disliked: Vec::new(),
+            judged_at: None,
             rng: Rng::new(),
             gallery: None,
             dragging: None,
@@ -1114,6 +1121,8 @@ impl Rack {
             _ if self.choosing() => return false,
             KeyCode::Char('g') => self.ask(Wish::Surprise),
             KeyCode::Char('m') => self.ask(Wish::Mutate),
+            KeyCode::Char('x') => self.dislike(Answer::No),
+            KeyCode::Char('z') => self.dislike(Answer::Unpleasant),
             KeyCode::Char('A') => self.switch_auto(),
             KeyCode::Char('b') => {
                 if let Err(e) = self.open_gallery() {
@@ -1191,8 +1200,8 @@ impl Rack {
             KeyCode::Down if knobs > 0 => self.select_knob((self.knob + 1) % knobs),
             KeyCode::Left => self.nudge(-faster),
             KeyCode::Right => self.nudge(faster),
-            KeyCode::Char('x' | '[' | ']' | 'k') | KeyCode::Delete if self.needs_component() => {}
-            KeyCode::Char('x') | KeyCode::Delete => self.remove_selected(),
+            KeyCode::Char('[' | ']' | 'k') | KeyCode::Delete if self.needs_component() => {}
+            KeyCode::Delete => self.remove_selected(),
             KeyCode::Char('[') => self.shift(false),
             KeyCode::Char(']') => self.shift(true),
             KeyCode::Char(',') => self.deepen(-0.1),
@@ -1482,7 +1491,7 @@ mod tests {
         press(&mut r, KeyCode::Char('a'));
         press(&mut r, KeyCode::Char('1'));
         assert!(!r.slots[r.selected].is_source && r.slots.len() == 6);
-        press(&mut r, KeyCode::Char('x'));
+        press(&mut r, KeyCode::Delete);
         assert!(!r.slots[r.selected].is_source);
     }
 
@@ -1514,7 +1523,7 @@ mod tests {
         press(&mut r, KeyCode::Char('['));
         assert_eq!(stack(&r)[..3], ["cube", "orb", "matrix"]);
         // Removing one goes on with the one that is then in its place.
-        press(&mut r, KeyCode::Char('x'));
+        press(&mut r, KeyCode::Delete);
         let place = before.iter().position(|n| n == "orb").unwrap();
         assert_eq!(r.slots[r.selected].component, before[place + 1]);
     }
@@ -1622,15 +1631,15 @@ mod tests {
         );
         press(&mut r, KeyCode::BackTab);
         // Quick presses take out different ones.
-        press(&mut r, KeyCode::Char('x'));
-        press(&mut r, KeyCode::Char('x'));
+        press(&mut r, KeyCode::Delete);
+        press(&mut r, KeyCode::Delete);
         settle(&mut r);
         assert_eq!((stack(&r), r.selected), (vec!["trails"], 0));
-        press(&mut r, KeyCode::Char('x'));
+        press(&mut r, KeyCode::Delete);
         settle(&mut r);
         assert!(r.slots.is_empty());
         for code in [
-            KeyCode::Char('x'),
+            KeyCode::Delete,
             KeyCode::Char('c'),
             KeyCode::Left,
             KeyCode::Char(' '),

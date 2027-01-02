@@ -19,13 +19,15 @@ fn piece(rank: u8, room: usize, text: String) -> Piece {
     Piece { rank, text, room }
 }
 
-/// What is heard, and what comes of it. `room` is how many columns there are.
+/// What is heard, and what comes of it, and for a moment what you have just done.
+/// `room` is how many columns there are.
 pub fn line(
     source: &str,
     levels: &Levels,
     analyser: &Analyser,
     fps: f32,
     auto: &str,
+    news: Option<&str>,
     room: usize,
 ) -> String {
     let heard = match levels.primed {
@@ -62,6 +64,9 @@ pub fn line(
         let rank = if notes.error().is_some() { 1 } else { 4 };
         pieces.push(piece(rank, 0, marks(notes)));
         pieces.push(piece(2, 0, format!("new drop {new}")));
+    }
+    if let Some(news) = news {
+        pieces.push(piece(0, 0, news.into()));
     }
     fit(pieces, room)
 }
@@ -119,7 +124,7 @@ mod tests {
         };
         let show = |a: &Analyser, cols, auto| {
             let room = status_room(cols);
-            let line = line("system audio", &levels, a, 60.0, auto, room);
+            let line = line("system audio", &levels, a, 60.0, auto, None, room);
             assert!(line.chars().count() <= room, "{cols}: {line}");
             line
         };
@@ -150,6 +155,17 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[test]
+    fn what_you_have_just_done_is_always_there() {
+        let (a, levels) = (Analyser::new(), Levels::default());
+        for cols in [80, 120, 151] {
+            let room = status_room(cols);
+            let news = Some("unpleasant; u takes it back");
+            let line = line("demo", &levels, &a, 60.0, "auto on", news, room);
+            assert!(line.ends_with("takes it back") && line.chars().count() <= room);
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn failing_to_write_comes_first() {
@@ -164,6 +180,7 @@ mod tests {
                 &a,
                 60.0,
                 "auto on",
+                None,
                 status_room(cols),
             );
             let seen: String = line.chars().take(status_room(cols)).collect();

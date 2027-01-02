@@ -12,6 +12,7 @@ use std::io;
 use std::path::PathBuf;
 
 use super::evolve::Moment;
+use super::judge::playing;
 use super::{Knob, Link, MAX_SLOTS, Menu, Rack, Signal, Slot, gallery};
 use crate::config::write;
 use crate::slider::Param;
@@ -20,6 +21,20 @@ use crate::slider::Param;
 const NOT_KEPT: &str = "auto";
 
 pub const MAX_NAME: usize = 30;
+
+/// What you think of a patch.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Answer {
+    Yes,
+    No,
+    /// It makes you queasy or hurts to look at, which is worse than dull. Sweeps
+    /// treat it as a no for now. It is kept apart to find out what causes it.
+    Unpleasant,
+}
+
+impl Answer {
+    const ALL: [Self; 3] = [Self::Yes, Self::No, Self::Unpleasant];
+}
 
 /// Where patches are kept.
 pub struct Store {
@@ -72,25 +87,29 @@ impl Store {
         self.folder.join("gallery")
     }
 
-    /// Where what you said yes or no to in the gallery is remembered, whatever
-    /// becomes of the patches.
-    pub fn answers(&self, yes: bool) -> PathBuf {
-        let answer = if yes { "yes" } else { "no" };
+    /// Where the patches that got this answer are remembered, whatever becomes of
+    /// them.
+    pub fn answers(&self, answer: Answer) -> PathBuf {
+        let answer = match answer {
+            Answer::Yes => "yes",
+            Answer::No => "no",
+            Answer::Unpleasant => "unpleasant",
+        };
         self.folder.join("answers").join(answer)
     }
 
     /// Remembers an answer, and returns its file.
-    pub fn answer(&self, yes: bool, patch: &str) -> io::Result<PathBuf> {
-        let folder = self.answers(yes);
+    pub fn answer(&self, answer: Answer, patch: &str) -> io::Result<PathBuf> {
+        let folder = self.answers(answer);
         let last = gallery::files(&folder).last().map_or(0, |(n, _)| *n);
         let file = folder.join(format!("{:04}.txt", last + 1));
         write(&file, patch)?;
         Ok(file)
     }
 
-    /// Everything you have said yes or no to, and everything you saved, as text.
+    /// Everything you have judged, and everything you saved, as text.
     pub fn judged(&self) -> BTreeSet<String> {
-        let answers = [true, false].map(|yes| gallery::files(&self.answers(yes)));
+        let answers = Answer::ALL.map(|a| gallery::files(&self.answers(a)));
         let answers = answers.into_iter().flatten();
         answers
             .filter_map(|(_, file)| fs::read_to_string(file).ok())
@@ -468,7 +487,14 @@ impl Rack {
         if text.is_empty() {
             return Err("nothing to save: it is empty".into());
         }
+        let new = !self.patch_exists(name);
         write(&store.patch(name), &text).map_err(|e| format!("could not save: {e}"))?;
+        let playing = playing(&self.slots);
+        if new && !playing.is_empty() {
+            // It is saved, so it is no disaster if this fails.
+            let _ = store.answer(Answer::Yes, &playing);
+        }
+        self.forgive(&playing);
         self.patch = Some(name.to_owned());
         self.saved = Some(text);
         self.played.retain(|n| n != name);
@@ -692,6 +718,7 @@ mod tests {
                 '\n' => KeyCode::Enter,
                 '\x1b' => KeyCode::Esc,
                 '<' => KeyCode::Backspace,
+                '\x7f' => KeyCode::Delete,
                 '\t' => KeyCode::Tab,
                 '^' => KeyCode::Up,
                 '>' => KeyCode::Right,
@@ -898,7 +925,7 @@ mod tests {
         r.save("mine").unwrap();
         let file = r.store.as_ref().unwrap().patch("mine");
         let before = fs::read(&file).unwrap();
-        press(&mut r, "x"); // still fading out
+        press(&mut r, "\x7f"); // still fading out
         assert!(r.save("mine").is_err() && r.save("other").is_err());
         settle(&mut r);
         assert!(r.slots.is_empty() && r.save("mine").is_err());

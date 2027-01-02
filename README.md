@@ -52,6 +52,8 @@ tempo, how hard each beat hits, the drops, or a slow wave.
 | `space` | bring the selected component in or out |
 | `g` | surprise me: a random patch |
 | `m` | mutate the current patch a little |
+| `x` | no: go back to the one before, and remember that you didn't like this |
+| `z` | the same for one that is unpleasant to look at |
 | `A` | auto mode: let the music change the patch, or not |
 | `k` | lock a component, so that `g` and `m` leave it alone |
 | `u` `U` | undo, redo |
@@ -127,8 +129,14 @@ that look least alike. In the gallery, `←` `→` go through them, `s` keeps on
 a patch, `x` throws it away and `o` opens it in the rack. The next sweep replaces
 some of what is left, and uses the patches you saved as parents for new ones.
 
-What you say yes or no to is remembered in `answers/`, next to your patches, even if
-you delete the patch later. Sweeps skip anything that looks almost the same as
+Press `z` instead of `x` for one that is unpleasant to look at, such as when it jumps
+about so much that it makes you queasy.
+
+`x` and `z` also work while you play, where they go back to the last patch that you
+said nothing against, and saving a new patch counts as a yes. `u` takes an answer back.
+
+Your answers are remembered in `answers/`, next to your patches, even if you delete
+the patch later. Sweeps skip anything that looks almost the same as
 something you have judged.
 
 ## Adding your own

@@ -1,9 +1,10 @@
 //! Random patches, small random changes, and undoing them. Each idea is tried
 //! out on a tiny hidden picture first, so that duds are never shown.
 
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use super::ideas::Wish;
+use super::judge::playing;
 use super::{Link, MAX_SLOTS, Rack, Signal, Slot, advance, layers};
 use crate::audio::{Analyser, BUFFER, Levels, demo_with};
 use crate::render::Renderer;
@@ -17,6 +18,7 @@ const BUSY: usize = 6;
 const FAINTEST: f32 = 0.3;
 
 /// The rack at some point: to go back to, or to change to.
+#[derive(Clone)]
 pub struct Moment {
     pub slots: Vec<Slot>,
     pub selected: usize,
@@ -113,7 +115,13 @@ impl Rack {
                 let now = self.moment();
                 self.redo.push(now);
                 self.change(m, false);
-                self.message = format!("undone; {} more", self.undo.len());
+                let more = self.undo.len();
+                let back = self.forgive(&playing(&self.slots));
+                if back {
+                    self.judged_at = Some(Instant::now());
+                }
+                let done = if back { "no longer a no" } else { "undone" };
+                self.message = format!("{done}; {more} more");
             }
             None => self.message = "nothing to undo".into(),
         }
@@ -884,7 +892,8 @@ mod tests {
     fn removing_and_loading_can_be_undone() {
         let (mut r, _) = rack("cube,twist");
         let before = r.to_text();
-        press(&mut r, 'x');
+        r.key(KeyEvent::from(KeyCode::Delete));
+        settle(&mut r);
         assert_eq!(r.slots.len(), 1);
         press(&mut r, 'u');
         assert_eq!(r.to_text(), before);

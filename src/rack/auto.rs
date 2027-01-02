@@ -48,6 +48,8 @@ const ORDINARY: f32 = 0.4;
 /// A drop often shows a moment after the beat that it came with. If that beat
 /// has changed the patch already, the drop takes over for this many seconds.
 const TAKEOVER: f32 = 0.35;
+/// Nobody can judge what they see sooner than this many seconds.
+const GLANCE: f32 = 0.5;
 /// Seconds that they all wait when you have changed something.
 const YOURS: f32 = 5.0;
 /// Seconds that it shows which of them has fired.
@@ -201,6 +203,24 @@ impl Rack {
         self.auto.passed = 0.0;
         self.auto.last = Some(i);
         self.auto.expected = true;
+    }
+
+    /// Whether a trigger changed the patch so recently that what you do now is
+    /// about the one before.
+    pub(super) fn has_just_changed(&self) -> bool {
+        self.auto.last.is_some() && self.auto.passed < GLANCE
+    }
+
+    /// Changes the patch as a trigger would.
+    #[cfg(test)]
+    pub(super) fn auto_changes_to(&mut self, component: &str) {
+        self.notice_changes();
+        self.auto.expected = true;
+        self.change_to_text(&format!("[{component}] on\n"), None)
+            .unwrap();
+        self.notice_changes();
+        self.auto.expected = false;
+        self.auto.last = Some(HIT);
     }
 
     fn plays_presets(&self) -> bool {
@@ -640,7 +660,7 @@ mod tests {
         let patch = r.to_text();
         press(&mut r, 'c'); // these follow nothing
         press(&mut r, 'k');
-        press(&mut r, 'x');
+        r.key(KeyEvent::from(KeyCode::Delete));
         press(&mut r, ']');
         press(&mut r, ' ');
         assert!(!r.triggers[HIT].on && r.triggers[HIT].knobs[1].link.is_none());

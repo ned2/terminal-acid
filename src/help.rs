@@ -16,7 +16,7 @@ const GROUPS: [Group; 7] = [
         &[
             ("space", "switch on or off"),
             ("a", "add another"),
-            ("x", "remove"),
+            ("delete", "remove"),
             ("[ ]", "draw earlier or later"),
             ("k", "lock: g and m skip it"),
         ],
@@ -29,8 +29,7 @@ const GROUPS: [Group; 7] = [
             ("ctrl ← →", "change it faster"),
             ("c", "choose what it follows"),
             (", .", "follow less or more"),
-            ("0", "reset it"),
-            ("r", "reset them all"),
+            ("0 r", "reset it, or them all"),
         ],
     ),
     (
@@ -38,6 +37,7 @@ const GROUPS: [Group; 7] = [
         &[
             ("g", "surprise me"),
             ("m", "mutate it a little"),
+            ("x z", "no, unpleasant: go back"),
             ("A", "auto mode on or off"),
             ("u U", "undo, redo"),
         ],

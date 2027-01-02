@@ -141,7 +141,7 @@ fn apart(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f32 {
     0.5 * (1.0 - shared / either)
 }
 
-/// A patch that you have said yes or no to.
+/// A patch that you have judged.
 struct Judged {
     slots: Vec<Slot>,
     parts: BTreeSet<String>,
@@ -272,7 +272,7 @@ impl Sweep {
         Ok(())
     }
 
-    /// Whether you have said yes or no to something very much like this.
+    /// Whether you have judged something very much like this.
     fn is_judged(&mut self, look: &Look, renderer: &mut Renderer) -> bool {
         // What can't be drawn any more can't be compared either.
         self.judged.retain_mut(|j| {
@@ -415,7 +415,7 @@ impl Rack {
 
 #[cfg(test)]
 mod tests {
-    use super::super::patches::Store;
+    use super::super::patches::{Answer, Store};
     use super::*;
 
     #[test]
@@ -447,8 +447,8 @@ mod tests {
         // What you have judged doesn't come back, whatever became of it.
         let store = Store::new(folder.clone());
         let texts = [0, 1].map(|i| again.kept[i].text.clone());
-        store.answer(false, &texts[0]).unwrap();
-        store.answer(true, "[gone] on\n").unwrap();
+        store.answer(Answer::Unpleasant, &texts[0]).unwrap();
+        store.answer(Answer::Yes, "[gone] on\n").unwrap();
         crate::config::write(&store.patch("mine"), &texts[1]).unwrap();
         for file in gallery::files(&folder.join("gallery")) {
             fs::remove_file(file.1).unwrap();

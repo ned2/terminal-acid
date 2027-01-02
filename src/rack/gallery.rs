@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent};
 
+use super::patches::Answer;
 use super::{Rack, Slot};
 use crate::config::write;
 
@@ -60,7 +61,7 @@ impl Gallery {
             self.note.clone()
         };
         format!(
-            " {}/{} | ←→ look  s keep  x no  u undo  o open in the rack  esc leave | {note}",
+            " {}/{} | ←→ look  s keep  x no  z unpleasant  u undo  o open  esc leave | {note}",
             self.at + 1,
             self.pictures.len()
         )
@@ -168,8 +169,9 @@ impl Rack {
             _ if count == 0 => {}
             KeyCode::Right | KeyCode::Char(' ' | 'n') => self.look_at((at + 1) % count),
             KeyCode::Left | KeyCode::Char('p') => self.look_at((at + count - 1) % count),
-            KeyCode::Char('s') | KeyCode::Enter => self.decide(true),
-            KeyCode::Char('x') | KeyCode::Delete => self.decide(false),
+            KeyCode::Char('s') | KeyCode::Enter => self.decide(Answer::Yes),
+            KeyCode::Char('x') | KeyCode::Delete => self.decide(Answer::No),
+            KeyCode::Char('z') => self.decide(Answer::Unpleasant),
             KeyCode::Char('o') => {
                 let text = g.pictures[g.at].text.clone();
                 self.gallery = None;
@@ -194,12 +196,12 @@ impl Rack {
 
     /// Keeps the current one as a patch, or throws it away. Either way it
     /// remembers the answer.
-    fn decide(&mut self, keep: bool) {
+    fn decide(&mut self, answer: Answer) {
         let (Some(g), Some(store)) = (&mut self.gallery, &self.store) else {
             return;
         };
         let picture = g.pictures[g.at].clone();
-        let answer = match store.answer(keep, &picture.text) {
+        let file = match store.answer(answer, &picture.text) {
             Ok(file) => file,
             Err(e) => {
                 g.note = format!("could not remember that: {e}");
@@ -207,10 +209,10 @@ impl Rack {
             }
         };
         let mut saved_as = None;
-        if keep {
+        if answer == Answer::Yes {
             let name = store.free_name(&format!("gallery {:04}", picture.number));
             if let Err(e) = write(&store.patch(&name), &picture.text) {
-                let _ = fs::remove_file(answer);
+                let _ = fs::remove_file(file);
                 g.note = format!("could not save: {e}");
                 return;
             }
@@ -219,6 +221,7 @@ impl Rack {
         let _ = fs::remove_file(&picture.file); // a sweep may have replaced it
         g.note = match &saved_as {
             Some(name) => format!("saved as \"{name}\""),
+            None if answer == Answer::Unpleasant => "unpleasant, so gone; u brings it back".into(),
             None => "gone; u brings it back".into(),
         };
         g.pictures.remove(g.at);
@@ -226,7 +229,7 @@ impl Rack {
             at: g.at,
             picture,
             saved_as,
-            answer,
+            answer: file,
         });
         self.show_picture();
     }
@@ -283,7 +286,8 @@ mod tests {
         let shown = |r: &Rack| r.layers().first().map(|l| l.component.to_owned()).unwrap();
         let left = || files(&folder.join("gallery")).len();
         let patches = || fs::read_dir(folder.join("patches")).map_or(0, |d| d.count());
-        let answers = || ["yes", "no"].map(|a| files(&folder.join("answers").join(a)).len());
+        let count = |answer| files(&folder.join("answers").join(answer)).len();
+        let answers = || ["yes", "no", "unpleasant"].map(count);
         assert_eq!((shown(&r).as_str(), r.layers().len()), ("cube", 2));
         press(&mut r, KeyCode::Left);
         assert_eq!(shown(&r), "terrain");
@@ -297,13 +301,13 @@ mod tests {
         );
         press(&mut r, KeyCode::Char('x'));
         assert_eq!((shown(&r).as_str(), left(), patches()), ("terrain", 1, 1));
-        assert_eq!(answers(), [1, 1]);
+        assert_eq!(answers(), [1, 1, 0]);
         let said = fs::read_to_string(folder.join("answers/no/0001.txt")).unwrap();
         assert!(said.starts_with("[orb] on"));
         press(&mut r, KeyCode::Char('u'));
         press(&mut r, KeyCode::Char('u'));
         assert_eq!((shown(&r).as_str(), left(), patches()), ("cube", 3, 0));
-        assert_eq!(answers(), [0, 0]);
+        assert_eq!(answers(), [0, 0, 0]);
         assert!(!press(&mut r, KeyCode::Char('q'))); // still quits
         assert_eq!(r.to_text(), mine); // the rack is as it was
 
@@ -313,8 +317,10 @@ mod tests {
         assert_eq!(r.to_text(), mine);
 
         r.open_gallery().unwrap();
-        for _ in 0..3 {
-            press(&mut r, KeyCode::Char('x'));
+        for code in ['x', 'z', 'x'] {
+            press(&mut r, KeyCode::Char(code));
+            let said = r.gallery_status().unwrap().contains("unpleasant, so gone");
+            assert_eq!(said, code == 'z');
         }
         // The last one can be brought back as well, whatever it was.
         for code in [KeyCode::Char('x'), KeyCode::Char('s')] {
@@ -331,9 +337,9 @@ mod tests {
         press(&mut r, KeyCode::Esc);
         assert!(r.gallery.is_none() && left() == 0 && r.message.contains("all"));
         // Deleting a patch doesn't take back what you said.
-        assert_eq!((answers(), patches()), ([1, 2], 1));
+        assert_eq!((answers(), patches()), ([1, 1, 1], 1));
         r.delete("gallery 0009").unwrap();
-        assert_eq!((answers(), patches()), ([1, 2], 0));
+        assert_eq!((answers(), patches()), ([1, 1, 1], 0));
         assert_eq!(r.store.as_ref().unwrap().judged().len(), 3);
 
         // If it can't be remembered, nothing happens to the picture.

@@ -54,6 +54,7 @@ their sliders to the music.
 
 Keys: shift with an arrow  select a component    space  bring it in or out
       g  surprise me    m  mutate it    u  undo
+      x  no, not this one    z  worse: it is unpleasant to look at
       A  let it change by itself, on drops and beats
       s  save a patch   l  load one   b  look through the gallery
       e  open or close the controls    ?  show all the keys
@@ -309,6 +310,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                 &analyser,
                 shown_fps,
                 &rack.auto_status(),
+                rack.news().filter(|_| !view.controls()),
                 screen::status_room(screen.cols),
             )),
         };
