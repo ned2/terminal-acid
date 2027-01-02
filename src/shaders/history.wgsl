@@ -32,8 +32,8 @@ fn earlier(p: vec2f, seconds: f32) -> vec3f {
 // The same, for when the time differs from place to place. Something that moves would
 // come apart into steps, so this follows it from one picture to the next.
 fn earlier_smooth(p: vec2f, seconds: f32) -> vec3f {
-    const TRIES: i32 = 5; // each way
-    const STEP: f32 = 2.0; // in pixels of a kept picture
+    const TRIES: i32 = 4; // each way
+    const STEP: f32 = 2.4; // in pixels of a kept picture
     let f = pictures_ago(seconds);
     if f <= 0.0 || me.kept < 1.0 {
         return earlier(p, seconds);
@@ -51,6 +51,10 @@ fn earlier_smooth(p: vec2f, seconds: f32) -> vec3f {
         for (var k = select(0, 1, i == 0); k < 2; k++) {
             let way = f32(i) * pixel * vec2f(f32(k), f32(1 - k));
             let now = kept(uv - way * t, a);
+            // One with nothing at this end would hardly count, so save the other look.
+            if i != 0 && bright(now) < 0.004 {
+                continue;
+            }
             let old = kept(uv + way * (1.0 - t), a + 1.0);
             let apart = dot(abs(now - old), vec3f(1.0));
             let both = min(bright(now), bright(old));
