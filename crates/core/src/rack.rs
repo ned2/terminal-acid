@@ -4,6 +4,7 @@
 
 mod auto;
 mod change;
+mod defaults;
 mod evolve;
 mod gallery;
 pub mod ideas;
@@ -22,14 +23,16 @@ use crate::input::{KeyCode, KeyEvent};
 use crate::patch::{Setting, tidy};
 use crate::render::{Blend, Layer, Renderer};
 use crate::settings::{Pace, Settings, Strengths};
-use crate::shaders::{FOLDER, INTERVAL, read, read_all};
+use crate::shaders::{FOLDER, INTERVAL, SETTINGS, read, read_all};
 use crate::signals::{Kind, Link, Signal};
-use crate::slider::Param;
-use crate::spec::Spec;
+use crate::slider::{Param, alike};
+use crate::spec::{Spec, sliders};
 use crate::storage::Storage;
+use crate::yours::{lay, with_amount};
 use auto::{Auto, Trigger};
 use change::Changes;
-use evolve::{Moment, Rng};
+use defaults::{Yours, Zero};
+use evolve::{Rng, Step};
 use gallery::Gallery;
 use ideas::{Ideas, Wish};
 use judge::Disliked;
@@ -182,7 +185,7 @@ impl Knob {
         knob
     }
 
-    /// Puts it back as it came, with the connection it comes with, if any.
+    /// Puts it at its default, with the connection that goes with that, if any.
     fn reset(&mut self) {
         self.links = self.param.follows;
         self.depths = [None; 2];
@@ -191,15 +194,54 @@ impl Knob {
         self.param.value = self.param.default;
     }
 
+    /// The same as it ships, whatever your default is.
+    fn reset_to_shipped(&mut self) {
+        self.reset();
+        (self.param.value, self.links) = self.param.shipped;
+    }
+
+    /// Gets another range or default. What you have moved stays as it is, and the
+    /// rest goes to its new default.
+    fn renew(&mut self, param: Param) {
+        let before = self.clone();
+        self.param = param;
+        self.reset();
+        if !before.is_as_it_came() {
+            let usual = self.param.value;
+            self.carry(&before);
+            if !before.param.changed() {
+                self.param.value = usual;
+            }
+        }
+    }
+
+    /// Takes over how one is set that may have had another range. What it follows
+    /// stays as strong as it was, and stops where it did.
+    fn carry(&mut self, before: &Self) {
+        self.param.value = before.param.value;
+        self.links = before.links;
+        let (wide, now) = (before.wide(), self.wide());
+        if wide != now {
+            let share = |depth: f32| (f64::from(depth) * wide / now) as f32;
+            let links = self.links.iter_mut().flatten();
+            links.for_each(|l| l.depth = share(l.depth));
+        }
+        let was = (before.param.min, before.param.max);
+        self.within = (before.within.or(Some(was)))
+            .filter(|w| self.links != [None; 2] && *w != (self.param.min, self.param.max));
+        self.depths = before.depths;
+        self.moved = before.moved;
+    }
+
     fn is_set_like(&self, other: &Self) -> bool {
         self.param.value == other.param.value
             && self.links == other.links
             && self.within == other.within
     }
 
-    /// Whether it is as it came.
+    /// Whether it is at its default.
     fn is_as_it_came(&self) -> bool {
-        !self.param.changed() && self.links == self.param.follows && self.within.is_none()
+        !self.param.changed() && alike(self.links, self.param.follows) && self.within.is_none()
     }
 
     /// Sets it as it is in a patch, even if that is outside the range.
@@ -336,32 +378,50 @@ struct Component {
     source: String,
     /// What the file with its title, kind and sliders says. Blank if there is none.
     spec: String,
+    /// The last one that went with the shader, which is the one in use.
+    good_spec: String,
+    /// The same for what your file about it says.
+    yours: String,
+    good_yours: String,
+    /// What is wrong in yours.
+    mistakes: Vec<String>,
     title: String,
     is_source: bool,
+    /// The amount, then the shader's own.
     params: Vec<Param>,
     /// What was last compiled, whether or not that worked.
     tried: String,
     /// The last version that compiled, which is the one in use.
     working: Option<String>,
     error: Option<String>,
+    /// Sliders that the shader does nothing with.
+    useless: Option<String>,
 }
 
 impl Component {
-    fn new(name: String, source: String, spec: String) -> Self {
+    fn new(name: String, source: String, spec: String, amount: &Param) -> Self {
         let mut c = Self {
             title: name.clone(),
             name,
             source,
             spec: String::new(),
+            good_spec: String::new(),
+            yours: String::new(),
+            good_yours: String::new(),
+            mistakes: Vec::new(),
             is_source: false,
             params: Vec::new(),
             tried: String::new(),
             working: None,
             error: None,
+            useless: None,
         };
         c.set_spec(spec);
         // Known now, so that patches can be set up before compiling.
-        c.params = Spec::read(&c.spec).map_or(Vec::new(), |s| s.params);
+        if Spec::read(&c.spec).is_ok() {
+            c.good_spec = c.spec.clone();
+        }
+        c.lay_out(amount);
         c
     }
 
@@ -374,18 +434,73 @@ impl Component {
         self.spec = spec;
     }
 
-    /// Its sliders, or what is wrong in their file.
-    fn read_spec(&self) -> Result<Vec<Param>, String> {
+    /// Works out its sliders: those that ship, with what your file says about them.
+    /// If that makes no sense at all, the last one that did still counts.
+    fn lay_out(&mut self, amount: &Param) {
+        let check = |text: &str| sliders(text).map(drop);
+        let Ok(shipped) = with_amount(&self.good_spec, amount) else {
+            return;
+        };
+        let laid = match lay(&shipped.text, &self.yours, &check) {
+            Ok(laid) => {
+                self.good_yours = self.yours.clone();
+                self.mistakes = laid.mistakes;
+                laid.text
+            }
+            Err(e) => {
+                self.mistakes = vec![e];
+                let laid = lay(&shipped.text, &self.good_yours, &check);
+                laid.map_or(shipped.text.clone(), |l| l.text)
+            }
+        };
+        if let (Ok(mut params), Ok(shipped)) = (sliders(&laid), sliders(&shipped.text)) {
+            for (param, shipped) in params.iter_mut().zip(&shipped) {
+                param.compare_to(shipped);
+            }
+            self.params = params;
+        }
+    }
+
+    /// What there is to say about sliders that the shader never uses. The speed is
+    /// for the clock.
+    fn find_useless(&self, params: &[Param]) -> Option<String> {
+        let lines = self.source.lines();
+        let code: Vec<&str> = lines.filter_map(|l| l.split("//").next()).collect();
+        let code = code.join("\n");
+        let is_used = |name: &str| {
+            code.split("params.").skip(1).any(|after| {
+                let rest = after.strip_prefix(name);
+                rest.is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+            })
+        };
+        let useless = params.iter().map(|p| p.name.as_str());
+        let useless: Vec<&str> = useless
+            .filter(|name| *name != "speed" && !is_used(name))
+            .collect();
+        let message = format!(
+            "{}.toml: the shader never uses {}",
+            self.name,
+            useless.join(", ")
+        );
+        (!useless.is_empty()).then_some(message)
+    }
+
+    /// The shader's own sliders as they ship, or what is wrong in their file.
+    fn read_spec(&self, amount: &Param) -> Result<Vec<Param>, String> {
         let file = format!("{}.toml", self.name);
         if self.spec.trim().is_empty() {
             return Err(format!(
                 "{file} is missing, with its title, kind and sliders"
             ));
         }
-        match Spec::read(&self.spec) {
-            Ok(spec) => Ok(spec.params),
-            Err(e) => Err(format!("{file} {e}")),
-        }
+        let read = || {
+            let params = Spec::read(&self.spec)?.params;
+            match with_amount(&self.spec, amount)?.mistakes.into_iter().next() {
+                Some(mistake) => Err(mistake),
+                None => Ok(params),
+            }
+        };
+        read().map_err(|e| format!("{file} {e}"))
     }
 
     /// Turns "line 90: ..." in the whole shader into the right file and line.
@@ -481,33 +596,19 @@ impl Slot {
 
     /// Follows an edited component: what was moved stays as it is, and the rest goes
     /// to its new default.
-    fn adopt(&mut self, component: &Component, amount: &Param) {
+    fn adopt(&mut self, component: &Component) {
         self.title = component.title.clone();
         self.is_source = component.is_source;
         let mut old: Vec<Knob> = std::mem::take(&mut self.knobs);
-        for param in std::iter::once(amount).chain(&component.params) {
-            let mut knob = Knob::new(param.clone());
-            let same = old.iter().position(|k| k.param.name == knob.param.name);
-            let before = same.map(|i| old.swap_remove(i));
-            if let Some(before) = before.filter(|b| !b.is_as_it_came()) {
-                let (wide, now) = (before.wide(), knob.wide());
-                if before.param.changed() {
-                    knob.param.value = before.param.value;
+        for param in &component.params {
+            let same = old.iter().position(|k| k.param.name == param.name);
+            self.knobs.push(match same.map(|i| old.swap_remove(i)) {
+                Some(mut knob) => {
+                    knob.renew(param.clone());
+                    knob
                 }
-                // They stay as strong as they were, and stop where they did.
-                knob.links = before.links;
-                if wide != now {
-                    let share = |depth: f32| (f64::from(depth) * wide / now) as f32;
-                    let links = knob.links.iter_mut().flatten();
-                    links.for_each(|l| l.depth = share(l.depth));
-                }
-                let was = (before.param.min, before.param.max);
-                knob.within = (before.within.or(Some(was)))
-                    .filter(|w| knob.links != [None; 2] && *w != (knob.param.min, knob.param.max));
-                knob.depths = before.depths;
-                knob.moved = before.moved;
-            }
-            self.knobs.push(knob);
+                None => Knob::new(param.clone()),
+            });
         }
         for (name, setting) in std::mem::take(&mut self.unplaced) {
             self.put(&name, setting);
@@ -589,8 +690,9 @@ fn layers(slots: &[Slot]) -> Vec<Layer<'_>> {
 }
 
 pub struct Rack {
-    /// How everything is set when it starts.
+    /// How everything is set when it starts: what ships, with yours over it.
     pub config: Settings,
+    yours: Yours,
     common: String,
     components: Vec<Component>,
     /// Goes up with each component that is compiled.
@@ -603,8 +705,6 @@ pub struct Rack {
     triggers: [Trigger; 3],
     /// The selected trigger, if it isn't a component that is selected.
     trigger: Option<usize>,
-    /// The settings file, by name.
-    settings: BTreeMap<String, f32>,
     changes: Changes,
     /// Lit for a moment on each beat.
     beat_light: bool,
@@ -639,11 +739,13 @@ pub struct Rack {
     kept_at: Option<Instant>,
     wish: Option<Wish>,
     ideas: Ideas,
-    undo: Vec<Moment>,
-    redo: Vec<Moment>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    /// What the last key did, if that was `0`.
+    zero: Option<Zero>,
     disliked: Vec<Disliked>,
-    /// When you last said no to something, or took that back.
-    judged_at: Option<Instant>,
+    /// Until when the message shows while the controls are closed too.
+    news_until: Option<Instant>,
     rng: Rng,
     /// Set while looking through the gallery.
     gallery: Option<Gallery>,
@@ -659,15 +761,17 @@ impl Rack {
     /// nothing can be saved.
     pub fn load(files: Option<impl Storage + 'static>) -> Self {
         let mut rack = Self::new();
-        rack.refresh(Path::new(FOLDER));
         rack.store = files.map(Store::new);
+        rack.look_again();
         rack
     }
 
     fn new() -> Self {
-        let components = BUILT_IN
-            .map(|(name, source, spec)| Component::new(name.into(), source.into(), spec.into()));
-        Self::with(Settings::shipped(), components.into())
+        let config = Settings::shipped();
+        let components = BUILT_IN.map(|(name, source, spec)| {
+            Component::new(name.into(), source.into(), spec.into(), &config.amount)
+        });
+        Self::with(config, components.into())
     }
 
     fn with(config: Settings, components: Vec<Component>) -> Self {
@@ -681,7 +785,6 @@ impl Rack {
             auto: Auto::new(),
             triggers: Trigger::all(&config),
             trigger: None,
-            settings: BTreeMap::new(),
             changes: Changes::new(),
             beat_light: false,
             next_id: 0,
@@ -706,8 +809,9 @@ impl Rack {
             ideas: Ideas::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            zero: None,
             disliked: Vec::new(),
-            judged_at: None,
+            news_until: None,
             rng: Rng::new(),
             gallery: None,
             dragging: None,
@@ -715,6 +819,7 @@ impl Rack {
             picking: None,
             checked: None,
             config,
+            yours: Yours::new(),
         }
     }
 
@@ -724,6 +829,7 @@ impl Rack {
     pub fn fixed() -> Self {
         let parse = |text: &str| text.parse::<toml_edit::DocumentMut>().unwrap();
         let fixed = parse(include_str!("fixtures/sliders.toml"));
+        let config = Settings::fixed();
         let components = BUILT_IN.map(|(name, source, spec)| {
             let mut spec = parse(spec);
             let old = fixed.get(name).and_then(|i| i.as_table_like());
@@ -732,9 +838,10 @@ impl Rack {
                     *now = was.clone();
                 }
             }
-            Component::new(name.into(), source.into(), spec.to_string())
+            let (source, spec) = (source.into(), spec.to_string());
+            Component::new(name.into(), source, spec, &config.amount)
         });
-        Self::with(Settings::fixed(), components.into())
+        Self::with(config, components.into())
     }
 
     /// The names of all the components, in a good order for the stack.
@@ -803,8 +910,18 @@ impl Rack {
             self.kept_at = Some(Instant::now());
             self.keep();
         }
-        self.refresh(Path::new(FOLDER));
+        self.look_again();
         self.compile(renderer);
+        self.report_mistakes();
+    }
+
+    /// Reads what ships and your own files again.
+    fn look_again(&mut self) {
+        self.refresh(Path::new(FOLDER));
+        if let Some(text) = read(Path::new(SETTINGS)) {
+            self.ship_settings(text);
+        }
+        self.read_yours();
     }
 
     /// Reads the shader files.
@@ -822,7 +939,10 @@ impl Rack {
                 }
                 None => {
                     let spec = spec.unwrap_or_default();
-                    self.components.push(Component::new(name, source, spec));
+                    let mut c = Component::new(name, source, spec, &self.config.amount);
+                    c.yours = self.yours.about(&c.name);
+                    c.lay_out(&self.config.amount);
+                    self.components.push(c);
                 }
             }
         }
@@ -830,38 +950,32 @@ impl Rack {
     }
 
     fn compile(&mut self, renderer: &mut Renderer) {
-        for c in &mut self.components {
+        for i in 0..self.components.len() {
+            let c = &mut self.components[i];
             let whole = join(&c.source, &self.common);
             let now = format!("{whole}{}", c.spec);
             if now == c.tried {
                 continue;
             }
-            let result = c.read_spec().and_then(|params| {
+            let result = c.read_spec(&self.config.amount).and_then(|params| {
                 let whole = whole.clone() + &declare(&params);
                 match renderer.load_component(&c.name, &whole) {
                     Ok(()) => Ok((params, whole)),
                     Err(e) => Err(c.locate(&e, &self.common)),
                 }
             });
-            c.error = match result {
-                Ok((params, whole)) => {
-                    c.params = params;
-                    c.working = Some(whole);
-                    self.shaders += 1;
-                    // Its sliders may have changed, so old states no longer fit.
-                    self.changes.outgoing.clear();
-                    self.undo.clear();
-                    self.redo.clear();
-                    self.dragging = None;
-                    self.slots
-                        .iter_mut()
-                        .filter(|s| s.component == c.name)
-                        .for_each(|s| s.adopt(c, &self.config.amount));
-                    None
-                }
-                Err(e) => Some(e),
-            };
             c.tried = now;
+            match result {
+                Ok((params, whole)) => {
+                    c.useless = c.find_useless(&params);
+                    c.good_spec = c.spec.clone();
+                    c.working = Some(whole);
+                    c.error = None;
+                    self.shaders += 1;
+                    self.lay_out(i);
+                }
+                Err(e) => c.error = Some(e),
+            }
         }
         self.sort();
         self.knob = self.knob.min(self.knobs().saturating_sub(1));
@@ -988,7 +1102,7 @@ impl Rack {
             knobs: Vec::new(),
             unplaced: Vec::new(),
         };
-        slot.adopt(c, &self.config.amount);
+        slot.adopt(c);
         self.next_id += 1;
         Some(slot)
     }
@@ -1316,6 +1430,9 @@ impl Rack {
     /// The keys for playing, which work with the sidebar open or closed.
     pub fn play(&mut self, key: KeyEvent) -> bool {
         self.picking = None;
+        if !matches!(key.code, KeyCode::Char('0') | KeyCode::Backspace) {
+            self.zero = None;
+        }
         if !self.choosing() {
             self.message.clear();
         }
@@ -1410,8 +1527,10 @@ impl Rack {
             KeyCode::Char('C') => self.disconnect_selected(Kind::Clock),
             KeyCode::Char('V') => self.disconnect_selected(Kind::Heard),
             KeyCode::Char('k') => self.lock(self.selected),
-            KeyCode::Char('0') | KeyCode::Backspace => self.reset(),
+            KeyCode::Char('0') | KeyCode::Backspace => self.press_zero(),
             KeyCode::Char('r') => self.reset_all(),
+            KeyCode::Char('D') => self.keep_defaults(false),
+            KeyCode::Char('R') => self.keep_defaults(true),
             _ => return false,
         }
         true
@@ -1579,12 +1698,7 @@ impl Rack {
         });
     }
 
-    /// Puts the selected slider back as it came.
-    fn reset(&mut self) {
-        self.by_hand(self.knob, Knob::reset);
-    }
-
-    /// Puts every slider of the selected component back as it came.
+    /// Puts every slider of the selected component at its default.
     fn reset_all(&mut self) {
         if let Some(t) = self.trigger {
             let t = &mut self.triggers[t];
@@ -1600,7 +1714,7 @@ impl Rack {
         let same = |(a, b): (&Knob, &Knob)| a.is_set_like(b);
         let title = slot.title.clone();
         if slot.knobs.iter().zip(&fresh).all(same) {
-            self.message = format!("{title} is as it came");
+            self.message = format!("{title} is at its defaults");
             return;
         }
         self.remember();
@@ -2003,12 +2117,9 @@ mod tests {
     fn what_ships_is_complete() {
         let r = Rack::new();
         for c in &r.components {
-            assert!(c.read_spec().is_ok(), "{:?}", c.read_spec());
-            for p in &c.params {
-                // The clock in the shaders goes by the speed.
-                let used = c.source.contains(&format!("params.{}", p.name)) || p.name == "speed";
-                assert!(used, "{}: {} does nothing", c.name, p.name);
-            }
+            let read = c.read_spec(&r.config.amount);
+            assert!(read.is_ok() && c.mistakes.is_empty(), "{read:?}");
+            assert_eq!(c.find_useless(&read.unwrap()), None);
             let reacts = c.params.iter().any(|p| p.follows != [None; 2]);
             assert!(reacts || c.is_source, "{} never moves", c.name);
         }
@@ -2100,7 +2211,7 @@ mod tests {
         assert_eq!(complete(&c.source).lines().nth(own), COMMON.lines().next());
 
         let dots = "// Dots\nfn point( earlier(".into();
-        let c = Component::new("dots".into(), dots, String::new());
+        let c = Component::new("dots".into(), dots, String::new(), &r.config.amount);
         let whole = complete(&c.source);
         let after = format!("line {}: oops", whole.lines().count() + 1);
         assert_eq!(c.locate(&after, COMMON), "dots.toml: oops");
@@ -2147,7 +2258,11 @@ mod tests {
         );
         let mine = |r: &Rack| {
             let c = r.components.iter().find(|c| c.name == "mine").unwrap();
-            (c.title.clone(), c.is_source, c.read_spec().err())
+            (
+                c.title.clone(),
+                c.is_source,
+                c.read_spec(&r.config.amount).err(),
+            )
         };
         assert!(mine(&r).2.unwrap().starts_with("mine.toml is missing"));
         let spec = "title = \"My own\"\nkind = \"source\"\nabout = \"new\"\n";

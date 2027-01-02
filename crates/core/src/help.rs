@@ -6,8 +6,7 @@ const GROUPS: [Group; 7] = [
     (
         "Select (controls open)",
         &[
-            ("shift ↑ ↓", "column, then triggers"),
-            ("shift ← →", "the one beside it"),
+            ("shift ↑↓←→", "component, or trigger"),
             ("tab", "next one that plays"),
         ],
     ),
@@ -29,7 +28,8 @@ const GROUPS: [Group; 7] = [
             ("c C", "follow a clock, or none"),
             ("v V", "follow a signal, or none"),
             (", . < >", "follow less or more"),
-            ("0 r", "reset it, or them all"),
+            ("0 D", "to your default; set it"),
+            ("r R", "the same for all of them"),
         ],
     ),
     (

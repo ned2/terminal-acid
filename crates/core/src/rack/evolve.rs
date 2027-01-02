@@ -3,8 +3,9 @@
 
 use std::time::{Instant, SystemTime};
 
+use super::defaults::Spot;
 use super::ideas::Wish;
-use super::judge::playing;
+use super::judge::{SHOWN, playing};
 use super::patches::to_text;
 use super::{Knob, Link, MAX_SLOTS, Rack, Signal, Slot, advance, layers};
 use crate::audio::{Analyser, BUFFER, Levels, demo_with};
@@ -25,6 +26,24 @@ pub struct Moment {
     /// The patch it began as, and how that was saved.
     pub patch: Option<String>,
     pub saved: Option<String>,
+}
+
+/// Something to undo.
+#[derive(Clone)]
+pub enum Step {
+    Patch(Moment),
+    /// Only this slider, and how it was.
+    Slider(Spot, Box<Knob>),
+}
+
+impl Step {
+    /// The rack as it was, unless only a slider was different.
+    pub fn patch(&self) -> Option<&Moment> {
+        match self {
+            Self::Patch(moment) => Some(moment),
+            Self::Slider(..) => None,
+        }
+    }
 }
 
 /// A small random number generator (splitmix64).
@@ -102,7 +121,11 @@ impl Rack {
     /// Makes the next change undoable.
     pub(super) fn remember(&mut self) {
         let moment = self.moment();
-        self.undo.push(moment);
+        self.remember_step(Step::Patch(moment));
+    }
+
+    pub(super) fn remember_step(&mut self, step: Step) {
+        self.undo.push(step);
         if self.undo.len() > UNDOS {
             self.undo.remove(0);
         }
@@ -111,14 +134,21 @@ impl Rack {
 
     pub(super) fn go_back(&mut self) {
         match self.undo.pop() {
-            Some(m) => {
+            Some(Step::Slider(spot, was)) => match self.swap_slider(&spot, &was) {
+                Some((now, shown)) => {
+                    self.redo.push(Step::Slider(spot, now));
+                    self.message = format!("{shown} again; {} more", self.undo.len());
+                }
+                None => self.go_back(), // it has gone
+            },
+            Some(Step::Patch(m)) => {
                 let now = self.moment();
-                self.redo.push(now);
+                self.redo.push(Step::Patch(now));
                 self.change(m, false);
                 let more = self.undo.len();
                 let back = self.forgive(&playing(&self.slots));
                 if back {
-                    self.judged_at = Some(Instant::now());
+                    self.news_until = Some(Instant::now() + SHOWN);
                 }
                 let done = if back { "no longer a no" } else { "undone" };
                 self.message = format!("{done}; {more} more");
@@ -129,9 +159,16 @@ impl Rack {
 
     pub(super) fn go_forward(&mut self) {
         match self.redo.pop() {
-            Some(m) => {
+            Some(Step::Slider(spot, was)) => match self.swap_slider(&spot, &was) {
+                Some((now, shown)) => {
+                    self.undo.push(Step::Slider(spot, now));
+                    self.message = format!("{shown} again");
+                }
+                None => self.go_forward(),
+            },
+            Some(Step::Patch(m)) => {
                 let now = self.moment();
-                self.undo.push(now);
+                self.undo.push(Step::Patch(now));
                 self.change(m, false);
                 self.message = "back again".into();
             }

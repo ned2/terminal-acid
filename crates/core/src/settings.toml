@@ -52,6 +52,8 @@ fps_kitty = { label = "Frame rate", range = [10, 120], step = 5, value = 60, uni
 fps_blocks = { label = "Frame rate", range = [10, 120], step = 5, value = 30, unit = "fps" }
 # How much of the music the timeline shows.
 timeline = { label = "Timeline", range = [10, 300], step = 10, value = 60, unit = "sec" }
+# Only the picture at the start. F11 switches it.
+full_screen = false
 
 # How long they take to go up and down once. Pulse is always one beat.
 [clocks]
@@ -71,5 +73,9 @@ minutes = 10
 keep = 48
 
 [start]
+# The name of a patch, or a list of components. Blank for the starting rack.
+patch = ""
+# none or rack
+sidebar = "none"
 # auto, kitty or blocks
 graphics = "auto"

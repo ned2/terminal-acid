@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use toml_edit::{Document, Item, TableLike};
+use toml_edit::{Document, Item, TableLike, TomlError};
 
 use crate::signals::{Link, Signal};
 use crate::slider::{MAX_PARAMS, Param};
@@ -19,14 +19,17 @@ pub fn file<T>(text: &str, read: impl FnOnce(&mut Fields) -> Read<T>) -> Read<T>
 
 /// The same, but it is up to `read` what to do about mistakes.
 pub fn parse<T>(text: &str, read: impl FnOnce(Fields) -> T) -> Read<T> {
-    let document = Document::parse(text).map_err(|e| {
-        let line = line_at(text, e.span().map_or(0, |s| s.start));
-        format!("line {line}: {}", e.message().replace('\n', ", "))
-    })?;
+    let document = Document::parse(text).map_err(|e| not_toml(text, &e))?;
     Ok(read(Fields::new(text, 1, document.as_table())))
 }
 
-fn line_at(text: &str, at: usize) -> usize {
+/// What to say about a file that isn't valid TOML.
+pub fn not_toml(text: &str, e: &TomlError) -> String {
+    let line = line_at(text, e.span().map_or(0, |s| s.start));
+    format!("line {line}: {}", e.message().replace('\n', ", "))
+}
+
+pub fn line_at(text: &str, at: usize) -> usize {
     1 + text.bytes().take(at).filter(|b| *b == b'\n').count()
 }
 
@@ -235,17 +238,21 @@ impl<'a> Fields<'a> {
         self.table(key, |f| slider(key, f, place))
     }
 
-    /// Every entry, whatever it is called, as a slider.
+    /// Every entry, whatever it is called, as a slider. For `amount`, which every
+    /// component has, its file only says what is different.
     fn sliders(&mut self) -> Read<Vec<Param>> {
         let mut params = Vec::new();
         for (name, item) in self.table.iter() {
+            if name == "amount"
+                && !item
+                    .as_table_like()
+                    .is_some_and(|t| t.contains_key("label"))
+            {
+                continue;
+            }
             let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
             if !name.chars().all(plain) || name.starts_with(|c: char| c.is_ascii_digit()) {
                 return Err(self.wrong(name, &format!("a shader can't use the name `{name}`")));
-            }
-            if name == "amount" {
-                let message = "every component has `amount` already, from settings.toml";
-                return Err(self.wrong(name, message));
             }
             let Some(table) = item.as_table_like() else {
                 let message = format!("`{name}` needs a label, range, step and value, in braces");
@@ -264,7 +271,7 @@ pub enum Entry<'a> {
     Table(Fields<'a>),
 }
 
-fn number(item: &Item) -> Option<f64> {
+pub fn number(item: &Item) -> Option<f64> {
     let whole = item.as_integer().map(|n| n as f64);
     item.as_float().or(whole).filter(|n| n.is_finite())
 }
@@ -304,6 +311,15 @@ fn slider(name: &str, f: &mut Fields, place: Place) -> Read<Param> {
         value,
         unit,
         follows,
+        shipped: (value, follows),
+    })
+}
+
+/// A file with nothing but sliders.
+pub fn sliders(text: &str) -> Read<Vec<Param>> {
+    file(text, |f| {
+        let table = f.get("sliders", "a table", Item::as_table_like)?;
+        Fields::new(f.text, f.line_of("sliders"), table).sliders()
     })
 }
 
@@ -352,13 +368,14 @@ impl Spec {
             let title = f.text("title")?.to_owned();
             let is_source = f.one_of("kind", &["source", "operator"])? == 0;
             f.text("about")?;
-            let params = match f.has("sliders") {
+            let mut params = match f.has("sliders") {
                 true => {
                     let table = f.get("sliders", "a table", Item::as_table_like)?;
                     Fields::new(f.text, f.line_of("sliders"), table).sliders()?
                 }
                 false => Vec::new(),
             };
+            params.retain(|p| p.name != "amount"); // that isn't the shader's
             if params.len() > MAX_PARAMS {
                 let message = format!("{} sliders; the most is {MAX_PARAMS}", params.len());
                 return Err(f.wrong("sliders", &message));
@@ -420,7 +437,6 @@ speed = { label = "Spin", range = [-4, 4], step = 1, value = 0 }
             ("[-4, 4]", "[4, -4]", 7, "low to high"),
             ("[-4, 4]", "[4]", 7, "two numbers"),
             ("\nspeed", "\nsp-eed", 7, "can't use the name"),
-            ("\nspeed", "\namount", 7, "already"),
             ("bass", "base", 6, "no signal called base, only pulse, bar"),
             ("bass = 0.5", "bass = 2.1", 6, "from -2 to 2"),
             ("bass", "slow", 6, "not two"),

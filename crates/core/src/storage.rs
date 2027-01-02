@@ -17,6 +17,9 @@ pub trait Storage {
     fn list(&self, folder: &str) -> Vec<String>;
 }
 
+/// Links can go round in a circle.
+const MOST_LINKS: usize = 8;
+
 /// A folder on disk, which is made when there is something to put in it.
 pub struct Folder(pub PathBuf);
 
@@ -51,10 +54,19 @@ impl Storage for Folder {
 }
 
 /// Writes the whole file or nothing, so a crash can't leave half of it.
+/// If it is a link, that stays, and what it links to changes.
 pub fn write(path: &Path, text: &str) -> io::Result<()> {
+    let mut path = path.to_owned();
+    for _ in 0..MOST_LINKS {
+        let Ok(to) = fs::read_link(&path) else { break };
+        path = path.parent().unwrap_or(Path::new("")).join(to);
+    }
     fs::create_dir_all(path.parent().expect("settings are in a folder"))?;
     let partial = path.with_extension(format!("{}.partial", std::process::id()));
     fs::write(&partial, text)?;
+    if let Ok(old) = fs::metadata(&path) {
+        fs::set_permissions(&partial, old.permissions())?;
+    }
     fs::rename(&partial, path)
 }
 
@@ -77,6 +89,15 @@ mod tests {
         assert!(files.exists("new/b.txt") && !files.exists("new/a.txt"));
         files.remove("new/b.txt").unwrap();
         assert!(files.list("new").is_empty() && files.read("new/b.txt").is_err());
+        #[cfg(unix)]
+        {
+            files.write("dotfiles/real.toml", "old").unwrap();
+            std::os::unix::fs::symlink("../dotfiles/real.toml", folder.join("new/link.toml"))
+                .unwrap();
+            files.write("new/link.toml", "new").unwrap();
+            assert_eq!(files.read("dotfiles/real.toml").unwrap(), "new");
+            assert!(folder.join("new/link.toml").is_symlink());
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -5,8 +5,9 @@ use crate::audio::Source;
 use crate::signals::Signal;
 use crate::slider::Param;
 use crate::spec::{Fields, Place, Read, file};
+use crate::yours::lay;
 
-const SHIPPED: &str = include_str!("settings.toml");
+pub const SHIPPED: &str = include_str!("settings.toml");
 
 /// What a trigger can do, in the order of its slider.
 pub const DOES: [&str; 5] = ["surprise", "mutate", "swap", "tweak", "preset"];
@@ -53,10 +54,16 @@ pub struct Settings {
     pub sweep_keep: usize,
     /// `None` for whatever suits the terminal.
     pub graphics: Option<Graphics>,
+    /// A patch or a list of components, or blank for the starting rack.
+    pub start_patch: String,
+    /// Whether the controls are open at the start.
+    pub start_open: bool,
+    /// Whether it starts with only the picture.
+    pub full_screen: bool,
 }
 
 /// How loud the sound is taken to be. It changes by a factor and not by a step.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Sensitivity {
     pub value: f32,
     min: f32,
@@ -77,6 +84,8 @@ impl Sensitivity {
 #[derive(Clone)]
 pub struct TriggerSettings {
     pub on: bool,
+    /// The same as it ships.
+    pub shipped_on: bool,
     /// What it does is always the first.
     pub params: [Param; 2],
 }
@@ -104,6 +113,43 @@ pub struct Pace {
 impl Settings {
     pub fn shipped() -> Self {
         Self::read(SHIPPED).expect("the settings that ship are valid")
+    }
+
+    /// Those that ship with yours over them, and what is wrong with yours. Fails if
+    /// one of the files isn't TOML, or if what ships has a mistake in it.
+    pub fn with_yours(shipped: &str, yours: &str) -> Read<(Self, Vec<String>)> {
+        let mut first = Self::read(shipped)?;
+        let laid = lay(shipped, yours, &|text| Self::read(text).map(drop))?;
+        let mut settings = Self::read(&laid.text)?;
+        for (now, shipped) in settings.params_mut().into_iter().zip(first.params_mut()) {
+            now.compare_to(shipped);
+        }
+        for (now, shipped) in settings.triggers.iter_mut().zip(&first.triggers) {
+            now.shipped_on = shipped.on;
+        }
+        Ok((settings, laid.mistakes))
+    }
+
+    /// Every slider, always in the same order.
+    fn params_mut(&mut self) -> Vec<&mut Param> {
+        let mut all = vec![
+            &mut self.amount,
+            &mut self.beat_threshold,
+            &mut self.auto,
+            &mut self.patch_fade,
+            &mut self.component_fade,
+            &mut self.hold,
+            &mut self.most_playing,
+            &mut self.longest_side,
+            &mut self.fps_kitty,
+            &mut self.fps_blocks,
+            &mut self.timeline,
+            &mut self.bar,
+            &mut self.wave,
+            &mut self.slow,
+        ];
+        all.extend(self.triggers.iter_mut().flat_map(|t| &mut t.params));
+        all
     }
 
     pub fn read(text: &str) -> Read<Self> {
@@ -141,14 +187,16 @@ impl Settings {
             let (most_playing, signals) = f.table("surprise", |f| {
                 Ok((set(f, "most_playing")?, f.signals("signals")?))
             })?;
-            let [longest_side, fps_kitty, fps_blocks, timeline] = f.table("screen", |f| {
-                Ok([
+            let (full_screen, screen) = f.table("screen", |f| {
+                let sliders = [
                     set(f, "longest_side")?,
                     set(f, "fps_kitty")?,
                     set(f, "fps_blocks")?,
                     set(f, "timeline")?,
-                ])
+                ];
+                Ok((f.flag("full_screen")?, sliders))
             })?;
+            let [longest_side, fps_kitty, fps_blocks, timeline] = screen;
             let [bar, wave, slow] = f.table("clocks", |f| {
                 Ok([set(f, "bar")?, set(f, "wave")?, set(f, "slow")?])
             })?;
@@ -162,10 +210,12 @@ impl Settings {
                 let minutes = f.number_in("minutes", (0.0, 10_000.0))? as f32;
                 Ok((minutes, f.number_in("keep", (1.0, 1000.0))? as usize))
             })?;
-            let graphics = f.table("start", |f| {
+            let (graphics, start_patch, start_open) = f.table("start", |f| {
                 let names = ["auto", "kitty", "blocks"];
                 let all = [None, Some(Graphics::Kitty), Some(Graphics::Blocks)];
-                Ok(all[f.one_of("graphics", &names)?])
+                let graphics = all[f.one_of("graphics", &names)?];
+                let open = f.one_of("sidebar", &["none", "rack"])? == 1;
+                Ok((graphics, f.text("patch")?.to_owned(), open))
             })?;
             Ok(Self {
                 amount,
@@ -190,6 +240,9 @@ impl Settings {
                 sweep_minutes,
                 sweep_keep,
                 graphics,
+                start_patch,
+                start_open,
+                full_screen,
             })
         })
     }
@@ -231,6 +284,7 @@ fn trigger(f: &mut Fields, other: &'static str) -> Read<TriggerSettings> {
     })?;
     Ok(TriggerSettings {
         on,
+        shipped_on: on,
         params: [does, f.slider(other, Place::Settings)?],
     })
 }
@@ -268,6 +322,27 @@ mod tests {
             assert!(error.starts_with(&format!("line {at}: ")), "{at}: {error}");
             assert!(error.contains(want), "{error}");
         }
+    }
+
+    #[test]
+    fn yours_go_over_what_ships() {
+        let yours = "change.patch_fade = 5\nsound.sensitivity = 2\ntriggers.hit = { on = false, does = \"swap\", rest = 99 }\n\n[start]\npatch = \"slow cube\"\nsidebar = \"settings\"\n";
+        let (s, mistakes) = Settings::with_yours(SHIPPED, yours).unwrap();
+        let fade = &s.patch_fade;
+        assert!(fade.default == 5.0 && fade.is_yours() && fade.shipped.0 == 3.0);
+        assert!(s.sensitivity.value == 2.0 && s.start_patch == "slow cube" && !s.start_open);
+        let [_, hit, beat] = &s.triggers;
+        assert!(!hit.on && hit.shipped_on && hit.params[0].value == 2.0);
+        assert_eq!(
+            (hit.params[1].value, beat.params[1].is_yours()),
+            (60.0, false)
+        );
+        assert_eq!(mistakes.len(), 2, "{mistakes:?}");
+        assert!(mistakes[0].starts_with("line 3: `rest` has to be from 1 to 60"));
+        assert!(mistakes[1].starts_with("line 7: `sidebar` has to be one of none, rack"));
+        let bad = "sound = 3\nclock.bar = 2\nconnect.first = 7\nsurprise.signals = []\nscreen.timeline.unit = \"h\"";
+        let (_, mistakes) = Settings::with_yours(SHIPPED, bad).unwrap();
+        assert_eq!(mistakes.len(), 5, "{mistakes:?}");
     }
 
     #[test]

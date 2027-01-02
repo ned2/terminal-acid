@@ -123,6 +123,15 @@ impl Screen {
         Ok(())
     }
 
+    /// Goes along with the settings. Returns whether this changed the size of the
+    /// picture.
+    pub fn set_up(&mut self, config: &Settings) -> bool {
+        self.fps = [config.fps_kitty.value, config.fps_blocks.value];
+        let changed = self.longest_side != config.longest_side.value;
+        self.longest_side = config.longest_side.value;
+        changed
+    }
+
     /// Returns whether this changed the size of the picture.
     pub fn set_sidebar(&mut self, width: u16) -> bool {
         let changed = width != self.sidebar;

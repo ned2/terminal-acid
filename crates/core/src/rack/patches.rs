@@ -5,13 +5,9 @@ use std::io;
 
 use super::evolve::Moment;
 use super::judge::playing;
-use super::{Knob, MAX_SLOTS, Menu, Rack, Slot};
+use super::{MAX_SLOTS, Menu, Rack, Slot};
 use crate::patch::{Part, Patch, Setting, began_as};
-use crate::slider::Param;
 use crate::storage::Storage;
-
-/// Auto mode always starts switched on, however it was left.
-const NOT_KEPT: &str = "auto";
 
 pub const MAX_NAME: usize = 30;
 
@@ -74,10 +70,6 @@ impl Store {
     /// ...and the one from before, once there is a new one.
     pub fn last_session(&self) -> &'static str {
         "state/last-session.toml"
-    }
-
-    fn settings(&self) -> &'static str {
-        "params.txt"
     }
 
     /// Where a sweep leaves the patches it found.
@@ -334,10 +326,17 @@ impl Rack {
     }
 
     /// Sets up the rack when the program starts: a saved patch, a list of
-    /// components, or by default the starting rack.
+    /// components, or by default what your settings say or the starting rack.
     pub fn start(&mut self, what: Option<&str>) -> Result<(), String> {
-        self.load_settings();
+        let usual = self.config.start_patch.clone();
         match what.filter(|w| !w.is_empty()) {
+            None if !usual.trim().is_empty() => {
+                if self.start(Some(&usual)).is_err() {
+                    self.slots.clear();
+                    self.starter();
+                    self.yours.miss(&usual);
+                }
+            }
             None => self.starter(),
             Some(what) => {
                 let store = self.store.as_ref().filter(|_| check_name(what).is_ok());
@@ -373,8 +372,7 @@ impl Rack {
         self.saved.as_ref().is_some_and(|s| *s != self.to_text())
     }
 
-    /// Keeps a safety copy of the rack, and the settings for next time, if they
-    /// have changed.
+    /// Keeps a safety copy of the rack, if it has changed.
     pub fn keep(&mut self) {
         self.changed = self.is_changed();
         let text = self.with_name();
@@ -385,7 +383,6 @@ impl Rack {
                 self.kept = text;
             }
         }
-        let result = result.and(self.keep_settings());
         // It tries again each time, but says so once.
         if let Err(e) = &result
             && !self.keep_failed
@@ -423,71 +420,6 @@ impl Rack {
     fn keep_soon(&mut self) {
         self.changed = self.is_changed();
         self.kept_at = None;
-    }
-
-    /// The sliders that aren't part of a patch.
-    fn load_settings(&mut self) {
-        let store = self.store.as_ref();
-        let text = store.map(|s| s.files.read(s.settings()));
-        let text = text.and_then(Result::ok).unwrap_or_default();
-        let settings = text.lines().filter_map(|l| {
-            let (name, value) = l.split_once('=')?;
-            let value: f32 = value.trim().parse().ok()?;
-            value.is_finite().then(|| (name.trim().to_owned(), value))
-        });
-        self.settings = settings.collect();
-        for Knob { param, .. } in &mut self.shared {
-            if param.name == NOT_KEPT {
-                continue;
-            }
-            if let Some(value) = self.settings.get(&param.name) {
-                param.set(*value);
-            }
-        }
-        for t in &mut self.triggers {
-            if let Some(on) = self.settings.get(&t.setting("on")) {
-                t.on = *on > 0.5;
-            }
-            for i in 0..t.knobs.len() {
-                let name = t.setting(&t.knobs[i].param.name);
-                if let Some(value) = self.settings.get(&name) {
-                    t.knobs[i].param.set(*value);
-                }
-            }
-        }
-    }
-
-    fn keep_settings(&mut self) -> io::Result<()> {
-        let mut settings = self.settings.clone();
-        let mut keep = |name: String, value: Option<f32>| match value {
-            Some(value) => settings.insert(name, value),
-            None => settings.remove(&name),
-        };
-        let changed = |param: &Param| {
-            let rounded = format!("{:.*}", param.decimals, param.value);
-            let value = rounded.parse().unwrap_or(param.value);
-            param.changed().then_some(value)
-        };
-        for Knob { param, .. } in &self.shared {
-            let value = changed(param).filter(|_| param.name != NOT_KEPT);
-            keep(param.name.clone(), value);
-        }
-        for (t, shipped) in self.triggers.iter().zip(&self.config.triggers) {
-            let on = (t.on != shipped.on).then_some(f32::from(u8::from(t.on)));
-            keep(t.setting("on"), on);
-            for Knob { param, .. } in &t.knobs {
-                keep(t.setting(&param.name), changed(param));
-            }
-        }
-        if settings != self.settings {
-            let lines = settings.iter().map(|(k, v)| format!("{k} = {v}\n"));
-            let text: String = lines.collect();
-            if let Some(store) = &self.store {
-                store.files.write(store.settings(), &text)?;
-            }
-            self.settings = settings;
-        }
-        Ok(())
     }
 
     pub(super) fn save(&mut self, name: &str) -> Result<(), String> {
@@ -851,36 +783,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_come_back_whatever_the_patch() {
-        let folder = Folder::new("settings");
-        let mut r = folder.rack(Some("orb"));
-        let first = r.beat_threshold();
-        r.set_patch_fade(1.25);
-        r.shared[super::super::AUTO].param.set(0.0); // not kept
-        r.keep();
-        let mut r = folder.rack(Some("cube"));
-        assert_eq!((r.beat_threshold(), r.patch_fade()), (first, 1.25));
-        let path = folder.0.join("params.txt");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "patch_fade = 1.25\n");
-        // Defaults aren't written down, and what it doesn't know is left alone.
-        fs::write(&path, "patch_fade = 2\nold.thing = 4\n").unwrap();
-        r.load_settings();
-        let default = r.shared[1].param.default;
-        r.switch_trigger(0);
-        r.triggers[1].knobs[1].param.set(4.0);
-        r.keep();
-        let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("drop_on = 0\nhit_rest = 4\n"), "{text}");
-        let again = folder.rack(None);
-        assert!(!again.triggers[0].on && again.triggers[1].knobs[1].param.value == 4.0);
-        r.switch_trigger(0);
-        r.triggers[1].knobs[1].param.set(10.0);
-        r.set_patch_fade(default);
-        r.keep();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "old.thing = 4\n");
-    }
-
-    #[test]
     fn every_start_is_the_same_and_the_last_session_is_in_the_list() {
         let folder = Folder::new("last");
         let title = |r: &Rack, i: usize| r.entries.get(i).map(|e| e.title().to_owned());
@@ -1071,7 +973,8 @@ mod tests {
         let mut again = folder.rack(None);
         press(&mut again, "l1"); // the last session
         assert_eq!(again.to_text(), r.to_text());
-        assert_eq!(again.triggers[1].knobs[1].param.value, 33.0);
+        // Settings don't come back by themselves.
+        assert_eq!(again.triggers[1].knobs[1].param.value, 10.0);
     }
 
     #[test]
@@ -1098,7 +1001,12 @@ mod tests {
         let bad = good.replacen(", value", " value", 1);
         let start = |spec: &str, what| {
             let mut r = Rack::fixed();
-            let mine = super::super::Component::new("mine".into(), source.into(), spec.into());
+            let mine = super::super::Component::new(
+                "mine".into(),
+                source.into(),
+                spec.into(),
+                &r.config.amount,
+            );
             r.components.push(mine);
             r.store = Some(Store::new(storage::Folder(folder.0.clone())));
             r.start(what).unwrap();

@@ -51,7 +51,7 @@ const QUIET: f32 = 0.02;
 
 pub struct Timeline {
     /// How much it shows.
-    seconds: f32,
+    pub seconds: f32,
     /// The loudest sound in it, which reaches its full height.
     loudest: f32,
 }

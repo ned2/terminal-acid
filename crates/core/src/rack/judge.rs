@@ -3,11 +3,12 @@
 
 use std::time::{Duration, Instant};
 
+use super::evolve::Step;
 use super::ideas::Wish;
 use super::patches::{Answer, to_text};
 use super::{Rack, Slot};
 
-const SHOWN: Duration = Duration::from_secs(3);
+pub const SHOWN: Duration = Duration::from_secs(3);
 
 /// A patch that you have said no to since the program started.
 pub struct Disliked {
@@ -28,7 +29,8 @@ impl Rack {
     /// that you have said nothing against. Undo takes both back.
     pub(super) fn dislike(&mut self, answer: Answer) {
         // If it has only just changed by itself, you mean the one before.
-        let before = self.undo.last().filter(|_| self.has_just_changed());
+        let before = self.undo.iter().rev().find_map(Step::patch);
+        let before = before.filter(|_| self.has_just_changed());
         let gone = before.is_some();
         let patch = playing(before.map_or(&self.slots, |m| &m.slots));
         if patch.is_empty() {
@@ -60,24 +62,25 @@ impl Rack {
             self.get_away(answer == Answer::Unpleasant);
         }
         self.message = message;
-        self.judged_at = Some(Instant::now());
+        self.news_until = Some(Instant::now() + SHOWN);
     }
 
     /// Shows a message, also while the controls are closed.
     pub fn tell(&mut self, message: &str) {
         self.message = message.into();
-        self.judged_at = Some(Instant::now());
+        self.news_until = Some(Instant::now() + SHOWN);
     }
 
     /// What came of your answer, for a moment. While the controls are closed,
     /// nothing else would show that it was heard.
     pub fn news(&self) -> Option<&str> {
-        let new = self.judged_at.is_some_and(|t| t.elapsed() < SHOWN);
+        let new = self.news_until.is_some_and(|t| Instant::now() < t);
         (new && !self.message.is_empty()).then_some(&self.message)
     }
 
     fn get_away(&mut self, quickly: bool) {
-        let fine = self.undo.iter().rev().find(|m| {
+        let mut before = self.undo.iter().rev().filter_map(Step::patch);
+        let fine = before.find(|m| {
             let patch = playing(&m.slots);
             !patch.is_empty() && self.disliked.iter().all(|d| d.patch != patch)
         });

@@ -89,6 +89,14 @@ impl Ideas {
         }
     }
 
+    /// Drops everything, as what it was made from is no longer the same.
+    pub(super) fn start_over(&mut self) {
+        self.ready.clear();
+        self.trying = None;
+        self.duds = [0; 4];
+        self.changed = Instant::now();
+    }
+
     /// Drops the ideas that no longer fit. Returns whether the patch has changed.
     fn check(&mut self, basis: [String; 4]) -> bool {
         let changed = self.basis[Wish::Mutate as usize] != basis[Wish::Mutate as usize];

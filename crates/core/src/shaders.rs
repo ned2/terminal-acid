@@ -7,6 +7,7 @@ use std::time::Duration;
 /// Fixed when the program is built. If the source folder is later moved or
 /// deleted, the built-in copies keep working without reloads.
 pub const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/shaders");
+pub const SETTINGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/settings.toml");
 pub const INTERVAL: Duration = Duration::from_millis(100);
 
 /// Some editors replace the file or empty it before writing, so a missing or

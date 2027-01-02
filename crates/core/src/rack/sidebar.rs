@@ -1,9 +1,8 @@
 //! Draws the rack's sidebar and handles the mouse in it.
 
-use super::auto::MODES;
+use super::defaults::names;
 use super::{AUTO, Entry, Kind, Knob, Menu, Rack, THRESHOLD};
 use crate::input::{Mouse, MouseButton};
-use crate::settings::DOES;
 use crate::timeline::{MARKS, Mark};
 
 pub const WIDTH: u16 = 48;
@@ -211,22 +210,18 @@ impl Rack {
             }
             Row::Global => format!("{TEAL} ── {:<w$}", "Global", w = W - 4),
             Row::Knob(i) if self.shared_at(i).is_some() => {
-                let (names, tag): (&[&str], _) = match self.shared_at(i) {
-                    Some(THRESHOLD) if self.beat_light => (&[], (BRIGHT, "●")),
-                    Some(THRESHOLD) => (&[], (DIM, "·")),
-                    Some(AUTO) => (&MODES, (DIM, "")),
-                    _ => (&[], (DIM, self.knob_at(i).param.unit.as_str())),
+                let tag = match self.shared_at(i) {
+                    Some(THRESHOLD) if self.beat_light => (BRIGHT, "●"),
+                    Some(THRESHOLD) => (DIM, "·"),
+                    _ => (DIM, self.knob_at(i).param.unit.as_str()),
                 };
-                let knob = self.knob_at(i);
+                let (knob, names) = (self.knob_at(i), names(&self.spot(i)));
                 draw_knob(knob, i == self.knob, LABEL + WIDER, names, Some(tag))
             }
             Row::Knob(i) if self.trigger.is_some() => {
                 let k = self.knob_at(i);
-                let names: &[&str] = match k.param.name.as_str() {
-                    "does" => &DOES,
-                    _ => &[],
-                };
                 let unit = Some((DIM, k.param.unit.as_str()));
+                let names = names(&self.spot(i));
                 draw_knob(k, i == self.knob, LABEL, names, unit)
             }
             Row::Knob(i) => draw_knob(self.knob_at(i), i == self.knob, LABEL, &[], None),
@@ -330,15 +325,28 @@ impl Rack {
         format!("{style} {mark} {number} {:<w$.w$}{BASE}", c.title)
     }
 
-    /// The line at the bottom, in its colours.
+    /// The line at the bottom, in its colours. If the slider isn't at its default and
+    /// there is room, it says how to make it that.
     fn info(&self) -> Vec<(&'static str, String)> {
+        const KEEP: &str = "  D: keep";
+        let mut line = self.about_selected();
+        let taken: usize = line.iter().map(|(_, text)| text.chars().count()).sum();
+        let free = self.message.is_empty() && !self.choosing() && self.picking.is_none();
+        let fits = taken + KEEP.len() < WIDTH as usize;
+        if free && fits && !self.knob_at(self.knob).is_as_it_came() {
+            line.push((DIM, KEEP.into()));
+        }
+        line
+    }
+
+    fn about_selected(&self) -> Vec<(&'static str, String)> {
         let plain = |text: &str| vec![(PLAIN, text.to_owned())];
         if !self.message.is_empty() || self.choosing() {
             return plain(&self.message);
         }
         let k = self.knob_at(self.knob);
         match self.shared_at(self.knob) {
-            Some(THRESHOLD) => return plain("higher: fewer beats. Shared by everything"),
+            Some(THRESHOLD) => return plain("higher: fewer beats, for everything"),
             Some(AUTO) => return plain("changes the patch by itself. Key: A"),
             Some(_) => return plain("for g, m, undo and loading. 0: at once"),
             None => {}
@@ -357,7 +365,7 @@ impl Rack {
                 return plain("locked: g and m leave this one alone");
             }
             return vec![
-                (VIOLET, "c: follow a clock   ".into()),
+                (VIOLET, "c: follow a clock  ".into()),
                 (ORANGE, "v: follow a signal".into()),
             ];
         }
@@ -447,6 +455,7 @@ impl Rack {
                     _ => None,
                 };
                 self.picking = None;
+                self.zero = None;
                 self.message.clear();
                 match mouse {
                     Mouse::Down(MouseButton::Left) if let Some(kind) = follows => {
@@ -616,6 +625,13 @@ fn draw_knob(
         })
         .collect();
     let (mark, style) = if selected { (">", BRIGHT) } else { (" ", "") };
+    // The default is one of yours.
+    let name = if p.is_yours() {
+        let short: String = p.label.chars().take(label - 2).collect();
+        format!("{short} •")
+    } else {
+        p.label.clone()
+    };
     let value_style = if p.changed() { BRIGHT } else { "" };
     let end = LABEL + TAGS - label;
     let value = match names.get(k.live as usize) {
@@ -632,10 +648,7 @@ fn draw_knob(
             format!("{value_style}{value:>6.6} {BASE}{tags}")
         }
     };
-    format!(
-        "{style} {mark} {:<label$.label$}{BASE}{track}{BASE}{value} ",
-        p.label,
-    )
+    format!("{style} {mark} {name:<label$.label$}{BASE}{track}{BASE}{value} ",)
 }
 
 #[cfg(test)]

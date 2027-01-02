@@ -45,7 +45,7 @@ impl Trigger {
     pub fn all(config: &Settings) -> [Self; 3] {
         std::array::from_fn(|i| {
             let (name, hears) = TRIGGERS[i];
-            let TriggerSettings { on, params } = config.triggers[i].clone();
+            let TriggerSettings { on, params, .. } = config.triggers[i].clone();
             Self {
                 name,
                 hears,
@@ -64,9 +64,11 @@ impl Trigger {
         Wish::ALL[self.knobs[0].param.value as usize]
     }
 
-    /// What its settings are kept under.
-    pub fn setting(&self, name: &str) -> String {
-        format!("{}_{name}", self.name.to_lowercase())
+    /// Where a setting of it is in your file.
+    pub fn setting(&self, name: &str) -> Vec<String> {
+        ["triggers", &self.name.to_lowercase(), name]
+            .map(str::to_owned)
+            .into()
     }
 }
 

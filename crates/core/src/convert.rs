@@ -1,5 +1,5 @@
-//! Turns the patches of older versions, which were `.txt` files of another kind,
-//! into TOML. Nothing is deleted: the old files move to a folder of their own.
+//! Turns the patches and settings of older versions, which were `.txt` files of
+//! another kind, into TOML. Nothing is deleted: the old files move to a folder of their own.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -7,11 +7,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::patch::{Part, Patch, Setting, began_as};
+use crate::patch::{Part, Patch, Setting, began_as, tidy};
+use crate::settings::DOES;
 use crate::signals::Signal;
 use crate::slider::Param;
 use crate::spec::by_component;
 use crate::storage::write;
+use crate::yours::{Mine, keep};
 
 /// The sliders as they were in the last version that wrote the old files, as the
 /// strength of a connection was a share of their range.
@@ -31,6 +33,14 @@ pub fn run(folder: &Path) -> Vec<String> {
     let sliders = by_component(SLIDERS).expect("a test reads it");
     let (mut done, mut news) = (0, Vec::new());
     for old in waiting(folder) {
+        if matches!(old.kind, Kind::Settings) {
+            match old.convert_settings(folder, &attic) {
+                Ok(true) => news.push("your settings are in settings.toml now".into()),
+                Ok(false) => {}
+                Err(e) => news.push(format!("could not convert params.txt: {e}")),
+            }
+            continue;
+        }
         match old.convert(folder, &attic, &sliders) {
             Ok(converted) => done += usize::from(converted),
             Err(e) => news.push(format!("could not convert {}: {e}", old.file.display())),
@@ -56,6 +66,8 @@ enum Kind {
     Named(String),
     Numbered(usize),
     LastRack,
+    /// What wasn't part of a patch.
+    Settings,
     /// Nothing reads these any more.
     Useless,
 }
@@ -81,6 +93,11 @@ fn waiting(folder: &Path) -> Vec<Old> {
             let file = folder.join(name);
             all.extend(file.exists().then_some(Old { file, kind }));
         }
+    }
+    let (old, new) = (folder.join("params.txt"), folder.join("settings.toml"));
+    if old.exists() && !new.exists() {
+        let (file, kind) = (old, Kind::Settings);
+        all.push(Old { file, kind });
     }
     all
 }
@@ -135,6 +152,17 @@ impl Old {
         Ok(true)
     }
 
+    /// Returns whether there was anything in it that still means something.
+    fn convert_settings(&self, folder: &Path, attic: &Path) -> io::Result<bool> {
+        let text = keep("", &settings(&fs::read_to_string(&self.file)?));
+        let text = text.map_err(io::Error::other)?;
+        if !text.is_empty() {
+            write(&folder.join("settings.toml"), &text)?;
+        }
+        put_away(&self.file, folder, attic)?;
+        Ok(!text.is_empty())
+    }
+
     /// Where the new one goes, or `None` if it is there already, because this was
     /// interrupted.
     fn free(&self, text: &str, folder: &Path) -> Option<PathBuf> {
@@ -163,7 +191,9 @@ impl Old {
                 let last = all.filter_map(|(_, n, _)| n).max().unwrap_or(*number);
                 Some(beside.join(format!("{:04}.toml", last + 1)))
             }
-            Kind::LastRack | Kind::Useless => Some(folder.join("state/session.toml")),
+            Kind::LastRack | Kind::Settings | Kind::Useless => {
+                Some(folder.join("state/session.toml"))
+            }
         }
     }
 }
@@ -214,6 +244,41 @@ fn read(text: &str, sliders: &BTreeMap<String, Vec<Param>>) -> Vec<Part> {
         }
     }
     parts
+}
+
+/// The old settings. They were lines such as `hit_rest = 4`, and only there if they
+/// weren't at their default.
+fn settings(text: &str) -> Vec<Mine> {
+    let all = text.lines().filter_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        let value: f32 = value.trim().parse().ok()?;
+        let name = name.trim();
+        let path = match name {
+            "beat_threshold" => vec!["sound", name],
+            "patch_fade" => vec!["change", name],
+            _ => {
+                let (trigger, setting) = name.split_once('_')?;
+                let known = match trigger {
+                    "drop" => ["on", "does", "break"],
+                    "hit" | "beat" => ["on", "does", "rest"],
+                    _ => return None,
+                };
+                known.contains(&setting).then_some(())?;
+                vec!["triggers", trigger, setting]
+            }
+        };
+        let value = match path.last() {
+            Some(&"on") => (value > 0.5).to_string(),
+            Some(&"does") => format!("\"{}\"", DOES.get(value as usize)?),
+            _ => value.is_finite().then(|| tidy(value.into()).to_string())?,
+        };
+        Some(Mine {
+            path: path.into_iter().map(str::to_owned).collect(),
+            value: Some(value),
+            follows: None,
+        })
+    });
+    all.collect()
 }
 
 /// What every component has, which isn't on the list.
@@ -277,6 +342,7 @@ fn date(mut day: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{SHIPPED, Settings};
 
     /// A folder that is deleted afterwards.
     struct Folder(PathBuf);
@@ -358,7 +424,7 @@ amount = 1
         ]);
         let news = run(&folder.0);
         assert!(
-            news.len() == 1 && news[0].starts_with("5 patches are TOML now"),
+            news.len() == 2 && news[1].starts_with("5 patches are TOML now"),
             "{news:?}"
         );
         let new = folder.read("patches/my cube.toml");
@@ -377,14 +443,38 @@ amount = 1
             ("gallery/0007.txt", CUBE),
             ("last-rack.txt", &last),
             ("previous-rack.txt", CUBE),
+            ("params.txt", "patch_fade = 2\n"),
         ] {
             assert_eq!(folder.read(&format!("{attic}/{file}")), was);
             assert!(!folder.0.join(file).exists());
         }
-        // What isn't a patch stays, and so do the settings.
+        // What isn't a patch stays.
         assert_eq!(folder.read("patches/notes.txt"), "not a patch");
-        assert_eq!(folder.read("params.txt"), "patch_fade = 2\n");
+        assert_eq!(folder.read("settings.toml"), "[change]\npatch_fade = 2\n");
         assert!(run(&folder.0).is_empty());
+    }
+
+    #[test]
+    fn settings_that_still_mean_something_are_kept() {
+        let folder = Folder::new("settings");
+        let old = "auto_every = 5\nmatrix.drift = 0.4\nbeat_does = 2\nbeat_rest = 20\n\
+                   drop_on = 0\nhit_gone = 1\nbeat_threshold = 0.14\nhit_does = 99\n";
+        folder.put(&[("params.txt", old)]);
+        assert_eq!(run(&folder.0), ["your settings are in settings.toml now"]);
+        let text = folder.read("settings.toml");
+        let (s, mistakes) = Settings::with_yours(SHIPPED, &text).unwrap();
+        assert!(mistakes.is_empty(), "{mistakes:?}");
+        let [drop, hit, beat] = &s.triggers;
+        assert!(!drop.on && hit.on && !hit.params[0].is_yours());
+        assert_eq!((beat.params[0].value, beat.params[1].value), (2.0, 20.0));
+        assert_eq!(s.beat_threshold.value, 0.14);
+        // Yours isn't replaced, and a file with nothing of use makes none.
+        folder.put(&[("params.txt", "patch_fade = 1\n")]);
+        assert!(run(&folder.0).is_empty() && folder.read("settings.toml") == text);
+        fs::remove_file(folder.0.join("settings.toml")).unwrap();
+        folder.put(&[("params.txt", "auto_every = 5\n")]);
+        assert!(run(&folder.0).is_empty() && !folder.0.join("params.txt").exists());
+        assert!(!folder.0.join("settings.toml").exists());
     }
 
     #[test]

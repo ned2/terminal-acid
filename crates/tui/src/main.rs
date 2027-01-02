@@ -61,7 +61,11 @@ Keys: shift with an arrow  select a component    space  bring it in or out
       F11  full screen: only the picture, until F11 or esc
 
 Edits in crates/core/src/shaders show up as soon as you save. A new .wgsl file
-in its components folder, with a .toml file beside it, becomes a new component.";
+in its components folder, with a .toml file beside it, becomes a new component.
+
+Every start is the same, unless you save something: s saves a patch, and D in the
+controls makes a slider's value your default. Your files are in
+~/.config/terminal-acid, and edits to them show up at once too.";
 
 struct Options {
     /// What to use instead of what the settings say.
@@ -144,14 +148,18 @@ fn main() -> Result<()> {
         }
     }
     let mut rack = Rack::load(folder.map(Folder));
+    // Once the program closes, this is still in the terminal.
+    let warn = |rack: &Rack| rack.mistakes().iter().for_each(|m| eprintln!("{m}"));
     if let Some(minutes) = options.sweep {
+        warn(&rack);
         let mut renderer = Renderer::new(16, 16)?;
         let minutes = minutes.unwrap_or(rack.config.sweep_minutes);
         let time = Duration::from_secs_f32(minutes * 60.0);
         return sweep(&mut rack, &mut renderer, time);
     }
-    rack.start(options.patch.as_deref())
-        .map_err(anyhow::Error::msg)?;
+    let started = rack.start(options.patch.as_deref());
+    warn(&rack);
+    started.map_err(anyhow::Error::msg)?;
     if options.gallery {
         rack.open_gallery().map_err(anyhow::Error::msg)?;
     }
@@ -197,7 +205,8 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     let mut renderer = Renderer::new(16, 16)?;
     let mut capture = Capture::start(options.source.unwrap_or(rack.config.input));
     let mut analyser = Analyser::new();
-    analyser.gain = rack.config.sensitivity.value;
+    let mut usual_gain = rack.config.sensitivity.value;
+    analyser.gain = usual_gain;
     if let Some(path) = &options.mark {
         let notes = Notes::open(path).with_context(|| format!("could not write {path}"))?;
         analyser.beats.notes = Some(notes);
@@ -210,7 +219,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             .unwrap_or_else(screen::detect),
         &rack.config,
     )?;
-    let mut view = View::default();
+    let mut view = View::new(&rack.config, screen.room());
     // It is written all the time, so that the timeline is full when you open it. With as
     // much as it can ever show, a longer one is full at once too.
     let seconds = &rack.config.timeline;
@@ -319,6 +328,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         view.settle(rack, screen.room());
         resized |= screen.set_sidebar(view.sidebar());
         resized |= screen.check_graphics();
+        resized |= screen.set_up(&rack.config);
         if resized {
             let (w, h) = screen.picture_size();
             renderer.resize(w, h);
@@ -328,6 +338,13 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         let time = (now - start).as_secs_f32();
         let uniforms = Uniforms::new(size, time, dt, levels, analyser.scroll);
         rack.poll(&mut renderer);
+        // You may have edited your settings. What you have changed since stays.
+        let gain = rack.config.sensitivity.value;
+        if analyser.gain == usual_gain {
+            analyser.gain = gain;
+        }
+        usual_gain = gain;
+        timeline.seconds = rack.config.timeline.value;
         // In this order, a change on a beat is in the very next picture.
         rack.run_auto(&levels, dt);
         rack.grant();

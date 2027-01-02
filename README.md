@@ -26,6 +26,9 @@ It always opens with the same rack. To start with something else, use `--patch` 
 the name of a patch or a list of components, such as
 `--patch cube,kaleidoscope,trails`. `--help` lists the other options.
 
+Nothing else carries over by itself either: how you have set the sliders and the triggers
+is gone when you quit, unless you [save it](#your-own-defaults).
+
 What you had last time is in the list of patches (`l`) as `(last session)`, in case you
 didn't save it.
 
@@ -62,8 +65,9 @@ bass, and a clock that goes on steadily, such as a slow wave, or both at once.
 | `A` | auto mode: let the music change the patch, or not |
 | `k` | lock a component, so that `g` and `m` leave it alone |
 | `u` `U` | undo, redo |
-| `0` | reset a slider |
-| `r` | reset every slider of the selected component |
+| `0` | put a slider at your default, and pressed again, as it ships |
+| `r` | put every slider of the selected component at your defaults |
+| `D` `R` | make how the slider is set your default, or all of the component's |
 | `c` `v` | choose a clock (`c`) or a signal (`v`) for a slider to follow |
 | `C` `V` | stop following the clock or the signal |
 | `<` `>` | follow the clock less or more; below zero it pushes the other way |
@@ -141,11 +145,58 @@ name in the controls: `▼` Drop, `▲` Hit and `■` Beat.
   there are two a second.
 
 There is a faint line every ten seconds. The timeline needs Kitty graphics, so it isn't
-there inside tmux or over SSH. How many seconds it shows is `timeline` in
-`crates/core/src/settings.toml`.
+there inside tmux or over SSH. How many seconds it shows is `timeline` under `[screen]`
+in the settings.
 
-Press `?` for the rest. Settings and patches are kept in
-`~/.config/terminal-acid/`. A patch is a TOML file, which you can edit:
+Press `?` for the rest.
+
+## Your own defaults
+
+`D` makes how the selected slider is set, and what it follows, your default. From then on
+it starts like that, and surprises begin there too. This works for the triggers and the
+Global sliders as well. A `•` after a name means that your default isn't the one that
+ships. To go back to that one, press `0` twice and then `D`.
+
+Your files are in `~/.config/terminal-acid/`, and you can edit them too. They only say
+what is different from what ships, and edits show up as soon as you save. What you have
+moved in the meantime stays where it is.
+
+`components/cube.toml` is about the sliders of the Cube:
+
+```toml
+[sliders]
+size = 0.3
+speed = { value = 1, range = [0, 2], follows = { bass = 0.5 } }
+```
+
+A plain number is the value. `follows` is how much a signal or a clock adds at its
+highest, and `range` is how far you, surprises and mutations can go. There are also `step`
+and `label`. Patches that you have saved don't change, even if they go outside your range.
+
+`settings.toml` is for everything that isn't part of a patch:
+
+```toml
+change.patch_fade = 5
+
+[triggers.beat]
+does = "swap"
+rest = 20
+
+[start]
+patch = "slow cube"
+sidebar = "rack"
+```
+
+All the settings are in
+[`crates/core/src/settings.toml`](crates/core/src/settings.toml). The sliders of each
+component are in `crates/core/src/shaders/components/`. What is under `[start]`, the
+`input` and `full_screen` only count at the start.
+
+A mistake in a file only costs the entry that it is in, and the program says where it is.
+
+## Patches
+
+Patches are in `patches/`, in the same folder. They are TOML files as well:
 
 ```toml
 [[component]]
@@ -161,7 +212,7 @@ size = { value = 0.7, follows = { wave = 0.57, beat = 0.38 }, within = [0.1, 2] 
 The components are in the order that they are drawn in. Those that are out are only
 there if you have tuned them, for when you bring them in.
 
-Patches from older versions are converted at the first start. The old files are then in
+Patches and settings from older versions are converted at the first start. The old files are then in
 `before-toml/`, in the same folder.
 
 ## The gallery
@@ -196,7 +247,8 @@ show up as soon as you save, and new ones are picked up while the program runs.
 `crates/core/src/shaders/common.wgsl` explains how a component works, and Twist is a short example.
 
 The settings that aren't part of a patch, such as how the triggers begin, are in
-`crates/core/src/settings.toml`. Those take a new build.
+`crates/core/src/settings.toml`. To change one only for yourself, see
+[Your own defaults](#your-own-defaults).
 
 Any component can draw the symbols of the Glyphs source with `glyph()`. They come
 from the [Noto fonts](https://fonts.google.com/noto), and `tools/glyphs.py` picks

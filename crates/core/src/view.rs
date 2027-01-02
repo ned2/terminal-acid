@@ -4,6 +4,7 @@
 use crate::help::{self, Panel};
 use crate::input::{KeyCode, KeyEvent};
 use crate::rack::{Rack, WIDTH};
+use crate::settings::Settings;
 
 /// The least that is left for the picture beside the controls.
 const LEAST: u16 = 20;
@@ -46,6 +47,18 @@ pub struct View {
 }
 
 impl View {
+    /// What to begin with. Leaving full screen then brings the controls.
+    pub fn new(config: &Settings, room: Room) -> Self {
+        let mut view = Self::default();
+        if config.start_open {
+            view.switch_controls(room);
+        }
+        if config.full_screen {
+            view.switch_full(room);
+        }
+        view
+    }
+
     pub fn controls(&self) -> bool {
         self.open
     }
