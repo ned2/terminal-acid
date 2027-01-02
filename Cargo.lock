@@ -1192,6 +1192,7 @@ dependencies = [
  "crossterm",
  "libpulse-binding",
  "libpulse-simple-binding",
+ "naga",
  "png",
  "pollster",
  "realfft",

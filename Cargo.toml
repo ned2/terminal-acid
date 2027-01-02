@@ -21,6 +21,10 @@ signal-hook = "0.4.7"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 wgpu = "31.0.1"
 
+# The same version as in wgpu, to check that the shaders would work in browsers.
+[dev-dependencies]
+naga = { version = "31.0.1", features = ["glsl-out", "wgsl-in"] }
+
 # Keep our own code quick in debug builds, and dependencies fully optimised.
 [profile.dev]
 opt-level = 1

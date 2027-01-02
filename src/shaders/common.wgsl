@@ -63,6 +63,9 @@ struct Uniforms {
     clock: f32,
     drop: f32,   // 1 when the music drops, then decays slowly
     drops: f32,  // how many drops so far
+    unused1: f32,
+    unused2: f32,
+    unused3: f32,
 };
 
 struct Me {
@@ -78,12 +81,14 @@ struct Me {
     unused2: f32,
 };
 
+// Browsers without WebGPU have only uniforms. Those come in fours, so read these two
+// with wave() and spectrum().
 @group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var<storage, read> samples: array<f32, WAVE>;
+@group(0) @binding(1) var<uniform> samples: array<vec4f, WAVE / 4>;
 @group(0) @binding(2) var previous: texture_2d<f32>;
 @group(0) @binding(3) var smp: sampler;
 @group(0) @binding(4) var<uniform> params: Params;
-@group(0) @binding(5) var<storage, read> bands: array<f32, BANDS * HISTORY>;
+@group(0) @binding(5) var<uniform> bands: array<vec4f, BANDS * HISTORY / 4>;
 @group(0) @binding(6) var underneath: texture_2d<f32>;
 @group(0) @binding(7) var<uniform> me: Me;
 @group(0) @binding(8) var glyph_sheet: texture_2d<f32>;
@@ -258,11 +263,19 @@ fn glyph(which: i32, at: vec2f) -> f32 {
     return textureSampleLevel(glyph_sheet, smp, uv, 0.0).r - 0.5 + length(at - inside);
 }
 
+fn sample_at(i: i32) -> f32 {
+    return samples[i / 4][i % 4];
+}
+
+fn band_at(i: i32) -> f32 {
+    return bands[i / 4][i % 4];
+}
+
 // The waveform, x from 0 to 1. Roughly -1 to 1.
 fn wave(x: f32) -> f32 {
     let f = clamp(x, 0.0, 1.0) * f32(WAVE - 1);
     let i = i32(f);
-    return mix(samples[i], samples[min(i + 1, WAVE - 1)], fract(f));
+    return mix(sample_at(i), sample_at(min(i + 1, WAVE - 1)), fract(f));
 }
 
 // The wave wrapped round a circle, crossfaded so that the ends meet.
@@ -278,7 +291,8 @@ fn spectrum(x: f32, row: i32) -> f32 {
     let f = clamp(x, 0.0, 1.0) * f32(BANDS - 1);
     let i = i32(f);
     let start = clamp(row, 0, HISTORY - 1) * BANDS;
-    return mix(bands[start + i], bands[start + min(i + 1, BANDS - 1)], smoothstep(0.0, 1.0, fract(f)));
+    let next = start + min(i + 1, BANDS - 1);
+    return mix(band_at(start + i), band_at(next), smoothstep(0.0, 1.0, fract(f)));
 }
 
 // How loud a pitch was so many seconds ago, up to about 2.8, without steps. With a

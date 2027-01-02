@@ -72,7 +72,7 @@ pub struct Uniforms {
     pub clock: f32,
     pub drop: f32,
     pub drops: f32,
-    unused: f32,
+    unused: [f32; 3],
 }
 
 impl Uniforms {
@@ -90,7 +90,7 @@ impl Uniforms {
             clock: l.clock,
             drop: l.drop,
             drops: l.drops,
-            unused: 0.0,
+            unused: [0.0; 3],
         }
     }
 }
@@ -136,10 +136,10 @@ impl Renderer {
 
         let make_buffer = |size, usage| make_buffer(&device, size, usage);
         let uniforms = make_buffer(size_of::<Uniforms>(), wgpu::BufferUsages::UNIFORM);
-        let wave = make_buffer(WAVE_POINTS * 4, wgpu::BufferUsages::STORAGE);
+        let wave = make_buffer(WAVE_POINTS * 4, wgpu::BufferUsages::UNIFORM);
         let spectrum = make_buffer(
             SPECTRUM_BANDS * SPECTRUM_HISTORY * 4,
-            wgpu::BufferUsages::STORAGE,
+            wgpu::BufferUsages::UNIFORM,
         );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::MirrorRepeat,
@@ -247,20 +247,14 @@ fn make_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     };
     let entries = [
         entry(0, buffer(wgpu::BufferBindingType::Uniform)),
-        entry(
-            1,
-            buffer(wgpu::BufferBindingType::Storage { read_only: true }),
-        ),
+        entry(1, buffer(wgpu::BufferBindingType::Uniform)),
         entry(2, texture),
         entry(
             3,
             wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         ),
         entry(4, buffer(wgpu::BufferBindingType::Uniform)),
-        entry(
-            5,
-            buffer(wgpu::BufferBindingType::Storage { read_only: true }),
-        ),
+        entry(5, buffer(wgpu::BufferBindingType::Uniform)),
         entry(6, texture),
         entry(7, buffer(wgpu::BufferBindingType::Uniform)),
         entry(8, texture),
@@ -309,7 +303,7 @@ fn load_glyphs(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<wgpu::Textu
 fn make_buffer(device: &wgpu::Device, size: usize, usage: wgpu::BufferUsages) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: size as u64,
+        size: size.next_multiple_of(16) as u64, // as WebGL2 wants it
         usage: usage | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -384,6 +378,12 @@ fn clear<'a>(
     })
 }
 
+/// Rounds the sliders up to 16 bytes, which WebGL2 needs. It adds no line, as errors
+/// are found by their line.
+fn rounded(source: &str) -> String {
+    source.replacen("struct Params {", "struct Params { @align(16)", 1)
+}
+
 /// Compiles one of the passes in common.wgsl, along with a component.
 fn compile(
     device: &wgpu::Device,
@@ -395,7 +395,7 @@ fn compile(
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("component"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: wgpu::ShaderSource::Wgsl(rounded(source).into()),
     });
     let info = pollster::block_on(shader.get_compilation_info());
     if let Some(m) = info
@@ -503,6 +503,63 @@ impl Targets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Browsers without WebGPU can only draw what WebGL2 can.
+    #[test]
+    fn components_fit_webgl2() {
+        use naga::{AddressSpace, ShaderStage, back::glsl, valid};
+        let folder = std::path::Path::new(crate::shaders::FOLDER).join("components");
+        let components = crate::shaders::read_all(&folder);
+        assert!(components.len() > 20);
+        for (name, ..) in components {
+            let source = rounded(&crate::rack::whole(&name));
+            let module = naga::front::wgsl::parse_str(&source).unwrap();
+            let all = valid::Capabilities::empty();
+            let info = valid::Validator::new(valid::ValidationFlags::all(), all)
+                .validate(&module)
+                .unwrap();
+            for (_, global) in module.global_variables.iter() {
+                let what = format!("{name}: {:?}", global.name);
+                assert!(
+                    !matches!(global.space, AddressSpace::Storage { .. }),
+                    "{what}"
+                );
+                if global.space == AddressSpace::Uniform {
+                    let size = module.types[global.ty].inner.size(module.to_ctx());
+                    assert!(
+                        size.is_multiple_of(16) && size <= 16384,
+                        "{what} has {size} bytes"
+                    );
+                }
+            }
+            let options = glsl::Options {
+                version: glsl::Version::Embedded {
+                    version: 300,
+                    is_webgl: true,
+                },
+                ..Default::default()
+            };
+            for entry in &module.entry_points {
+                assert_ne!(entry.stage, ShaderStage::Compute);
+                let pipeline = glsl::PipelineOptions {
+                    shader_stage: entry.stage,
+                    entry_point: entry.name.clone(),
+                    multiview: None,
+                };
+                let mut out = String::new();
+                glsl::Writer::new(
+                    &mut out,
+                    &module,
+                    &info,
+                    &options,
+                    &pipeline,
+                    Default::default(),
+                )
+                .and_then(|mut w| w.write())
+                .unwrap_or_else(|e| panic!("{name} {}: {e}", entry.name));
+            }
+        }
+    }
 
     #[test]
     fn trails_survive_a_resize() {
