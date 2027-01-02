@@ -57,7 +57,7 @@ const GROUPS: [Group; 7] = [
     (
         "Screen",
         &[
-            ("e t", "controls, timeline"),
+            ("e t", "controls, timeline views"),
             ("?", "this list"),
             ("F11", "only the picture"),
             ("q", "quit"),

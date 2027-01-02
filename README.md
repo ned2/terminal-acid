@@ -33,7 +33,7 @@ didn't save it.
 |---|---|
 | `?` | show or hide the list of keys |
 | `e` | open or close the controls |
-| `t` | show or hide the timeline (needs Kitty graphics) |
+| `t` | the timeline: the waveform, then the spectrogram, then off (needs Kitty graphics) |
 | `i` | switch between microphone and system audio |
 | `+` `-` | sensitivity |
 | `F11` | full screen: only the picture, until `F11` or `esc` |
@@ -135,10 +135,16 @@ has just come. `auto hit!` shows which trigger has just changed the patch.
 now at the right edge. Each trigger has its own symbol, which is also in front of its
 name in the controls: `▼` Drop, `▲` Hit and `■` Beat.
 
-- A large symbol with a line through the sound is where the trigger changed the patch.
+- A large symbol with a line below it is where the trigger changed the patch.
 - A small one at the bottom is a drop or a hard beat that was heard, but changed nothing:
   the trigger was resting or off, for instance. For ordinary beats there is none, as
   there are two a second.
+
+Press `t` again for the spectrogram, which shows the same time by pitch: bass at the
+bottom, high notes at the top, and brighter where it is louder. It helps to see why Drop
+did or didn't fire. Drop goes by the bass, which is below the small pink marks at both
+edges: look for it going dark, for how long, and whether it comes back all at once. A third
+`t` closes the timeline.
 
 There is a faint line every ten seconds. The timeline needs Kitty graphics, so it isn't
 there inside tmux or over SSH. How many seconds it shows is `timeline` in

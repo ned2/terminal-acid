@@ -12,6 +12,7 @@ pub mod input;
 pub mod log;
 pub mod marks;
 mod patch;
+mod pitches;
 pub mod rack;
 pub mod render;
 pub mod settings;

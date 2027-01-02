@@ -5,10 +5,16 @@
 use std::collections::VecDeque;
 
 use crate::audio::{RATE, Source};
+use crate::pitches::{Ear, Levels, WINDOW};
 use crate::rack::ideas::Wish;
 
 /// Samples that are kept as one slice: 5 ms.
 const SLICE: usize = 240;
+/// The same for the pitches: 10 ms.
+const PITCH: usize = 2 * SLICE;
+/// The pitches of a slice are heard in a window around its middle, which reaches this far
+/// to both sides of the slice.
+const AROUND: usize = (WINDOW - PITCH) / 2;
 /// A beat is reported for a few frames in a row. Anything that the same trigger hears
 /// within so many seconds is still that beat.
 const SAME: f64 = 0.1;
@@ -32,6 +38,60 @@ impl Slice {
             high: samples().fold(f32::MIN, f32::max),
             power: samples().map(|s| s * s).sum::<f32>() / samples().len() as f32,
         }
+    }
+}
+
+/// Slices of one length, the newest last.
+struct Track<T> {
+    /// Samples in a slice.
+    each: usize,
+    /// How many slices to keep.
+    keep: usize,
+    /// How many there have been, with those that are no longer kept.
+    count: u64,
+    /// `None` where the sound was lost, as the program was held up.
+    slices: VecDeque<Option<T>>,
+}
+
+impl<T> Track<T> {
+    fn new(seconds: f32, each: usize) -> Self {
+        let keep = (seconds * RATE as f32) as usize / each + 1;
+        Self {
+            each,
+            keep,
+            count: 0,
+            slices: VecDeque::with_capacity(keep + 1),
+        }
+    }
+
+    /// Where the last slice ends, in samples.
+    fn end(&self) -> f64 {
+        (self.count * self.each as u64) as f64
+    }
+
+    fn push(&mut self, slice: Option<T>) {
+        self.slices.push_back(slice);
+        self.count += 1;
+        if self.slices.len() > self.keep {
+            self.slices.pop_front();
+        }
+    }
+
+    /// What was heard between these two times, but not before `began`. However short the
+    /// time is, it has a slice.
+    fn range(&self, from: f64, to: f64, began: f64) -> impl Iterator<Item = &T> {
+        let each = self.each as f64;
+        let place = |at: f64| (at.max(0.0) / each) as u64;
+        let (first, last) = (place(from), place(to).max(place(from) + 1));
+        let oldest = self.count - self.slices.len() as u64;
+        let first = first.max((began / each).ceil() as u64).max(oldest);
+        let last = last.min(self.count);
+        let places = if from < 0.0 || first >= last {
+            0..0
+        } else {
+            (first - oldest) as usize..(last - oldest) as usize
+        };
+        self.slices.range(places).flatten()
     }
 }
 
@@ -84,29 +144,26 @@ pub struct Event {
 }
 
 pub struct Log {
-    /// How many slices to keep.
-    keep: usize,
     /// Samples since the start.
     now: f64,
-    /// How many slices there have been, with those that are no longer kept.
-    count: u64,
-    /// `None` where the sound was lost, as the program was held up.
-    slices: VecDeque<Option<Slice>>,
+    sound: Track<Slice>,
+    pitches: Track<Levels>,
+    ear: Ear,
     events: VecDeque<Event>,
-    /// The first slice from the input that is on now.
-    began: u64,
+    /// When the input that is on now came on, in samples.
+    began: f64,
 }
 
 impl Log {
     /// Keeps this many seconds.
     pub fn new(seconds: f32, input: Source) -> Self {
         let mut log = Self {
-            keep: (seconds * RATE as f32) as usize / SLICE + 1,
             now: 0.0,
-            count: 0,
-            slices: VecDeque::new(),
+            sound: Track::new(seconds, SLICE),
+            pitches: Track::new(seconds, PITCH),
+            ear: Ear::new(),
             events: VecDeque::new(),
-            began: 0,
+            began: 0.0,
         };
         log.input(input);
         log
@@ -114,7 +171,7 @@ impl Log {
 
     /// The sound comes from somewhere else now.
     pub fn input(&mut self, source: Source) {
-        self.began = self.count;
+        self.began = self.end();
         self.note(What::Input(source));
     }
 
@@ -123,17 +180,20 @@ impl Log {
         self.now += f64::from(fresh);
         // Cheap microphones are often off centre.
         let middle = recent.iter().sum::<f32>() / recent.len() as f32;
-        while self.now >= ((self.count + 1) * SLICE as u64) as f64 {
-            let back = (self.now - self.end()).round() as usize;
-            let from = recent.len().checked_sub(back);
+        // Where a time is in `recent`, if it is still there.
+        let now = self.now;
+        let place = |at: f64| recent.len().checked_sub((now - at).round() as usize);
+        while now >= self.sound.end() + SLICE as f64 {
+            let from = place(self.sound.end());
             let slice = from.map(|from| Slice::of(&recent[from..from + SLICE], middle));
-            self.slices.push_back(slice);
-            self.count += 1;
-            if self.slices.len() > self.keep {
-                self.slices.pop_front();
-            }
+            self.sound.push(slice);
         }
-        let oldest = self.now - (self.keep * SLICE) as f64;
+        while now >= self.pitches.end() + (PITCH + AROUND) as f64 {
+            let from = place(self.pitches.end() - AROUND as f64);
+            let levels = from.map(|from| self.ear.hear(&recent[from..from + WINDOW], middle));
+            self.pitches.push(levels);
+        }
+        let oldest = now - (self.sound.keep * SLICE) as f64;
         while self.events.front().is_some_and(|e| e.at < oldest) {
             self.events.pop_front();
         }
@@ -163,22 +223,13 @@ impl Log {
 
     /// Where the last slice ends, in samples.
     pub fn end(&self) -> f64 {
-        (self.count * SLICE as u64) as f64
+        self.sound.end()
     }
 
     /// What was heard between these two times, as one slice. It is at least one of
     /// those that are kept, however short the time is.
     pub fn between(&self, from: f64, to: f64) -> Option<Slice> {
-        let place = |at: f64| (at.max(0.0) / SLICE as f64) as u64;
-        let (first, last) = (place(from), place(to).max(place(from) + 1));
-        let oldest = self.count - self.slices.len() as u64;
-        let first = first.max(self.began).max(oldest);
-        let last = last.min(self.count);
-        if from < 0.0 || first >= last {
-            return None;
-        }
-        let places = (first - oldest) as usize..(last - oldest) as usize;
-        let mut all = self.slices.range(places).flatten();
+        let mut all = self.sound.range(from, to, self.began);
         let start = *all.next()?;
         let (sum, count) = all.fold((start, 1.0), |(sum, count), s| {
             let sum = Slice {
@@ -194,10 +245,23 @@ impl Log {
         })
     }
 
+    /// How loud each pitch was at its loudest between these two times.
+    pub fn pitches_between(&self, from: f64, to: f64) -> Option<Levels> {
+        // They come a moment after the sound. Until then, the last ones stand for them.
+        let from = from.min(self.pitches.end() - PITCH as f64);
+        let mut all = self.pitches.range(from, to, self.began);
+        let mut loudest = *all.next()?;
+        for levels in all {
+            for (l, level) in loudest.iter_mut().zip(levels) {
+                *l = (*l).max(*level);
+            }
+        }
+        Some(loudest)
+    }
+
     /// What has happened since this input came on, the oldest first.
     pub fn events(&self) -> impl Iterator<Item = &Event> {
-        let began = (self.began * SLICE as u64) as f64;
-        self.events.iter().filter(move |e| e.at >= began)
+        self.events.iter().filter(|e| e.at >= self.began)
     }
 }
 
@@ -225,7 +289,7 @@ mod tests {
             log.hear(&recent, *fresh as f32);
         }
         assert!(log.end() <= heard as f64 && log.end() > (heard - SLICE) as f64);
-        let clicks: Vec<u64> = (0..log.count)
+        let clicks: Vec<u64> = (0..log.sound.count)
             .filter(|i| {
                 let from = (i * SLICE as u64) as f64;
                 let slice = log.between(from, from + SLICE as f64);
@@ -235,6 +299,63 @@ mod tests {
         // Every 100 slices, and only the last ten seconds.
         assert!((20..=21).contains(&clicks.len()), "{clicks:?}");
         assert!(clicks.iter().all(|i| i % 100 == 0), "{clicks:?}");
+    }
+
+    /// Plays this, in frames of so many samples.
+    fn play(frames: &[usize], sound: impl Fn(usize) -> f32) -> Log {
+        let mut log = log();
+        let mut heard = 0;
+        for fresh in frames.iter().cycle() {
+            heard += fresh;
+            let recent: Vec<f32> = (0..8192)
+                .map(|i| (heard + i).checked_sub(8192).map_or(0.0, &sound))
+                .collect();
+            log.hear(&recent, *fresh as f32);
+            if heard > 3 * RATE as usize {
+                break;
+            }
+        }
+        log
+    }
+
+    /// A burst of 1 kHz every half second, 20 ms long.
+    fn bursts(i: usize) -> f32 {
+        let on = i % 24_000 < 960;
+        if on { (i as f32 * 0.131).sin() } else { 0.0 }
+    }
+
+    #[test]
+    fn pitches_line_up_with_the_sound() {
+        let log = play(&[700, 801, 1600, 333], bursts);
+        for burst in 1..6 {
+            let middle = (burst * 24_000 + 480) as f64;
+            // Slices of 10 ms around it.
+            let loud = |i: &i32| {
+                let from = middle + f64::from(*i) * 480.0;
+                *log.pitches_between(from, from + 1.0)
+                    .unwrap()
+                    .iter()
+                    .max()
+                    .unwrap()
+            };
+            let loudest = (-10..=10).max_by_key(loud).unwrap();
+            assert!((-1..=1).contains(&loudest), "{burst}: {loudest}");
+            assert!(loud(&-5) < loud(&0) - 60 && loud(&5) < loud(&0) - 60);
+        }
+    }
+
+    #[test]
+    fn frames_of_any_length_hear_the_same() {
+        let logs = [1600, 800, 333].map(|fresh| play(&[fresh], bursts));
+        for slice in 0..290 {
+            let at = f64::from(slice * 480);
+            let [a, b, c] = [0, 1, 2].map(|i| logs[i].pitches_between(at, at + 1.0).unwrap());
+            for (a, others) in a.iter().zip(b.iter().zip(&c)) {
+                // Quieter than -50 dB hardly matters.
+                let near = |b: &u8| (*a).max(130).abs_diff((*b).max(130)) <= 2;
+                assert!(near(others.0) && near(others.1), "{slice}");
+            }
+        }
     }
 
     #[test]
@@ -249,11 +370,21 @@ mod tests {
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         assert!(near(s.low, -0.5) && near(s.high, 0.5) && near(s.power, 0.25));
         assert!(at(0.5).is_none() && at(1.05).is_some());
+        let heard = |t: f64| {
+            let t = t * f64::from(RATE);
+            log.pitches_between(t, t + 480.0).is_some()
+        };
+        assert!(heard(0.05) && !heard(0.5) && heard(1.05));
+        // A short stall loses nothing.
+        let mut held_up = Log::new(10.0, Source::Demo);
+        (0..20).for_each(|_| held_up.hear(&wave, 0.12 * SECOND));
+        assert!(held_up.pitches.slices.iter().all(Option::is_some));
         // Neither before the start nor after the end.
         assert!(log.between(-10.0, 0.0).is_none() && at(1.2).is_none());
         // A night of it does no harm.
         log.hear(&wave, SECOND * 1e4);
-        assert_eq!(log.slices.len(), log.keep);
+        assert_eq!(log.sound.slices.len(), log.sound.keep);
+        assert_eq!(log.pitches.slices.len(), log.pitches.keep);
     }
 
     #[test]
@@ -293,7 +424,9 @@ mod tests {
         log.input(Source::Mic);
         let what: Vec<What> = log.events().map(|e| e.what).collect();
         assert_eq!(what, [What::Input(Source::Mic)]);
-        assert!(log.between(log.end() - 1000.0, log.end()).is_none());
+        let end = log.end();
+        assert!(log.between(end - 1000.0, end).is_none());
+        assert!(log.pitches_between(end - 1000.0, end).is_none());
         // It is only hidden.
         assert_eq!(log.events.len(), 2);
     }
