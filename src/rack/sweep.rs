@@ -26,6 +26,10 @@ const TRIAL: f32 = 5.0;
 /// the gallery. This many components and this share of lit pixels keep them out.
 const FEWEST_PARTS: usize = 3;
 const LEAST_LIT: f32 = 0.15;
+/// Anything closer than this to what you have judged isn't shown again. In a
+/// gallery of 50, half of the tweaks were this close to their parent, a quarter of
+/// the mutations, and nothing that was new or had a component more or less.
+const TOO_CLOSE: f32 = 0.1;
 const NUMBERS: usize = 8;
 
 /// What a patch looks like, roughly, for telling patches apart.
@@ -104,11 +108,7 @@ impl Look {
         Self {
             numbers: sums.map(|n| n.clamp(0.0, 1.0)),
             lit: lit as f32 / (frames.len().max(1) * wide * high) as f32,
-            parts: slots
-                .iter()
-                .filter(|s| s.on)
-                .map(|s| s.component.clone())
-                .collect(),
+            parts: parts(slots),
         }
     }
 
@@ -123,12 +123,30 @@ impl Look {
             .zip(&other.numbers)
             .map(|(a, b)| (a - b) * (a - b))
             .sum();
-        // Different components usually mean a different idea, even when the
-        // numbers happen to be close.
-        let shared = self.parts.intersection(&other.parts).count() as f32;
-        let either = self.parts.union(&other.parts).count().max(1) as f32;
-        squares.sqrt() + 0.5 * (1.0 - shared / either)
+        squares.sqrt() + apart(&self.parts, &other.parts)
     }
+}
+
+/// The components that play.
+fn parts(slots: &[Slot]) -> BTreeSet<String> {
+    let on = slots.iter().filter(|s| s.on);
+    on.map(|s| s.component.clone()).collect()
+}
+
+/// Different components usually mean a different idea, even when the numbers
+/// happen to be close.
+fn apart(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f32 {
+    let shared = a.intersection(b).count() as f32;
+    let either = a.union(b).count().max(1) as f32;
+    0.5 * (1.0 - shared / either)
+}
+
+/// A patch that you have said yes or no to.
+struct Judged {
+    slots: Vec<Slot>,
+    parts: BTreeSet<String>,
+    /// Only known once something has the same components, as it takes a while.
+    look: Option<Look>,
 }
 
 struct Kept {
@@ -143,10 +161,13 @@ struct Sweep {
     kept: Vec<Kept>,
     /// Patches that you saved.
     saved: Vec<String>,
+    judged: Vec<Judged>,
     /// The number of the next file.
     next: usize,
     tried: usize,
     duds: usize,
+    /// How many were too close to what you have judged.
+    known: usize,
 }
 
 impl Sweep {
@@ -164,10 +185,22 @@ impl Sweep {
             full,
             kept: Vec::new(),
             saved: store.saved(),
+            judged: Vec::new(),
             next: 1,
             tried: 0,
             duds: 0,
+            known: 0,
         };
+        for text in store.judged() {
+            if rack.replace(&text).is_ok() {
+                let slots = std::mem::take(&mut rack.slots);
+                sweep.judged.push(Judged {
+                    parts: parts(&slots),
+                    slots,
+                    look: None,
+                });
+            }
+        }
         let files = gallery::files(&sweep.folder);
         let count = files.len();
         for (i, (number, file)) in files.into_iter().enumerate() {
@@ -191,6 +224,15 @@ impl Sweep {
     /// Tries one idea.
     fn step(&mut self, rack: &mut Rack, renderer: &mut Renderer) -> io::Result<()> {
         let slots = self.idea(rack);
+        self.try_out(slots, rack, renderer)
+    }
+
+    fn try_out(
+        &mut self,
+        slots: Vec<Slot>,
+        rack: &mut Rack,
+        renderer: &mut Renderer,
+    ) -> io::Result<()> {
         self.tried += 1;
         let Ok(film) = audition(renderer, &slots, TRIAL, &|| true) else {
             self.duds += 1;
@@ -199,6 +241,10 @@ impl Sweep {
         let look = Look::new(&film, &slots);
         if look.is_bare() {
             self.duds += 1;
+            return Ok(());
+        }
+        if self.is_judged(&look, renderer) {
+            self.known += 1;
             return Ok(());
         }
         let mut old = None;
@@ -224,6 +270,21 @@ impl Sweep {
         }
         self.kept.push(Kept { file, text, look });
         Ok(())
+    }
+
+    /// Whether you have said yes or no to something very much like this.
+    fn is_judged(&mut self, look: &Look, renderer: &mut Renderer) -> bool {
+        // What can't be drawn any more can't be compared either.
+        self.judged.retain_mut(|j| {
+            if j.look.is_none() && apart(&j.parts, &look.parts) < TOO_CLOSE {
+                let film = audition(renderer, &j.slots, TRIAL, &|| true);
+                j.look = film.ok().map(|f| Look::new(&f, &j.slots));
+                return j.look.is_some();
+            }
+            true
+        });
+        let mut looks = self.judged.iter().filter_map(|j| j.look.as_ref());
+        looks.any(|l| l.distance(look) < TOO_CLOSE)
     }
 
     /// The most alike two in the gallery: the one that would be missed less,
@@ -325,11 +386,12 @@ impl Rack {
                 shown = Some(Instant::now());
                 let left = time.saturating_sub(begun.elapsed()).as_secs();
                 show(format!(
-                    "{}:{:02} left | {} ideas, {} of them duds | {} in the gallery",
+                    "{}:{:02} left | {} ideas: {} duds, {} seen | {} in the gallery",
                     left / 60,
                     left % 60,
                     sweep.tried,
                     sweep.duds,
+                    sweep.known,
                     sweep.kept.len()
                 ));
             }
@@ -342,11 +404,10 @@ impl Rack {
             return Ok(());
         }
         println!(
-            "Tried {} ideas, of which {} were duds. The gallery has {} patches.",
-            sweep.tried,
-            sweep.duds,
-            sweep.kept.len()
+            "Tried {} ideas. {} were duds, and {} were too much like ones you have judged.",
+            sweep.tried, sweep.duds, sweep.known
         );
+        println!("The gallery has {} patches.", sweep.kept.len());
         println!("Look through them, with your music on: terminal-acid --gallery");
         Ok(())
     }
@@ -382,6 +443,30 @@ mod tests {
         let mut again = Sweep::open(&mut r, &mut renderer, 4, |_, _| true).unwrap();
         assert_eq!((again.kept.len(), again.next), (4, sweep.next));
         assert!((again.closest().unwrap().1 - after).abs() < 0.02);
+
+        // What you have judged doesn't come back, whatever became of it.
+        let store = Store::new(folder.clone());
+        let texts = [0, 1].map(|i| again.kept[i].text.clone());
+        store.answer(false, &texts[0]).unwrap();
+        store.answer(true, "[gone] on\n").unwrap();
+        crate::config::write(&store.patch("mine"), &texts[1]).unwrap();
+        for file in gallery::files(&folder.join("gallery")) {
+            fs::remove_file(file.1).unwrap();
+        }
+        let mut last = Sweep::open(&mut r, &mut renderer, 4, |_, _| true).unwrap();
+        assert!(last.judged.iter().all(|j| j.look.is_none()));
+        for text in &texts {
+            r.replace(text).unwrap();
+            let slots = std::mem::take(&mut r.slots);
+            last.try_out(slots, &mut r, &mut renderer).unwrap();
+        }
+        assert_eq!((last.tried, last.known, last.kept.len()), (2, 2, 0));
+        for kept in &again.kept[2..] {
+            r.replace(&kept.text).unwrap();
+            let slots = std::mem::take(&mut r.slots);
+            last.try_out(slots, &mut r, &mut renderer).unwrap();
+        }
+        assert_eq!((last.known, last.kept.len()), (2, 2));
 
         // Every kind of idea has something to look at.
         again.saved = vec!["[cube] on locked\n\n[twist] on\n".into()];

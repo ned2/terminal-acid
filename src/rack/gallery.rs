@@ -35,6 +35,8 @@ struct Decision {
     picture: Picture,
     /// The patch it was saved as, if it was kept.
     saved_as: Option<String>,
+    /// Where the answer is remembered.
+    answer: PathBuf,
 }
 
 pub struct Gallery {
@@ -190,16 +192,25 @@ impl Rack {
         self.show_picture();
     }
 
-    /// Keeps the current one as a patch, or throws it away.
+    /// Keeps the current one as a patch, or throws it away. Either way it
+    /// remembers the answer.
     fn decide(&mut self, keep: bool) {
         let (Some(g), Some(store)) = (&mut self.gallery, &self.store) else {
             return;
         };
         let picture = g.pictures[g.at].clone();
+        let answer = match store.answer(keep, &picture.text) {
+            Ok(file) => file,
+            Err(e) => {
+                g.note = format!("could not remember that: {e}");
+                return;
+            }
+        };
         let mut saved_as = None;
         if keep {
             let name = store.free_name(&format!("gallery {:04}", picture.number));
             if let Err(e) = write(&store.patch(&name), &picture.text) {
+                let _ = fs::remove_file(answer);
                 g.note = format!("could not save: {e}");
                 return;
             }
@@ -215,6 +226,7 @@ impl Rack {
             at: g.at,
             picture,
             saved_as,
+            answer,
         });
         self.show_picture();
     }
@@ -232,6 +244,7 @@ impl Rack {
             g.decisions.push(d);
             return;
         }
+        let _ = fs::remove_file(&d.answer);
         if let Some(name) = &d.saved_as {
             let _ = fs::remove_file(store.patch(name));
         }
@@ -270,6 +283,7 @@ mod tests {
         let shown = |r: &Rack| r.layers().first().map(|l| l.component.to_owned()).unwrap();
         let left = || files(&folder.join("gallery")).len();
         let patches = || fs::read_dir(folder.join("patches")).map_or(0, |d| d.count());
+        let answers = || ["yes", "no"].map(|a| files(&folder.join("answers").join(a)).len());
         assert_eq!((shown(&r).as_str(), r.layers().len()), ("cube", 2));
         press(&mut r, KeyCode::Left);
         assert_eq!(shown(&r), "terrain");
@@ -283,9 +297,13 @@ mod tests {
         );
         press(&mut r, KeyCode::Char('x'));
         assert_eq!((shown(&r).as_str(), left(), patches()), ("terrain", 1, 1));
+        assert_eq!(answers(), [1, 1]);
+        let said = fs::read_to_string(folder.join("answers/no/0001.txt")).unwrap();
+        assert!(said.starts_with("[orb] on"));
         press(&mut r, KeyCode::Char('u'));
         press(&mut r, KeyCode::Char('u'));
         assert_eq!((shown(&r).as_str(), left(), patches()), ("cube", 3, 0));
+        assert_eq!(answers(), [0, 0]);
         assert!(!press(&mut r, KeyCode::Char('q'))); // still quits
         assert_eq!(r.to_text(), mine); // the rack is as it was
 
@@ -312,6 +330,19 @@ mod tests {
         }
         press(&mut r, KeyCode::Esc);
         assert!(r.gallery.is_none() && left() == 0 && r.message.contains("all"));
+        // Deleting a patch doesn't take back what you said.
+        assert_eq!((answers(), patches()), ([1, 2], 1));
+        r.delete("gallery 0009").unwrap();
+        assert_eq!((answers(), patches()), ([1, 2], 0));
+        assert_eq!(r.store.as_ref().unwrap().judged().len(), 3);
+
+        // If it can't be remembered, nothing happens to the picture.
+        write(&folder.join("gallery/0001.txt"), "[cube] on\n").unwrap();
+        fs::remove_dir_all(folder.join("answers")).unwrap();
+        fs::write(folder.join("answers"), "in the way").unwrap();
+        r.open_gallery().unwrap();
+        press(&mut r, KeyCode::Char('x'));
+        assert!(left() == 1 && r.gallery_status().unwrap().contains("could not"));
         fs::remove_dir_all(&folder).unwrap();
     }
 }

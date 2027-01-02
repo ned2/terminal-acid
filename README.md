@@ -120,6 +120,10 @@ that look least alike. In the gallery, `←` `→` go through them, `s` keeps on
 a patch, `x` throws it away and `o` opens it in the rack. The next sweep replaces
 some of what is left, and uses the patches you saved as parents for new ones.
 
+What you say yes or no to is remembered in `answers/`, next to your patches, even if
+you delete the patch later. Sweeps skip anything that looks almost the same as
+something you have judged.
+
 ## Adding your own
 
 Components are WGSL shaders in `src/shaders/components/`. Edits show up as soon as

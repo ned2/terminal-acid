@@ -6,12 +6,13 @@
 //! size = 0.70, beat +0.3
 //! ```
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 
 use super::evolve::Moment;
-use super::{Knob, Link, MAX_SLOTS, Menu, Rack, Signal, Slot};
+use super::{Knob, Link, MAX_SLOTS, Menu, Rack, Signal, Slot, gallery};
 use crate::config::write;
 use crate::slider::Param;
 
@@ -69,6 +70,32 @@ impl Store {
     /// Where a sweep leaves the patches it found.
     pub fn gallery(&self) -> PathBuf {
         self.folder.join("gallery")
+    }
+
+    /// Where what you said yes or no to in the gallery is remembered, whatever
+    /// becomes of the patches.
+    pub fn answers(&self, yes: bool) -> PathBuf {
+        let answer = if yes { "yes" } else { "no" };
+        self.folder.join("answers").join(answer)
+    }
+
+    /// Remembers an answer, and returns its file.
+    pub fn answer(&self, yes: bool, patch: &str) -> io::Result<PathBuf> {
+        let folder = self.answers(yes);
+        let last = gallery::files(&folder).last().map_or(0, |(n, _)| *n);
+        let file = folder.join(format!("{:04}.txt", last + 1));
+        write(&file, patch)?;
+        Ok(file)
+    }
+
+    /// Everything you have said yes or no to, and everything you saved, as text.
+    pub fn judged(&self) -> BTreeSet<String> {
+        let answers = [true, false].map(|yes| gallery::files(&self.answers(yes)));
+        let answers = answers.into_iter().flatten();
+        answers
+            .filter_map(|(_, file)| fs::read_to_string(file).ok())
+            .chain(self.saved())
+            .collect()
     }
 
     /// Everything you saved, as text.
