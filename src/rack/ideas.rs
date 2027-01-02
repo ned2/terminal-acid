@@ -38,11 +38,19 @@ pub enum Wish {
     Swap,
     /// Only the sliders, and what they follow.
     Tweak,
+    /// Something you saved. That needs no trying out.
+    Preset,
 }
 
 impl Wish {
     /// In the order of the positions of `Does`.
-    pub const ALL: [Self; 4] = [Self::Surprise, Self::Mutate, Self::Swap, Self::Tweak];
+    pub const ALL: [Self; 5] = [
+        Self::Surprise,
+        Self::Mutate,
+        Self::Swap,
+        Self::Tweak,
+        Self::Preset,
+    ];
 }
 
 struct Idea {
@@ -59,8 +67,8 @@ pub struct Ideas {
     ready: Vec<Idea>,
     /// The one that the helper is busy with, and its number.
     trying: Option<(u64, Idea)>,
-    /// For each kind of wish, what the ideas were based on, and how many duds
-    /// there have been in a row.
+    /// For each kind of wish but a preset, what the ideas were based on, and how
+    /// many duds there have been in a row.
     basis: [String; 4],
     duds: [usize; 4],
     changed: Instant,
@@ -136,6 +144,9 @@ impl Ideas {
 
 impl Rack {
     pub(super) fn has_idea(&self, wish: Wish) -> bool {
+        if wish == Wish::Preset {
+            return !self.presets().is_empty();
+        }
         self.ideas.ready.iter().any(|i| i.wish == wish)
     }
 
@@ -150,7 +161,9 @@ impl Rack {
         self.wish = Some(wish);
         self.changes.on_beat = false;
         self.changes.takes_over = false;
-        self.ideas.duds[wish as usize] = 0;
+        if let Some(duds) = self.ideas.duds.get_mut(wish as usize) {
+            *duds = 0;
+        }
     }
 
     /// Does what was asked for as soon as there is a good idea, and has more
@@ -173,6 +186,11 @@ impl Rack {
             self.send(Vec::new());
         }
         self.notice_changes();
+        if self.wish.take_if(|w| *w == Wish::Preset).is_some() {
+            self.play_preset();
+            self.notice_changes();
+            return;
+        }
         if self.ideas.listen().is_err() {
             let news = !std::mem::replace(&mut self.ideas.stopped, true);
             self.ideas.ready.clear();

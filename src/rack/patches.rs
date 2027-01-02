@@ -444,6 +444,7 @@ impl Rack {
         write(&store.patch(name), &text).map_err(|e| format!("could not save: {e}"))?;
         self.patch = Some(name.to_owned());
         self.saved = Some(text);
+        self.played.retain(|n| n != name);
         self.keep_soon();
         Ok(())
     }
@@ -465,6 +466,9 @@ impl Rack {
             .transpose()
             .map_err(|e| format!("could not load: {e}"))?;
         let before = self.with_name();
+        if let Entry::Saved(name) = entry {
+            self.played.retain(|n| n != name);
+        }
         let patch = match entry {
             Entry::Saved(name) => Some(name.clone()),
             Entry::Previous => text
@@ -485,6 +489,78 @@ impl Rack {
         }
         self.keep_soon();
         Ok(())
+    }
+
+    /// What a trigger could change to: everything you saved but the one that is
+    /// playing. If that is the only one, it will do once it has changed.
+    pub(super) fn presets(&self) -> Vec<String> {
+        let mut names = self.store.as_ref().map(Store::names).unwrap_or_default();
+        let current = |n: &String| self.patch.as_ref() == Some(n);
+        if names.len() > 1 || !self.is_changed() {
+            names.retain(|n| !current(n));
+        }
+        names
+    }
+
+    /// Changes to something you saved. Each has its turn before any comes again.
+    pub(super) fn play_preset(&mut self) {
+        let names = self.presets();
+        for starts_over in [false, true] {
+            let current = self.patch.clone();
+            let current = |n: &String| current.as_ref() == Some(n);
+            if starts_over {
+                self.played.retain(current);
+            }
+            let mut left = names.clone();
+            left.retain(|n| current(n) || !self.played.contains(n));
+            while !left.is_empty() {
+                let name = left.swap_remove(self.rng.below(left.len()));
+                if self.bring_in(&name).is_some() {
+                    self.played.retain(|n| *n != name);
+                    self.played.push(name);
+                    return;
+                }
+            }
+        }
+        // Whatever changes next has nothing to do with this.
+        self.changes.on_beat = false;
+        self.changes.takes_over = false;
+    }
+
+    /// Changes to this patch, but for what is locked now. Fails if there would be
+    /// nothing to see.
+    fn bring_in(&mut self, name: &str) -> Option<()> {
+        let text = fs::read_to_string(self.store.as_ref()?.patch(name)).ok()?;
+        let (mut slots, missing) = self.read_patch(&text).ok()?;
+        if !slots.iter().any(|s| s.on) {
+            return None;
+        }
+        // What was locked when it was saved would stay for good.
+        slots.iter_mut().for_each(|s| s.locked = false);
+        for mine in self.slots.iter().filter(|s| s.locked && !s.leaving) {
+            let same = |s: &&mut Slot| !s.locked && s.component == mine.component;
+            match slots.iter_mut().find(same) {
+                Some(slot) => *slot = mine.clone(),
+                None => {
+                    slots.truncate(MAX_SLOTS - 1);
+                    slots.push(mine.clone());
+                }
+            }
+        }
+        // Stay with the same component, as you may be looking at it.
+        let selected = self.slots.get(self.selected).map(|s| &s.component);
+        let stays = slots.iter().position(|s| Some(&s.component) == selected);
+        let knob = self.knob;
+        let to = Moment {
+            selected: stays.unwrap_or(0),
+            slots,
+            patch: Some(name.to_owned()),
+            saved: Some(text),
+        };
+        self.change(to, true);
+        self.knob = knob.min(self.knobs().saturating_sub(1));
+        self.message = missing;
+        Some(())
     }
 
     pub(super) fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {

@@ -90,6 +90,8 @@ would.
 - **mutate**: a few small changes of any kind
 - **swap**: brings one component in, or takes one out
 - **tweak**: moves some sliders or changes what they follow, with the same components
+- **preset**: one of the patches you saved, but for what is locked. Each has its turn
+  before any comes again.
 
 **Rest** is how many seconds must have passed since the last change. When you change
 something yourself, they all wait five seconds. Select a trigger below the components

@@ -9,7 +9,7 @@ use crate::slider;
 
 /// The positions of the slider for auto mode, and of `Does`.
 pub const MODES: [&str; 2] = ["off", "on"];
-pub const DOES: [&str; 4] = ["surprise", "mutate", "swap", "tweak"];
+pub const DOES: [&str; 5] = ["surprise", "mutate", "swap", "tweak", "preset"];
 
 /// Each with its name, what it listens for, and its sliders. `Does` is always
 /// the first of those, and `Rest` the last, if there is one. If several fire at
@@ -19,7 +19,7 @@ const TRIGGERS: [(&str, &str, &[&str]); 3] = [
         "Drop",
         "the bass comes back",
         &[
-            "does: f32, // slider: Does, 0 to 3, step 1, default 0",
+            "does: f32, // slider: Does, 0 to 4, step 1, default 0",
             "break: f32, // slider: Break, 0.5 to 8, step 0.5, default 3",
         ],
     ),
@@ -27,7 +27,7 @@ const TRIGGERS: [(&str, &str, &[&str]); 3] = [
         "Hit",
         "one of the hardest beats lately",
         &[
-            "does: f32, // slider: Does, 0 to 3, step 1, default 1",
+            "does: f32, // slider: Does, 0 to 4, step 1, default 1",
             "rest: f32, // slider: Rest, 1 to 60, step 1, default 10",
         ],
     ),
@@ -35,7 +35,7 @@ const TRIGGERS: [(&str, &str, &[&str]); 3] = [
         "Beat",
         "any beat, after a while",
         &[
-            "does: f32, // slider: Does, 0 to 3, step 1, default 0",
+            "does: f32, // slider: Does, 0 to 4, step 1, default 0",
             "rest: f32, // slider: Rest, 5 to 120, step 5, default 45",
         ],
     ),
@@ -203,6 +203,11 @@ impl Rack {
         self.auto.expected = true;
     }
 
+    fn plays_presets(&self) -> bool {
+        let on = self.triggers.iter().filter(|t| t.on);
+        on.into_iter().any(|t| t.wish() == Wish::Preset)
+    }
+
     /// Whether a trigger has just changed the patch.
     pub(super) fn just_fired(&self, i: usize) -> bool {
         self.auto.last == Some(i) && self.auto.passed < SHOWN
@@ -222,6 +227,8 @@ impl Rack {
             format!("waits for you to finish: {:.0} s", left.ceil())
         } else if left > 0.0 {
             format!("resting: {:.0} s", left.ceil())
+        } else if t.wish() == Wish::Preset && !self.has_idea(Wish::Preset) {
+            "no other patch saved yet".into()
         } else {
             format!("ready for {}", ["a drop", "a hard beat", "any beat"][i])
         }
@@ -232,7 +239,8 @@ impl Rack {
         let fired = (0..self.triggers.len()).find(|i| self.just_fired(*i));
         match fired {
             _ if !self.auto_on() => "auto off".into(),
-            _ if self.ideas.stopped => "auto stopped".into(),
+            // Presets don't need any ideas.
+            _ if self.ideas.stopped && !self.plays_presets() => "auto stopped".into(),
             _ if self.auto_paused() => "auto paused".into(),
             Some(i) => format!("auto {}!", self.triggers[i].name.to_lowercase()),
             None => "auto on".into(),
@@ -243,6 +251,8 @@ impl Rack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rack::Slot;
+    use crate::rack::patches::Store;
     use crate::render::Renderer;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -385,6 +395,150 @@ mod tests {
         }
         r.switch_trigger(HIT);
         assert!(!r.is_useful(Wish::Tweak));
+    }
+
+    /// A folder with these patches, which is deleted afterwards.
+    struct Saved(std::path::PathBuf);
+
+    impl Saved {
+        fn new(r: &mut Rack, test: &str, patches: &[(&str, &str)]) -> Self {
+            let id = std::process::id();
+            let folder = std::env::temp_dir().join(format!("terminal-acid-{test}-{id}"));
+            let store = Store::new(folder.clone());
+            for (name, text) in patches {
+                // With every slider, as they are when you save them.
+                let whole = r.read_patch(text).map(|(slots, _)| slots);
+                let whole = whole.map(|s| s.iter().map(Slot::to_text).collect());
+                let text: String = whole.unwrap_or(text.to_string());
+                crate::config::write(&store.patch(name), &text).unwrap();
+            }
+            r.store = Some(store);
+            r.triggers[DROP].knobs[0].param.set(4.0);
+            assert_eq!(r.triggers[DROP].wish(), Wish::Preset);
+            Self(folder)
+        }
+    }
+
+    impl Drop for Saved {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn drops(r: &mut Rack) {
+        r.auto.hold = 0.0;
+        r.auto.passed = 100.0;
+        r.run_auto(&a_drop(), DT);
+        r.grant();
+    }
+
+    fn playing(r: &Rack) -> Vec<&str> {
+        let on = r.slots.iter().filter(|s| s.on);
+        on.map(|s| s.component.as_str()).collect()
+    }
+
+    #[test]
+    fn a_drop_can_bring_in_what_you_saved() {
+        let mut r = rack();
+        let before = r.to_text();
+        let _saved = Saved::new(
+            &mut r,
+            "presets",
+            &[
+                ("one", "[orb] on\nsize = 0.30\n\n[tile] on\n"),
+                ("two", "[terrain] on\n"),
+                ("three", "[matrix] on\n"),
+                ("broken", "what is this"),
+                ("dark", "[cube] off\n"),
+            ],
+        );
+        drops(&mut r);
+        assert!(r.auto_status() == "auto drop!" && r.blend().last().unwrap().ghost);
+        assert!(!r.changed && r.auto.hold <= 0.0);
+        let mut seen = vec![r.patch.clone().unwrap()];
+        r.go_back();
+        assert_eq!(r.to_text(), before);
+        r.go_forward();
+        for _ in 0..30 {
+            drops(&mut r);
+            let want = match r.patch.as_deref().unwrap() {
+                "one" => vec!["orb", "tile"],
+                "two" => vec!["terrain"],
+                _ => vec!["matrix"],
+            };
+            assert_eq!(playing(&r), want);
+            seen.push(r.patch.clone().unwrap());
+        }
+        // Never the same again, and each comes round before the others do again.
+        assert!(seen.windows(2).all(|w| w[0] != w[1]), "{seen:?}");
+        for name in ["one", "two", "three"] {
+            let times = seen.iter().filter(|s| *s == name).count();
+            assert!((8..=13).contains(&times), "{name} {times}");
+        }
+        // It doesn't need the thread that tries out ideas.
+        r.ideas.stopped = true;
+        let last = r.patch.clone();
+        drops(&mut r);
+        assert!(r.patch != last && r.auto_status() == "auto drop!");
+    }
+
+    #[test]
+    fn presets_leave_alone_what_is_locked() {
+        let mut r = rack();
+        let _saved = Saved::new(
+            &mut r,
+            "locked",
+            &[("one", "[orb] on locked\n\n[cube] on\nsize = 0.50\n")],
+        );
+        r.slots[1].locked = true; // twist
+        r.slots[1].knobs[1].param.set(0.3);
+        let mine = r.slots[1].to_text();
+        ready(&mut r);
+        drops(&mut r);
+        assert_eq!(playing(&r), ["orb", "cube", "twist"]);
+        let locked: Vec<_> = r.slots.iter().filter(|s| s.locked).collect();
+        assert!(locked.len() == 1 && locked[0].to_text() == mine);
+    }
+
+    #[test]
+    fn without_other_patches_there_is_nothing_to_bring_in() {
+        let mut r = rack();
+        let _saved = Saved::new(&mut r, "none", &[]);
+        let before = r.to_text();
+        drops(&mut r);
+        assert!(r.to_text() == before && r.trigger_status(DROP).contains("no other patch"));
+        // The only one there is, as it was saved.
+        r.save("only").unwrap();
+        drops(&mut r);
+        assert!(r.to_text() == before && !r.just_fired(DROP));
+        r.slots[0].knobs[1].param.set(2.3);
+        r.grant();
+        drops(&mut r);
+        assert!(r.just_fired(DROP) && !r.changed);
+        for slot in before.split_inclusive("\n\n") {
+            assert!(r.to_text().contains(slot), "{slot}");
+        }
+    }
+
+    #[test]
+    fn a_preset_is_not_replaced_without_asking() {
+        let mut r = rack();
+        let _saved = Saved::new(&mut r, "asks", &[("one", "[orb] on\n")]);
+        let file = r.store.as_ref().unwrap().patch("one");
+        let now = || std::fs::read_to_string(&file).unwrap();
+        let before = now();
+        drops(&mut r);
+        r.slots[0].knobs[1].param.set(0.3);
+        press(&mut r, 's');
+        let enter = KeyEvent::from(KeyCode::Enter);
+        r.key(enter);
+        assert!(r.message.contains("already exists") && now() == before);
+        r.key(enter);
+        assert!(!r.choosing() && now() != before);
+        // From now on it is yours to change.
+        press(&mut r, 's');
+        r.key(enter);
+        assert!(!r.choosing());
     }
 
     #[test]

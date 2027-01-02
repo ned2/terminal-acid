@@ -474,6 +474,8 @@ pub struct Rack {
     patch: Option<String>,
     saved: Option<String>,
     changed: bool,
+    /// The presets that triggers have changed to, the latest one last.
+    played: Vec<String>,
     /// What was last written for next time, and when that was checked.
     kept: String,
     /// Whether the last try to keep something failed.
@@ -524,6 +526,7 @@ impl Rack {
             store: None,
             patch: None,
             saved: None,
+            played: Vec::new(),
             changed: false,
             kept: String::new(),
             keep_failed: false,
@@ -1257,6 +1260,12 @@ impl Rack {
         }
     }
 
+    /// Whether you are working on this patch, and it isn't just one that a trigger
+    /// changed to.
+    fn is_yours(&self, name: &str) -> bool {
+        self.patch.as_deref() == Some(name) && !self.played.iter().any(|n| n == name)
+    }
+
     fn finish_name(&mut self, name: &str, renaming: Option<String>, sure: bool) {
         if let Err(e) = patches::check_name(name) {
             self.message = e.into();
@@ -1279,7 +1288,7 @@ impl Rack {
                 deleting: false,
             };
             self.message = result.err().unwrap_or_default();
-        } else if exists && self.patch.as_deref() != Some(name) && !sure {
+        } else if exists && !self.is_yours(name) && !sure {
             self.message = "already exists: enter again to replace".into();
             if let Menu::Name { sure, .. } = &mut self.menu {
                 *sure = true;
