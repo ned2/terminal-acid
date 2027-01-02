@@ -27,7 +27,7 @@ const GROUPS: [Group; 7] = [
             ("↑ ↓", "choose a slider"),
             ("← →", "change it"),
             ("ctrl ← →", "change it faster"),
-            ("c", "choose what it follows"),
+            ("c C", "follow a signal, or none"),
             (", .", "follow less or more"),
             ("0 r", "reset it, or them all"),
         ],

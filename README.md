@@ -60,6 +60,7 @@ tempo, how hard each beat hits, the drops, or a slow wave.
 | `0` | reset a slider |
 | `r` | reset every slider of the selected component |
 | `c` | choose what a slider follows |
+| `C` | make it follow nothing |
 | `,` `.` | how strongly it follows |
 | `s` `l` | save or load a patch |
 | `b` | look through the gallery |

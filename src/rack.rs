@@ -1086,6 +1086,17 @@ impl Rack {
         }
     }
 
+    fn disconnect_selected(&mut self) {
+        let knob = self.knob_at_mut(self.knob);
+        let label = knob.param.label.clone();
+        let followed = knob.link.as_ref().map(|l| l.signal.name());
+        knob.connect(None);
+        self.message = match followed {
+            Some(signal) => format!("{label} no longer follows {signal}"),
+            None => format!("{label} follows nothing"),
+        };
+    }
+
     fn deepen(&mut self, by: f32) {
         if !self.can_follow() {
             self.message = "this one can't follow the music".into();
@@ -1212,6 +1223,7 @@ impl Rack {
             KeyCode::Char(',') => self.deepen(-0.1),
             KeyCode::Char('.') => self.deepen(0.1),
             KeyCode::Char('c') => self.connect_selected(),
+            KeyCode::Char('C') => self.disconnect_selected(),
             KeyCode::Char('k') => self.lock(self.selected),
             KeyCode::Char('0') | KeyCode::Backspace => self.reset(),
             KeyCode::Char('r') => self.reset_all(),
@@ -1683,6 +1695,32 @@ mod tests {
             (amount(&mut r, 1.0), r.slots[0].knobs[0].link.is_none()),
             (1.0, true)
         );
+    }
+
+    #[test]
+    fn a_slider_stops_following_at_once() {
+        let mut r = Rack::new();
+        r.fill("cube").unwrap();
+        let amount = |r: &Rack| r.slots[0].knobs[0].param.value;
+        let before = amount(&r);
+        press(&mut r, KeyCode::Char('c'));
+        press(&mut r, KeyCode::Char('c'));
+        assert!(amount(&r) < before);
+        press(&mut r, KeyCode::Char('C'));
+        assert!(
+            r.message.ends_with("no longer follows mid"),
+            "{}",
+            r.message
+        );
+        assert!(r.slots[0].knobs[0].link.is_none() && amount(&r) == before);
+        press(&mut r, KeyCode::Char('C'));
+        assert!(r.message.ends_with("follows nothing") && amount(&r) == before);
+        // What you have set since stays.
+        press(&mut r, KeyCode::Char('c'));
+        press(&mut r, KeyCode::Left);
+        let set = amount(&r);
+        press(&mut r, KeyCode::Char('C'));
+        assert_eq!(amount(&r), set);
     }
 
     #[test]
