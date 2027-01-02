@@ -116,7 +116,7 @@ mod tests {
             let id = std::process::id();
             let folder = std::env::temp_dir().join(format!("terminal-acid-judge-{name}-{id}"));
             let _ = fs::remove_dir_all(&folder);
-            let mut r = Rack::new();
+            let mut r = Rack::fixed();
             r.compile(&mut crate::render::Renderer::new(16, 16).unwrap());
             r.store = Some(Store::new(folder.clone()));
             r.apply("[orb] on\n").unwrap();

@@ -17,9 +17,9 @@ use super::ideas::Wish;
 use super::{Rack, Slot, gallery};
 use crate::config::write;
 use crate::render::Renderer;
+use crate::settings::Pace;
 
 /// Patches in a full gallery: about as many as anyone will look through.
-const FULL: usize = 48;
 /// Seconds that each idea plays for. Some only go wrong after a while.
 const TRIAL: f32 = 5.0;
 /// The nearly empty ones differ from everything else, so they would collect in
@@ -212,7 +212,8 @@ impl Sweep {
                 continue;
             };
             if rack.replace(&text).is_ok()
-                && let Ok(film) = audition(renderer, &rack.slots, TRIAL, &|| true)
+                && let Ok(film) =
+                    audition(renderer, &rack.slots, rack.config.pace(), TRIAL, &|| true)
             {
                 let look = Look::new(&film, &rack.slots);
                 sweep.kept.push(Kept { file, text, look });
@@ -234,7 +235,7 @@ impl Sweep {
         renderer: &mut Renderer,
     ) -> io::Result<()> {
         self.tried += 1;
-        let Ok(film) = audition(renderer, &slots, TRIAL, &|| true) else {
+        let Ok(film) = audition(renderer, &slots, rack.config.pace(), TRIAL, &|| true) else {
             self.duds += 1;
             return Ok(());
         };
@@ -243,7 +244,7 @@ impl Sweep {
             self.duds += 1;
             return Ok(());
         }
-        if self.is_judged(&look, renderer) {
+        if self.is_judged(&look, rack.config.pace(), renderer) {
             self.known += 1;
             return Ok(());
         }
@@ -273,11 +274,11 @@ impl Sweep {
     }
 
     /// Whether you have judged something very much like this.
-    fn is_judged(&mut self, look: &Look, renderer: &mut Renderer) -> bool {
+    fn is_judged(&mut self, look: &Look, pace: Pace, renderer: &mut Renderer) -> bool {
         // What can't be drawn any more can't be compared either.
         self.judged.retain_mut(|j| {
             if j.look.is_none() && apart(&j.parts, &look.parts) < TOO_CLOSE {
-                let film = audition(renderer, &j.slots, TRIAL, &|| true);
+                let film = audition(renderer, &j.slots, pace, TRIAL, &|| true);
                 j.look = film.ok().map(|f| Look::new(&f, &j.slots));
                 return j.look.is_some();
             }
@@ -372,7 +373,8 @@ impl Rack {
                 let _ = io::stdout().flush();
             }
         };
-        let mut sweep = Sweep::open(self, renderer, FULL, |i, count| {
+        let full = self.config.sweep_keep;
+        let mut sweep = Sweep::open(self, renderer, full, |i, count| {
             show(format!("Looking at the gallery so far: {i} of {count}"));
             !stop.load(Ordering::Relaxed)
         })?;
@@ -424,7 +426,7 @@ mod tests {
             std::env::temp_dir().join(format!("terminal-acid-sweep-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         let mut renderer = Renderer::new(64, 36).unwrap();
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.compile(&mut renderer);
         r.store = Some(Store::new(folder.clone()));
         let mut sweep = Sweep::open(&mut r, &mut renderer, 4, |_, _| true).unwrap();

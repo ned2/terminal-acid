@@ -1,0 +1,13 @@
+title = "Slit scan"
+kind = "operator"
+about = "every row of the picture is from a different moment, so what moves bends. Kicks run down it, and the gate makes a corridor of the last seconds"
+
+[sliders]
+span  = { label = "Seconds", range = [0, 2], step = 0.1, value = 1.5 }
+rings = { label = "Rows to rings", range = [0, 1], step = 0.05, value = 0 }
+turn  = { label = "Direction", range = [-1, 1], step = 0.05, value = 0 }
+slats = { label = "Slats", range = [0, 40], step = 1, value = 0 }
+kick  = { label = "Kick", range = [0, 2], step = 0.1, value = 0.5, follows = { bass = 0.2 } }
+gate  = { label = "Gate", range = [0, 1], step = 0.05, value = 0 }
+wide  = { label = "Gate size", range = [0.1, 1], step = 0.05, value = 0.4 }
+speed = { label = "Slit drift", range = [-1, 1], step = 0.05, value = 0.25 }

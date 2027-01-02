@@ -1,0 +1,23 @@
+title = "Omen"
+kind = "source"
+about = "ink on a folded page, always about to look like something. It soaks outwards with the sound, and a drop folds the page and opens it on another"
+
+[sliders]
+size     = { label = "Size", range = [0.4, 2], step = 0.05, value = 1.2 }
+speed    = { label = "Change", range = [-1, 1], step = 0.05, value = 0.25 }
+hold     = { label = "Hold", range = [0, 0.9], step = 0.05, value = 0.5 }
+likeness = { label = "Likeness", range = [0, 1], step = 0.05, value = 0.8 }
+edge     = { label = "Ragged edge", range = [0, 1], step = 0.05, value = 0.35, follows = { treble = 0.1 } }
+uneven   = { label = "Unevenness", range = [0, 0.2], step = 0.01, value = 0.04 }
+press    = { label = "Press", range = [0, 2], step = 0.1, value = 0.9 }
+pitch    = { label = "Pitch reach", range = [0, 3], step = 0.1, value = 1 }
+drops    = { label = "Fresh ink", range = [0, 2], step = 0.1, value = 1 }
+fold     = { label = "Fold", range = [0, 1], step = 0.05, value = 0 }
+grain    = { label = "Texture", range = [0, 1], step = 0.05, value = 0.4 }
+rim      = { label = "Dried rim", range = [0, 2], step = 0.1, value = 0.8 }
+stain    = { label = "Window/stain", range = [-1, 1], step = 0.05, value = 0.6 }
+paper    = { label = "Paper", range = [0, 0.6], step = 0.05, value = 0 }
+glow     = { label = "Glow", range = [0, 2], step = 0.1, value = 1.1 }
+tint     = { label = "Tint", range = [0, 1], step = 0.05, value = 0.6 }
+accent   = { label = "Second ink", range = [0, 1], step = 0.05, value = 0.7 }
+hue      = { label = "Colour", range = [0, 1], step = 0.01, value = 0.55 }

@@ -1,15 +1,3 @@
-// Cube (source): a spinning wireframe cube.
-
-struct Params {
-    size: f32,  // slider: Size, 0.1 to 2, step 0.05, default 0.7, follows beat +0.2
-    speed: f32, // slider: Spin, -4 to 4, step 0.1, default 0.6
-    width: f32, // slider: Thickness, 0.005 to 0.1, step 0.005, default 0.02
-    x: f32,     // slider: Left/right, -1.5 to 1.5, step 0.05, default 0
-    y: f32,     // slider: Up/down, -1 to 1, step 0.05, default 0
-    glow: f32,  // slider: Glow, 0 to 2, step 0.1, default 0.6
-    hue: f32,   // slider: Colour, 0 to 1, step 0.01, default 0.05
-};
-
 // A corner on screen, and how near it is.
 fn corner(i: u32) -> vec3f {
     var c = vec3f(f32(i & 1u), f32((i >> 1u) & 1u), f32((i >> 2u) & 1u)) * 2.0 - 1.0;

@@ -1,15 +1,3 @@
-// Terrain (source): hills made of the last few seconds of sound, rolling away.
-
-struct Params {
-    height: f32,  // slider: Height, 0 to 3, step 0.1, default 1
-    horizon: f32, // slider: Horizon, -0.8 to 0.8, step 0.05, default 0.15
-    depth: f32,   // slider: Spacing, 0.03 to 0.5, step 0.01, default 0.14
-    width: f32,   // slider: Thickness, 0.002 to 0.05, step 0.002, default 0.008
-    solid: f32,   // slider: Solid, 0 to 1, step 0.05, default 1
-    hue: f32,     // slider: Colour, 0 to 1, step 0.01, default 0.8
-    spread: f32,  // slider: Rainbow, 0 to 1, step 0.05, default 0.35
-};
-
 const LINES: i32 = 40;
 
 // How high the ground is: bass in the middle, treble at the sides.

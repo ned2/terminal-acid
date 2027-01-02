@@ -72,6 +72,8 @@ pub struct Tempo {
     owed: f32,
     /// The same as `shown`, but it never jumps, and starts again after `LAP`.
     clock: f64,
+    /// How many beats make a bar.
+    pub bar_beats: f32,
     /// Whether it is in time yet.
     locked: bool,
     sure: f32,
@@ -93,6 +95,7 @@ impl Tempo {
             shown: 0.0,
             owed: 0.0,
             clock: 0.0,
+            bar_beats: 4.0,
             locked: false,
             sure: 0.0,
             until_look: LOOK,
@@ -121,9 +124,9 @@ impl Tempo {
         self.swell(1.0)
     }
 
-    /// The same, but once in four beats.
+    /// The same, but once in a bar.
     pub fn bar(&self) -> f32 {
-        self.swell(4.0)
+        self.swell(self.bar_beats as f64)
     }
 
     /// Beats so far, with the part of the one that is going on. It goes on at the

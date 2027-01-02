@@ -1,0 +1,73 @@
+# The settings as they were when they moved to TOML, for the tests.
+
+# Every component has these sliders, before its own.
+[every_component]
+amount = { label = "Amount", range = [0, 1], step = 0.05, value = 1 }
+
+[sound]
+# system, demo or mic
+input = { label = "Input", value = "system" }
+# Each press multiplies or divides this.
+sensitivity = { label = "Sensitivity", range = [0.125, 8], times = 1.25, value = 1 }
+# How clear a beat has to be.
+beat_threshold = { label = "Beat threshold", range = [0.02, 0.6], step = 0.02, value = 0.12 }
+
+[change]
+auto = { label = "Auto", value = true }
+patch_fade = { label = "Patch fade", range = [0, 8], step = 0.25, value = 3, unit = "sec" }
+# One component coming in or going out.
+component_fade = { label = "One component", range = [0, 4], step = 0.05, value = 0.35, unit = "sec" }
+# How long the triggers wait after you have changed something.
+hold = { label = "Wait for you", range = [0, 30], step = 1, value = 5, unit = "sec" }
+
+# What a trigger does is one of surprise, mutate, swap, tweak and preset.
+[triggers.drop]
+on = true
+does = { label = "Does", value = "surprise" }
+# How long the bass has to be away.
+break = { label = "Break", range = [0.5, 8], step = 0.5, value = 3, unit = "sec" }
+
+[triggers.hit]
+on = true
+does = { label = "Does", value = "mutate" }
+rest = { label = "Rest", range = [1, 60], step = 1, value = 10, unit = "sec" }
+
+[triggers.beat]
+on = true
+does = { label = "Does", value = "surprise" }
+rest = { label = "Rest", range = [5, 120], step = 5, value = 45, unit = "sec" }
+
+[surprise]
+# Components at once.
+most_playing = { label = "Most playing", range = [3, 6], step = 1, value = 6 }
+# What surprises and mutations may connect. These keep a picture moving. Drops are
+# too rare for that, and the other clocks need longer than a try-out takes.
+signals = ["bass", "mid", "treble", "beat", "hit", "wave"]
+
+[screen]
+# Pixels on the longest side with Kitty graphics. The terminal scales them up to fit.
+longest_side = { label = "Longest side", range = [320, 2560], step = 160, value = 1280 }
+fps_kitty = { label = "Frame rate", range = [10, 120], step = 5, value = 60, unit = "fps" }
+# Blocks cost far more bytes.
+fps_blocks = { label = "Frame rate", range = [10, 120], step = 5, value = 30, unit = "fps" }
+
+# How long they take to go up and down once. Pulse is always one beat.
+[clocks]
+bar = { label = "Bar", range = [2, 16], step = 1, value = 4, unit = "beats" }
+wave = { label = "Wave", range = [1, 120], step = 1, value = 8, unit = "sec" }
+slow = { label = "Slow", range = [1, 120], step = 1, value = 30, unit = "sec" }
+
+# How strongly a slider follows something new, as a share of its range. Two at full
+# strength would often push it past its end, so the second is weaker.
+[connect]
+first = 0.5
+second = 0.2
+
+[sweep]
+minutes = 10
+# Pictures in the gallery.
+keep = 48
+
+[start]
+# auto, kitty or blocks
+graphics = "auto"

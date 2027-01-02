@@ -666,7 +666,7 @@ fn shape(q: vec2f) -> f32 { return 1.0; }";
     #[test]
     fn broken_shaders_are_reported() {
         let mut r = Renderer::new(16, 16).unwrap();
-        let source = crate::rack::complete(include_str!("shaders/components/cube.wgsl"));
+        let source = crate::rack::whole("cube");
         r.load_component("cube", &source).unwrap();
         for (from, to, want) in [
             ("length(in.uv - 0.5);", "length(in.uv - 0.5;", "line "),

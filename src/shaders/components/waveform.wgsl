@@ -1,14 +1,3 @@
-// Waveform (source): the shape of the sound itself, as a line across the screen.
-
-struct Params {
-    height: f32, // slider: Height, 0 to 2, step 0.05, default 0.5
-    width: f32,  // slider: Thickness, 0.005 to 0.1, step 0.005, default 0.015
-    angle: f32,  // slider: Angle, 0 to 1, step 0.02, default 0
-    place: f32,  // slider: Up/down, -1 to 1, step 0.05, default 0
-    glow: f32,   // slider: Glow, 0 to 2, step 0.1, default 0.6
-    hue: f32,    // slider: Colour, 0 to 1, step 0.01, default 0.5
-};
-
 fn height_at(x: f32) -> f32 {
     return wave(x / (2.0 * aspect().x) + 0.5) * params.height;
 }

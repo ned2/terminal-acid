@@ -1,0 +1,10 @@
+title = "Edges"
+kind = "operator"
+about = "keeps only the outlines, like neon"
+
+[sliders]
+width    = { label = "Thickness", range = [0.5, 8], step = 0.5, value = 1.5 }
+strength = { label = "Strength", range = [0.2, 6], step = 0.2, value = 1.4, follows = { beat = 1.74 } }
+keep     = { label = "Keep picture", range = [0, 1], step = 0.05, value = 0 }
+tint     = { label = "Tint", range = [0, 1], step = 0.05, value = 0 }
+hue      = { label = "Tint colour", range = [0, 1], step = 0.01, value = 0.5 }

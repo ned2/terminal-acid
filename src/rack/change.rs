@@ -242,7 +242,7 @@ mod tests {
     const DT: f32 = 1.0 / 60.0;
 
     fn rack(names: &str, fade: f32) -> Rack {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill(names).unwrap();
         r.set_patch_fade(fade);
         run(&mut r, 1.0);

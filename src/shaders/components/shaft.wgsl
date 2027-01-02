@@ -1,17 +1,3 @@
-// Shaft (operator): puts the picture on the walls of a long shaft, and flies
-// through it.
-
-struct Params {
-    speed: f32,  // slider: Fly, -4 to 4, step 0.1, default 0.4, follows bass +0.1
-    bend: f32,   // slider: Bends, 0 to 2, step 0.1, default 1
-    bank: f32,   // slider: Banking, 0 to 1, step 0.05, default 0.3
-    square: f32, // slider: Square, 0 to 1, step 0.05, default 1
-    count: f32,  // slider: Pictures, 1 to 4, step 1, default 1
-    fog: f32,    // slider: Fog, 0.02 to 0.4, step 0.02, default 0.1
-    pulse: f32,  // slider: Beat light, 0 to 3, step 0.1, default 0.6
-    within: f32, // slider: Shaft within, 0 to 1, step 0.05, default 0
-};
-
 // How far the walls are from the middle, in any direction, is 1.
 fn from_middle(q: vec2f) -> f32 {
     return mix(length(q), max(abs(q.x), abs(q.y)), params.square);

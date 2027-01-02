@@ -1,0 +1,21 @@
+title = "Lasers"
+kind = "source"
+about = "fans of light that sweep through drifting haze, and cross over into new shapes every few beats"
+
+[sliders]
+count  = { label = "Projectors", range = [1, 8], step = 1, value = 5 }
+beams  = { label = "Beams", range = [1, 24], step = 1, value = 9 }
+spread = { label = "Spread", range = [0.1, 2], step = 0.1, value = 1 }
+sweep  = { label = "Sweep", range = [0, 2], step = 0.1, value = 1 }
+every  = { label = "Beats per shape", range = [4, 16], step = 4, value = 8 }
+height = { label = "Height", range = [-1, 2], step = 0.1, value = 1.1 }
+far    = { label = "Distance", range = [2, 12], step = 0.5, value = 5 }
+sheet  = { label = "Sheets", range = [0, 1], step = 0.05, value = 0.15 }
+haze   = { label = "Haze", range = [0, 1], step = 0.05, value = 0.7 }
+width  = { label = "Thickness", range = [0.2, 4], step = 0.1, value = 1 }
+tunnel = { label = "Tunnel", range = [0, 1], step = 0.05, value = 0, follows = { drop = 1 } }
+pitch  = { label = "Pitch glow", range = [0, 3], step = 0.1, value = 1.5 }
+pulse  = { label = "Beat light", range = [0, 3], step = 0.1, value = 1 }
+bright = { label = "Brightness", range = [0, 3], step = 0.1, value = 1 }
+hue    = { label = "Colour", range = [0, 1], step = 0.01, value = 0.42 }
+range  = { label = "Colour range", range = [0, 1], step = 0.05, value = 0.5 }

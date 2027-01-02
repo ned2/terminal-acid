@@ -1,0 +1,10 @@
+title = "Colour shift"
+kind = "operator"
+about = "moves every colour round the wheel, or pulls them apart"
+
+[sliders]
+shift = { label = "Shift", range = [0, 1], step = 0.02, value = 0.3 }
+speed = { label = "Cycle", range = [0, 2], step = 0.05, value = 0 }
+vivid = { label = "Vividness", range = [0, 2], step = 0.05, value = 1 }
+light = { label = "Brightness", range = [0, 3], step = 0.1, value = 1 }
+split = { label = "Split", range = [0, 1], step = 0.05, value = 0, follows = { beat = 0.6 } }

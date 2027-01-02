@@ -1,16 +1,3 @@
-// Flood (operator): the picture stands in dark water. Kicks send rings across it, and
-// high sounds rain on it.
-
-struct Params {
-    level: f32, // slider: Level, -1 to 1, step 0.05, default -0.15
-    film: f32,  // slider: Shallow, 0 to 1, step 0.05, default 0.35
-    chop: f32,  // slider: Chop, 0 to 1, step 0.05, default 0.3
-    smear: f32, // slider: Smear, 0 to 1, step 0.05, default 0.6
-    rings: f32, // slider: Rings, 0 to 2, step 0.1, default 1
-    rain: f32,  // slider: Rain, 0 to 1, step 0.05, default 0.2, follows treble +0.4
-    shine: f32, // slider: Shine, 0 to 2, step 0.1, default 0.9
-    speed: f32, // slider: Flow, -2 to 2, step 0.1, default 0.5
-};
 // The eye looks over flat water, which turns light back by its slope. Waves too fine
 // to see can't be drawn one by one, so they smear what they turn back instead.
 

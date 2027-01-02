@@ -1,26 +1,3 @@
-// Omen (source): ink on a folded page, always about to look like something. It soaks
-// outwards with the sound, and a drop folds the page and opens it on another.
-
-struct Params {
-    size: f32,    // slider: Size, 0.4 to 2, step 0.05, default 1.2
-    speed: f32,   // slider: Change, -1 to 1, step 0.05, default 0.25
-    hold: f32,    // slider: Hold, 0 to 0.9, step 0.05, default 0.5
-    likeness: f32, // slider: Likeness, 0 to 1, step 0.05, default 0.8
-    edge: f32,    // slider: Ragged edge, 0 to 1, step 0.05, default 0.35, follows treble +0.1
-    uneven: f32,  // slider: Unevenness, 0 to 0.2, step 0.01, default 0.04
-    press: f32,   // slider: Press, 0 to 2, step 0.1, default 0.9
-    pitch: f32,   // slider: Pitch reach, 0 to 3, step 0.1, default 1
-    drops: f32,   // slider: Fresh ink, 0 to 2, step 0.1, default 1
-    fold: f32,    // slider: Fold, 0 to 1, step 0.05, default 0
-    grain: f32,   // slider: Texture, 0 to 1, step 0.05, default 0.4
-    rim: f32,     // slider: Dried rim, 0 to 2, step 0.1, default 0.8
-    stain: f32,   // slider: Window/stain, -1 to 1, step 0.05, default 0.6
-    paper: f32,   // slider: Paper, 0 to 0.6, step 0.05, default 0
-    glow: f32,    // slider: Glow, 0 to 2, step 0.1, default 1.1
-    tint: f32,    // slider: Tint, 0 to 1, step 0.05, default 0.6
-    accent: f32,  // slider: Second ink, 0 to 1, step 0.05, default 0.7
-    hue: f32,     // slider: Colour, 0 to 1, step 0.01, default 0.55
-};
 // A few blobs of ink make loose shapes: wings, a mask, two that face each other, a
 // pelvis, an insect, lungs. Noise alone never looks like anything. They move from one
 // shape to another one blob at a time, so it is mostly between two.

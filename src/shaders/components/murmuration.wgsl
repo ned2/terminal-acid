@@ -1,22 +1,3 @@
-// Murmuration (source): thousands of birds that fly as one. Waves run through them on
-// the beat, and a drop scatters them.
-
-struct Params {
-    birds: f32,   // slider: Birds, 1000 to 24000, step 1000, default 14000
-    bird: f32,    // slider: Bird size, 0.3 to 4, step 0.1, default 1
-    size: f32,    // slider: Flock size, 0.3 to 2, step 0.05, default 0.9
-    speed: f32,   // slider: Fly, 0 to 3, step 0.1, default 0.6, follows bass +0.1
-    folding: f32, // slider: Folding, 0 to 2, step 0.1, default 1
-    ripple: f32,  // slider: Ripple, 0 to 2, step 0.1, default 1
-    scatter: f32, // slider: Scatter, 0 to 2, step 0.1, default 1
-    pitch: f32,   // slider: Pitch glow, 0 to 2, step 0.1, default 0.7
-    streak: f32,  // slider: Streaks, 0 to 5, step 0.1, default 0
-    light: f32,   // slider: Brightness, 0 to 2, step 0.1, default 1.3
-    dark: f32,    // slider: Silhouette, 0 to 1, step 0.05, default 0
-    dusk: f32,    // slider: Dusk, 0 to 1, step 0.05, default 0.2
-    hue: f32,     // slider: Colour, 0 to 1, step 0.01, default 0.52
-    range: f32,   // slider: Colour range, 0 to 1, step 0.05, default 0.3
-};
 // Real flocks are thin, and denser at the edge. The dark bands in them are where the
 // flock folds over, and where the birds roll to one side and show more wing.
 

@@ -14,6 +14,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
 use crate::help::Panel;
+use crate::settings::Settings;
 use crate::view::Room;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,8 +50,6 @@ impl Graphics {
 /// Clickable, at the right end of the status line.
 const BUTTONS: &str = "e controls | F11 full screen | ? help ";
 
-/// Longest side of a Kitty frame. The terminal scales it up to fit.
-const MAX_SIDE: f32 = 1280.0;
 /// How much of the picture shows through the help, and the grey over the rest.
 const THROUGH: f32 = 0.25;
 const GREY: f32 = 28.0;
@@ -61,6 +60,10 @@ const PATIENCE: Duration = Duration::from_secs(1);
 
 pub struct Screen {
     graphics: Graphics,
+    /// Longest side of a Kitty frame. The terminal scales it up to fit.
+    longest_side: f32,
+    /// Frames a second with Kitty graphics, and with blocks.
+    fps: [f32; 2],
     pub cols: u16,
     pub rows: u16,
     /// Columns taken by the sidebar on the right; 0 when it is closed.
@@ -80,11 +83,13 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn open(graphics: Graphics) -> io::Result<Self> {
+    pub fn open(graphics: Graphics, config: &Settings) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         // From here on, dropping this puts the terminal back, even on an error.
         let mut screen = Self {
             graphics,
+            longest_side: config.longest_side.value,
+            fps: [config.fps_kitty.value, config.fps_blocks.value],
             cols: 0,
             rows: 0,
             sidebar: 0,
@@ -180,18 +185,17 @@ impl Screen {
             _ => (8.0, 16.0),
         };
         let (w, h) = (cols as f32 * cell_w, rows as f32 * cell_h);
-        let scale = (MAX_SIDE / w.max(h)).min(1.0);
+        let scale = (self.longest_side / w.max(h)).min(1.0);
         (((w * scale) as u32).max(1), ((h * scale) as u32).max(1))
     }
 
-    /// Time from one frame to the next. Blocks cost far more bytes than Kitty
-    /// graphics.
+    /// Time from one frame to the next.
     pub fn interval(&self) -> Duration {
         let fps = match self.graphics {
-            Graphics::Kitty => 60.0,
-            Graphics::Blocks => 30.0,
+            Graphics::Kitty => self.fps[0],
+            Graphics::Blocks => self.fps[1],
         };
-        Duration::from_secs_f64(1.0 / fps)
+        Duration::from_secs_f64(1.0 / f64::from(fps))
     }
 
     /// Goes over to blocks if the terminal never reads the pictures. Returns whether
@@ -519,6 +523,8 @@ mod tests {
             let path = std::env::temp_dir().join(format!("terminal-acid-{}", std::process::id()));
             let mut screen = Screen {
                 graphics: Graphics::Kitty,
+                longest_side: 1280.0,
+                fps: [60.0, 30.0],
                 cols: 80,
                 rows: 24,
                 sidebar: 0,

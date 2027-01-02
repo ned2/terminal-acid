@@ -8,8 +8,11 @@ mod marks;
 mod rack;
 mod render;
 mod screen;
+mod settings;
 mod shaders;
+mod signals;
 mod slider;
+mod spec;
 mod status;
 mod tempo;
 mod view;
@@ -62,17 +65,18 @@ Keys: shift with an arrow  select a component    space  bring it in or out
       +/-  sensitivity    q  quit
       F11  full screen: only the picture, until F11 or esc
 
-Edits in src/shaders show up as soon as you save, and a new file in
-src/shaders/components becomes a new component.";
+Edits in src/shaders show up as soon as you save. A new .wgsl file in
+src/shaders/components, with a .toml file beside it, becomes a new component.";
 
 struct Options {
-    source: Source,
-    graphics: Graphics,
+    /// What to use instead of what the settings say.
+    source: Option<Source>,
+    graphics: Option<Graphics>,
     snapshot: Option<String>,
     /// The name of a patch, or a list of components.
     patch: Option<String>,
-    /// Fill the gallery for this many minutes, without showing anything.
-    sweep: Option<f32>,
+    /// Fill the gallery without showing anything, for this many minutes if it says so.
+    sweep: Option<Option<f32>>,
     gallery: bool,
     /// Where to save the drops you mark, and where to read them from.
     mark: Option<String>,
@@ -81,8 +85,8 @@ struct Options {
 
 fn options() -> Result<Option<Options>> {
     let mut o = Options {
-        source: Source::System,
-        graphics: Graphics::detect(),
+        source: None,
+        graphics: None,
         snapshot: None,
         patch: None,
         sweep: None,
@@ -93,19 +97,19 @@ fn options() -> Result<Option<Options>> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--mic" => o.source = Source::Mic,
-            "--system" => o.source = Source::System,
-            "--demo" => o.source = Source::Demo,
+            "--mic" => o.source = Some(Source::Mic),
+            "--system" => o.source = Some(Source::System),
+            "--demo" => o.source = Some(Source::Demo),
             "--patch" => o.patch = Some(args.next().context("--patch needs a name")?),
             "--graphics" => {
-                o.graphics = match args.next().as_deref() {
+                o.graphics = Some(match args.next().as_deref() {
                     Some("kitty") => Graphics::Kitty,
                     Some("blocks") => Graphics::Blocks,
                     _ => bail!("--graphics needs kitty or blocks"),
-                }
+                })
             }
             "--snapshot" => o.snapshot = Some(args.next().context("--snapshot needs a file name")?),
-            "--sweep" => o.sweep = Some(10.0),
+            "--sweep" => o.sweep = Some(None),
             "--mark" => o.mark = Some(args.next().context("--mark needs a file name")?),
             "--check" => o.check = Some(args.next().context("--check needs a file name")?),
             "--gallery" => o.gallery = true,
@@ -113,11 +117,11 @@ fn options() -> Result<Option<Options>> {
             other if other.starts_with("--patch=") => o.patch = Some(other[8..].to_owned()),
             other if other.starts_with("--sweep=") => {
                 let minutes = other[8..].parse().ok();
-                o.sweep = Some(
+                o.sweep = Some(Some(
                     minutes
                         .filter(|m| (0.0..=10_000.0).contains(m))
                         .context("--sweep= needs a number of minutes")?,
-                );
+                ));
             }
             other => bail!("unknown option {other} (try --help)"),
         }
@@ -141,6 +145,7 @@ fn main() -> Result<()> {
     let mut rack = Rack::load();
     if let Some(minutes) = options.sweep {
         let mut renderer = Renderer::new(16, 16)?;
+        let minutes = minutes.unwrap_or(rack.config.sweep_minutes);
         let time = Duration::from_secs_f32(minutes * 60.0);
         return rack
             .sweep(&mut renderer, time, &*stop_signals()?)
@@ -173,14 +178,21 @@ fn stop_signals() -> Result<Arc<AtomicBool>> {
 fn run(options: &Options, rack: &mut Rack) -> Result<()> {
     // Open the GPU before touching the terminal, so errors print normally.
     let mut renderer = Renderer::new(16, 16)?;
-    let mut capture = Capture::start(options.source);
+    let mut capture = Capture::start(options.source.unwrap_or(rack.config.input));
     let mut analyser = Analyser::new();
+    analyser.gain = rack.config.sensitivity.value;
     if let Some(path) = &options.mark {
         let notes = Notes::open(path).with_context(|| format!("could not write {path}"))?;
         analyser.beats.notes = Some(notes);
     }
     let stop = stop_signals()?;
-    let mut screen = Screen::open(options.graphics)?;
+    let mut screen = Screen::open(
+        options
+            .graphics
+            .or(rack.config.graphics)
+            .unwrap_or_else(Graphics::detect),
+        &rack.config,
+    )?;
     let mut view = View::default();
     let (w, h) = screen.picture_size();
     renderer.resize(w, h);
@@ -236,8 +248,12 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
                             analyser.beats.notes = notes;
                             analyser.gain = gain;
                         }
-                        Action::Louder => analyser.gain = (analyser.gain * 1.25).min(8.0),
-                        Action::Quieter => analyser.gain = (analyser.gain / 1.25).max(0.125),
+                        Action::Louder => {
+                            analyser.gain = rack.config.sensitivity.louder(analyser.gain);
+                        }
+                        Action::Quieter => {
+                            analyser.gain = rack.config.sensitivity.quieter(analyser.gain);
+                        }
                     }
                 }
                 Event::Mouse(mouse) => {
@@ -266,6 +282,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
             return Ok(());
         }
         analyser.beats.margin = rack.beat_threshold();
+        analyser.beats.tempo.bar_beats = rack.config.bar.value;
         analyser.beats.hits.long = rack.drop_break();
         let levels = analyser.listen(&samples, fresh, dt);
 
@@ -346,6 +363,7 @@ fn snapshot(path: &str, rack: &mut Rack) -> Result<()> {
         bail!("shader error: {e}");
     }
     let mut analyser = Analyser::new();
+    analyser.beats.tempo.bar_beats = rack.config.bar.value;
     let mut samples = vec![0.0; BUFFER];
     let mut pixels = Vec::new();
     let dt = 1.0 / 60.0;

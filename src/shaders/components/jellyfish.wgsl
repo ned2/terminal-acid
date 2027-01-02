@@ -1,21 +1,3 @@
-// Jellyfish (source): see-through bells that squeeze on the beat and trail long
-// tentacles, which the sound runs down.
-
-struct Params {
-    count: f32,     // slider: How many, 1 to 12, step 1, default 7
-    size: f32,      // slider: Size, 0.1 to 1, step 0.05, default 0.45
-    speed: f32,     // slider: Swim, 0 to 3, step 0.1, default 0.4, follows bass +0.1
-    squeeze: f32,   // slider: Squeeze, 0 to 1, step 0.05, default 0.7
-    tentacles: f32, // slider: Tentacles, 0 to 24, step 1, default 12
-    long: f32,      // slider: Length, 0.5 to 5, step 0.1, default 2.6
-    sway: f32,      // slider: Sway, 0 to 2, step 0.1, default 1
-    shiver: f32,    // slider: Shiver, 0 to 1, step 0.05, default 0.1, follows treble +0.3
-    pitch: f32,     // slider: Pitch glow, 0 to 4, step 0.1, default 2
-    clear: f32,     // slider: See-through, 0 to 1, step 0.05, default 0.6
-    glow: f32,      // slider: Glow, 0 to 2, step 0.1, default 0.8
-    hue: f32,       // slider: Colour, 0 to 1, step 0.01, default 0.3
-    range: f32,     // slider: Colour range, 0 to 1, step 0.05, default 0.3
-};
 // A bell is the top of a thin ball. Its skin never stretches, so when it opens less
 // wide the ball is bigger. Both of its walls are seen, and the sides shine, as there
 // the skin is seen along its length.

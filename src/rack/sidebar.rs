@@ -2,8 +2,9 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
-use super::auto::{DOES, MODES};
+use super::auto::MODES;
 use super::{AUTO, Entry, Kind, Knob, Menu, Rack, THRESHOLD};
+use crate::settings::DOES;
 
 pub const WIDTH: u16 = 48;
 
@@ -214,18 +215,19 @@ impl Rack {
                     Some(THRESHOLD) if self.beat_light => (&[], (BRIGHT, "●")),
                     Some(THRESHOLD) => (&[], (DIM, "·")),
                     Some(AUTO) => (&MODES, (DIM, "")),
-                    _ => (&[], (DIM, "sec")),
+                    _ => (&[], (DIM, self.knob_at(i).param.unit.as_str())),
                 };
                 let knob = self.knob_at(i);
                 draw_knob(knob, i == self.knob, LABEL + WIDER, names, Some(tag))
             }
             Row::Knob(i) if self.trigger.is_some() => {
                 let k = self.knob_at(i);
-                let (names, tag): (&[&str], _) = match k.param.name.as_str() {
-                    "does" => (&DOES, ""),
-                    _ => (&[], "sec"),
+                let names: &[&str] = match k.param.name.as_str() {
+                    "does" => &DOES,
+                    _ => &[],
                 };
-                draw_knob(k, i == self.knob, LABEL, names, Some((DIM, tag)))
+                let unit = Some((DIM, k.param.unit.as_str()));
+                draw_knob(k, i == self.knob, LABEL, names, unit)
             }
             Row::Knob(i) => draw_knob(self.knob_at(i), i == self.knob, LABEL, &[], None),
             Row::Picks(two) => self.pair(two, |i| self.draw_pick(i)),
@@ -450,7 +452,8 @@ impl Rack {
                         self.connect_selected(kind);
                     }
                     MouseEventKind::Down(MouseButton::Right) if let Some(kind) = follows => {
-                        self.knob_at_mut(i).disconnect(kind);
+                        let usual = self.config.connect;
+                        self.knob_at_mut(i).disconnect(kind, usual);
                     }
                     MouseEventKind::ScrollUp if let Some(kind) = follows => {
                         self.knob_at_mut(i).deepen(kind, 0.1);
@@ -640,7 +643,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn rack() -> Rack {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.compile(&mut crate::render::Renderer::new(16, 16).unwrap());
         r.fill("hexagons,cube,kaleidoscope,trails").unwrap();
         r.slots[2].on = false;
@@ -677,8 +680,12 @@ mod tests {
     /// The track of a slider from 0 to 1.1, whose cells are 0.1 apart. Clocks are
     /// `c`, signals `s`, and what those take back from the clock `-`.
     fn track(set: f32, clock: Option<f32>, heard: Option<f32>) -> String {
-        let line = "a: f32, // slider: A, 0 to 1.1, step 0.1, default 0";
-        let mut k = Knob::new(crate::slider::parse_field(line).unwrap());
+        let mut k = Knob::new(crate::slider::Param {
+            max: 1.1,
+            step: 0.1,
+            decimals: 1,
+            ..crate::slider::Param::choice("a", "A", 2, 0)
+        });
         k.param.value = set;
         let link = |signal| {
             move |push: f32| Link {
@@ -695,7 +702,7 @@ mod tests {
             beat: 1.0,
             ..Default::default()
         };
-        k.update(&levels, 0.0, 0.0);
+        k.update(&levels, crate::settings::Settings::fixed().pace(), 0.0, 0.0);
         let line = draw_knob(&k, false, LABEL, &[], None);
         let mut cells = String::new();
         for part in line.split('\x1b').skip(1) {
@@ -844,7 +851,7 @@ mod tests {
                 }
             }
         }
-        let empty = Rack::new().draw(20);
+        let empty = Rack::fixed().draw(20);
         assert!(empty.len() == 20 && empty.iter().all(|l| width(l) == WIDTH as usize));
     }
 

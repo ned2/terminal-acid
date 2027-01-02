@@ -1,22 +1,3 @@
-// City (source): flies down the streets of a neon city. What the sources before it
-// draw is the sky, far behind the towers.
-
-struct Params {
-    speed: f32,    // slider: Fly, -4 to 4, step 0.1, default 0.5, follows bass +0.1
-    height: f32,   // slider: Towers, 0 to 3, step 0.1, default 1
-    altitude: f32, // slider: Altitude, 0.2 to 5, step 0.1, default 0.9
-    weave: f32,    // slider: Weaving, 0 to 1, step 0.05, default 0.5
-    bank: f32,     // slider: Banking, 0 to 1, step 0.05, default 0.4
-    rise: f32,     // slider: Pitch height, 0 to 2, step 0.1, default 0.3
-    windows: f32,  // slider: Windows, 0 to 1, step 0.05, default 0.5
-    neon: f32,     // slider: Neon, 0 to 3, step 0.1, default 1
-    pulse: f32,    // slider: Beat light, 0 to 3, step 0.1, default 1.2
-    fog: f32,      // slider: Fog, 0.02 to 0.3, step 0.02, default 0.06
-    haze: f32,     // slider: Haze, 0 to 2, step 0.1, default 0.4, follows bass +0.2
-    spire: f32,    // slider: Spire, 0 to 1, step 0.05, default 0
-    lift: f32,     // slider: Sky height, -0.5 to 1, step 0.05, default 0.3
-    hue: f32,      // slider: Colour, 0 to 1, step 0.01, default 0.5
-};
 // Blocks are squares of 1 by 1, and the street is the two rows in the middle.
 
 const GAP: f32 = 0.1; // between a tower and the edge of its block

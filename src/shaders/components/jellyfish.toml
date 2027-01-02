@@ -1,0 +1,18 @@
+title = "Jellyfish"
+kind = "source"
+about = "see-through bells that squeeze on the beat and trail long tentacles, which the sound runs down"
+
+[sliders]
+count     = { label = "How many", range = [1, 12], step = 1, value = 7 }
+size      = { label = "Size", range = [0.1, 1], step = 0.05, value = 0.45 }
+speed     = { label = "Swim", range = [0, 3], step = 0.1, value = 0.4, follows = { bass = 0.3 } }
+squeeze   = { label = "Squeeze", range = [0, 1], step = 0.05, value = 0.7 }
+tentacles = { label = "Tentacles", range = [0, 24], step = 1, value = 12 }
+long      = { label = "Length", range = [0.5, 5], step = 0.1, value = 2.6 }
+sway      = { label = "Sway", range = [0, 2], step = 0.1, value = 1 }
+shiver    = { label = "Shiver", range = [0, 1], step = 0.05, value = 0.1, follows = { treble = 0.3 } }
+pitch     = { label = "Pitch glow", range = [0, 4], step = 0.1, value = 2 }
+clear     = { label = "See-through", range = [0, 1], step = 0.05, value = 0.6 }
+glow      = { label = "Glow", range = [0, 2], step = 0.1, value = 0.8 }
+hue       = { label = "Colour", range = [0, 1], step = 0.01, value = 0.3 }
+range     = { label = "Colour range", range = [0, 1], step = 0.05, value = 0.3 }

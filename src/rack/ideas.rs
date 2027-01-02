@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use super::evolve::{GLIMPSE, Moment, SMALL, audition};
 use super::{Rack, Slot};
 use crate::render::Renderer;
+use crate::settings::Pace;
 
 /// Give up looking for something good after this many duds.
 const TRIES: usize = 12;
@@ -222,7 +223,7 @@ impl Rack {
     pub(super) fn notice_changes(&mut self) {
         let basis = self.basis();
         if self.ideas.check(basis) {
-            self.auto.changed();
+            self.auto.changed(self.config.hold.value);
         }
     }
 
@@ -291,7 +292,7 @@ impl Rack {
             self.components.iter().filter_map(working).collect()
         });
         helper.shaders = Some(self.shaders);
-        Some(helper.try_out(slots, shaders))
+        Some(helper.try_out(slots, self.config.pace(), shaders))
     }
 
     fn carry_out(&mut self, idea: Idea) {
@@ -325,6 +326,7 @@ struct Job {
     /// The names and sources of all the components, if any have changed.
     shaders: Option<Vec<(String, String)>>,
     slots: Vec<Slot>,
+    pace: Pace,
 }
 
 /// The thread that tries out ideas.
@@ -358,7 +360,7 @@ impl Helper {
     }
 
     /// Drops what it was doing for this, and returns its number.
-    fn try_out(&self, slots: Vec<Slot>, shaders: Option<Vec<(String, String)>>) -> u64 {
+    fn try_out(&self, slots: Vec<Slot>, pace: Pace, shaders: Option<Vec<(String, String)>>) -> u64 {
         let number = self.latest.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(jobs) = &self.jobs {
             // If it has stopped, `listen` will notice.
@@ -366,6 +368,7 @@ impl Helper {
                 number,
                 shaders,
                 slots,
+                pace,
             });
         }
         number
@@ -400,7 +403,7 @@ fn work(jobs: &Receiver<Job>, verdicts: &Sender<(u64, bool)>, latest: &AtomicU64
             }
         }
         let go_on = || latest.load(Ordering::Relaxed) == job.number;
-        let good = audition(&mut renderer, &job.slots, GLIMPSE, &go_on).is_ok();
+        let good = audition(&mut renderer, &job.slots, job.pace, GLIMPSE, &go_on).is_ok();
         if verdicts.send((job.number, good)).is_err() {
             return;
         }
@@ -414,7 +417,7 @@ mod tests {
 
     fn rack(names: &str) -> Rack {
         let mut renderer = Renderer::new(64, 36).unwrap();
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.compile(&mut renderer);
         r.fill(names).unwrap();
         r

@@ -1,12 +1,15 @@
-// Shared by all the components. Each file in components/ is one component. Its
-// first line gives its name and kind:
+// Shared by all the components. Each one is two files in components/: a shader, such
+// as cube.wgsl, and cube.toml beside it, with its title, its kind and its sliders:
 //
-//   // Cube (source): what it does
-//   // Twist (operator): what it does
+//   title = "Cube"
+//   kind = "source"                    or "operator"
+//   about = "a spinning cube"
 //
-// and it provides:
+//   [sliders]
+//   glow = { label = "Glow", range = [0, 5], step = 0.1, value = 1 }
 //
-//   struct Params { ... }              its sliders
+// The shader provides:
+//
 //   fn part(p: vec2f) -> vec3f         the picture after this component
 //
 // `p` has 0 in the middle, y from -1 (top) to 1 (bottom), and x in the same scale.
@@ -27,13 +30,14 @@
 // the next, so work out everything from `i` and the time. Ones without a size are
 // left out.
 //
-// Sliders look like this, and appear in the sidebar as soon as you save:
-//   glow: f32, // slider: Glow, 0 to 5, step 0.1, default 1
+// Each slider is a number here, such as `params.glow`, and appears in the sidebar as
+// soon as you save both files. One can start out connected to the music. The number is
+// how much is added to its value when the signal is at its highest:
 //
-// One can start out connected to the music, by up to the given part of its
-// range, in tenths, as patches keep no more than that. The signals are bass, mid,
-// treble, beat, pulse, hit, drop and wave:
-//   zoom: f32, // slider: Zoom, 0 to 3, step 0.1, default 1, follows bass +0.2
+//   zoom = { label = "Zoom", range = [0, 3], step = 0.1, value = 1, follows = { bass = 0.6 } }
+//
+// The signals are bass, mid, treble, beat, hit and drop, and the clocks pulse, bar, wave
+// and slow. It can follow one of each. Patches keep the strength in tenths of the range.
 //
 // A slider called `speed` is special: `me.phase` moves on by that much each
 // second, so it stays smooth while the music moves the slider.

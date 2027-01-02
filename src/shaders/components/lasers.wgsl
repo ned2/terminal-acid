@@ -1,24 +1,3 @@
-// Lasers (source): fans of light that sweep through drifting haze, and cross over
-// into new shapes every few beats.
-
-struct Params {
-    count: f32,  // slider: Projectors, 1 to 8, step 1, default 5
-    beams: f32,  // slider: Beams, 1 to 24, step 1, default 9
-    spread: f32, // slider: Spread, 0.1 to 2, step 0.1, default 1
-    sweep: f32,  // slider: Sweep, 0 to 2, step 0.1, default 1
-    every: f32,  // slider: Beats per shape, 4 to 16, step 4, default 8
-    height: f32, // slider: Height, -1 to 2, step 0.1, default 1.1
-    far: f32,    // slider: Distance, 2 to 12, step 0.5, default 5
-    sheet: f32,  // slider: Sheets, 0 to 1, step 0.05, default 0.15
-    haze: f32,   // slider: Haze, 0 to 1, step 0.05, default 0.7
-    width: f32,  // slider: Thickness, 0.2 to 4, step 0.1, default 1
-    tunnel: f32, // slider: Tunnel, 0 to 1, step 0.05, default 0, follows drop +1.0
-    pitch: f32,  // slider: Pitch glow, 0 to 3, step 0.1, default 1.5
-    pulse: f32,  // slider: Beat light, 0 to 3, step 0.1, default 1
-    bright: f32, // slider: Brightness, 0 to 3, step 0.1, default 1
-    hue: f32,    // slider: Colour, 0 to 1, step 0.01, default 0.42
-    range: f32,  // slider: Colour range, 0 to 1, step 0.05, default 0.5
-};
 // The eye is at 0, and looks along z. A fan is flat, so a ray meets it once, and the
 // place on it says how near the beams are. So they cost the same however many there
 // are, and haze can drift between them.

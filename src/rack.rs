@@ -21,8 +21,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::audio::Levels;
 use crate::render::{Blend, Layer, Renderer};
+use crate::settings::{Pace, Settings, Strengths};
 use crate::shaders::{FOLDER, INTERVAL, read, read_all};
-use crate::slider::{self, Param};
+use crate::signals::{Kind, Link, Signal};
+use crate::slider::Param;
+use crate::spec::Spec;
 use auto::{Auto, Trigger};
 use change::Changes;
 use evolve::{Moment, Rng};
@@ -33,67 +36,53 @@ use patches::{Answer, Entry, Store};
 pub use sidebar::WIDTH;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
-const BUILT_IN: [(&str, &str); 32] = [
-    ("waveform", include_str!("shaders/components/waveform.wgsl")),
-    (
-        "equaliser",
-        include_str!("shaders/components/equaliser.wgsl"),
-    ),
-    ("cube", include_str!("shaders/components/cube.wgsl")),
-    ("hexagons", include_str!("shaders/components/hexagons.wgsl")),
-    (
-        "starfield",
-        include_str!("shaders/components/starfield.wgsl"),
-    ),
-    (
-        "shockwave",
-        include_str!("shaders/components/shockwave.wgsl"),
-    ),
-    ("terrain", include_str!("shaders/components/terrain.wgsl")),
-    ("orb", include_str!("shaders/components/orb.wgsl")),
-    ("glyphs", include_str!("shaders/components/glyphs.wgsl")),
-    ("matrix", include_str!("shaders/components/matrix.wgsl")),
-    ("seraph", include_str!("shaders/components/seraph.wgsl")),
-    (
-        "tesseract",
-        include_str!("shaders/components/tesseract.wgsl"),
-    ),
-    ("lasers", include_str!("shaders/components/lasers.wgsl")),
-    (
-        "jellyfish",
-        include_str!("shaders/components/jellyfish.wgsl"),
-    ),
-    ("omen", include_str!("shaders/components/omen.wgsl")),
-    (
-        "murmuration",
-        include_str!("shaders/components/murmuration.wgsl"),
-    ),
+/// Each component's shader, and what the file beside it says.
+macro_rules! built_in {
+    ($($name:literal),* $(,)?) => {
+        [$((
+            $name,
+            include_str!(concat!("shaders/components/", $name, ".wgsl")),
+            include_str!(concat!("shaders/components/", $name, ".toml")),
+        )),*]
+    };
+}
+const BUILT_IN: [(&str, &str, &str); 32] = built_in![
+    "waveform",
+    "equaliser",
+    "cube",
+    "hexagons",
+    "starfield",
+    "shockwave",
+    "terrain",
+    "orb",
+    "glyphs",
+    "matrix",
+    "seraph",
+    "tesseract",
+    "lasers",
+    "jellyfish",
+    "omen",
+    "murmuration",
     // Last, as the other sources are its sky.
-    ("city", include_str!("shaders/components/city.wgsl")),
+    "city",
     // Each operator works on what the ones before it made: tiles folded by the
     // kaleidoscope look better than a tiled kaleidoscope, for example.
-    ("tile", include_str!("shaders/components/tile.wgsl")),
-    ("glitch", include_str!("shaders/components/glitch.wgsl")),
-    ("slitscan", include_str!("shaders/components/slitscan.wgsl")),
-    (
-        "kaleidoscope",
-        include_str!("shaders/components/kaleidoscope.wgsl"),
-    ),
-    (
-        "elsewhere",
-        include_str!("shaders/components/elsewhere.wgsl"),
-    ),
-    ("shaft", include_str!("shaders/components/shaft.wgsl")),
-    ("twist", include_str!("shaders/components/twist.wgsl")),
-    ("hologram", include_str!("shaders/components/hologram.wgsl")),
-    ("trails", include_str!("shaders/components/trails.wgsl")),
-    ("colour", include_str!("shaders/components/colour.wgsl")),
-    ("edges", include_str!("shaders/components/edges.wgsl")),
-    ("relief", include_str!("shaders/components/relief.wgsl")),
-    ("flood", include_str!("shaders/components/flood.wgsl")),
-    ("polar", include_str!("shaders/components/polar.wgsl")),
+    "tile",
+    "glitch",
+    "slitscan",
+    "kaleidoscope",
+    "elsewhere",
+    "shaft",
+    "twist",
+    "hologram",
+    "trails",
+    "colour",
+    "edges",
+    "relief",
+    "flood",
+    "polar",
     // Its tiles would be torn up by anything that comes after.
-    ("mosaic", include_str!("shaders/components/mosaic.wgsl")),
+    "mosaic",
 ];
 
 /// Those that are out cost nothing to draw.
@@ -102,22 +91,8 @@ const MAX_SLOTS: usize = 48;
 const THRESHOLD: usize = 0;
 const FADE_TIME: usize = 1;
 const AUTO: usize = 2;
-/// Seconds for a single component to come in or go out.
-const FADE: f32 = 0.35;
-/// Seconds for the wave to go up and down, and for the slow one.
-const WAVE_PERIOD: f32 = 8.0;
-const SLOW_PERIOD: f32 = 30.0;
-/// Every component has this slider first; the rest come from its shader.
-const AMOUNT: &str = "amount: f32, // slider: Amount, 0 to 1, step 0.05, default 1";
-/// These are the same whatever is playing.
-const SHARED: [&str; 3] = [
-    "beat_threshold: f32, // slider: Beat threshold, 0.02 to 0.6, step 0.02, default 0.12",
-    "patch_fade: f32, // slider: Patch fade, 0 to 8, step 0.25, default 3",
-    // Its positions have names, in auto.rs.
-    "auto: f32, // slider: Auto, 0 to 1, step 1, default 1",
-];
-
-/// The whole shader for a component. It comes first, to keep its line numbers.
+/// The whole shader for a component but for its sliders. It comes first, to keep its
+/// line numbers.
 pub fn complete(component: &str) -> String {
     join(component, COMMON)
 }
@@ -128,6 +103,28 @@ fn join(component: &str, common: &str) -> String {
         whole += source;
     }
     whole + common
+}
+
+/// Its sliders, for the end of the whole shader.
+fn declare(params: &[Param]) -> String {
+    let fields: String = params
+        .iter()
+        .map(|p| format!("    {}: f32,\n", p.name))
+        .collect();
+    // It can't be empty.
+    let fields = if fields.is_empty() {
+        "    unused: f32,\n"
+    } else {
+        &fields
+    };
+    format!("struct Params {{\n{fields}}};\n")
+}
+
+/// For tests: the whole shader of a component that ships.
+#[cfg(test)]
+pub fn whole(component: &str) -> String {
+    let (_, source, spec) = BUILT_IN.iter().find(|c| c.0 == component).unwrap();
+    complete(source) + &declare(&Spec::read(spec).unwrap().params)
 }
 
 /// The files that a component needs besides common.wgsl, for what it does.
@@ -141,128 +138,6 @@ fn extras(component: &str) -> impl Iterator<Item = (&str, &str)> {
     ];
     wanted.into_iter().flatten()
 }
-
-/// Where a signal comes from. A slider can follow one of each.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
-    /// Steady time. It goes on whatever there is to hear, or by the tempo.
-    Clock,
-    /// What is heard right now.
-    Heard,
-}
-
-impl Kind {
-    const ALL: [Self; 2] = [Self::Clock, Self::Heard];
-
-    fn other(self) -> Self {
-        match self {
-            Self::Clock => Self::Heard,
-            Self::Heard => Self::Clock,
-        }
-    }
-
-    /// Everything of this kind, in the order that its key goes through them.
-    fn signals(self) -> &'static [Signal] {
-        let (clocks, heard) = Signal::ALL.split_at(CLOCKS);
-        match self {
-            Self::Clock => clocks,
-            Self::Heard => heard,
-        }
-    }
-}
-
-/// A number from 0 to 1 that changes over time.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Signal {
-    // The clocks, the fastest first.
-    Pulse,
-    Bar,
-    Wave,
-    Slow,
-    // What is heard.
-    Bass,
-    Mid,
-    Treble,
-    Beat,
-    Hit,
-    Drop,
-}
-
-/// How many of them are clocks.
-const CLOCKS: usize = 4;
-
-impl Signal {
-    const ALL: [Self; 10] = [
-        Self::Pulse,
-        Self::Bar,
-        Self::Wave,
-        Self::Slow,
-        Self::Bass,
-        Self::Mid,
-        Self::Treble,
-        Self::Beat,
-        Self::Hit,
-        Self::Drop,
-    ];
-    /// The ones that keep a picture moving, for making patches up. Drops are
-    /// too rare for that, and the other clocks need longer than a try-out takes.
-    const LIVELY: [Self; 6] = [
-        Self::Bass,
-        Self::Mid,
-        Self::Treble,
-        Self::Beat,
-        Self::Hit,
-        Self::Wave,
-    ];
-
-    fn kind(self) -> Kind {
-        if (self as usize) < CLOCKS {
-            Kind::Clock
-        } else {
-            Kind::Heard
-        }
-    }
-
-    fn name(self) -> &'static str {
-        [
-            "pulse", "bar", "wave", "slow", "bass", "mid", "treble", "beat", "hit", "drop",
-        ][self as usize]
-    }
-
-    fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.name() == name)
-    }
-
-    fn value(self, l: &Levels, time: f32) -> f32 {
-        let wave = |period: f32| 0.5 - 0.5 * (time * std::f32::consts::TAU / period).cos();
-        // Levels average 1, so an ordinary moment is about a half.
-        match self {
-            Self::Pulse => l.pulse,
-            Self::Bar => l.bar,
-            Self::Wave => wave(WAVE_PERIOD),
-            Self::Slow => wave(SLOW_PERIOD),
-            Self::Bass => (l.bass / 2.0).min(1.0),
-            Self::Mid => (l.mid / 2.0).min(1.0),
-            Self::Treble => (l.treble / 2.0).min(1.0),
-            Self::Beat => l.beat,
-            Self::Hit => l.hit,
-            Self::Drop => l.drop,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct Link {
-    signal: Signal,
-    /// How far the signal moves the slider: 1 is its whole range, upwards.
-    depth: f32,
-}
-
-/// How strongly a slider follows something at first...
-const DEPTH: f32 = 0.5;
-/// ...and if it follows something else already. Both together would often push it
-/// past its end.
-const SECOND_DEPTH: f32 = 0.2;
 
 /// A slider that can follow a clock and something heard, both at once.
 #[derive(Clone)]
@@ -305,23 +180,17 @@ impl Knob {
 
     /// Puts it back as it came, with the connection it comes with, if any.
     fn reset(&mut self) {
-        self.links = [None; 2];
+        self.links = self.param.follows;
         self.depths = [None; 2];
         self.moved = None;
         self.param.value = self.param.default;
-        if let Some((signal, depth)) = &self.param.follows
-            && let Some(signal) = Signal::named(signal)
-        {
-            let depth = *depth;
-            self.links[signal.kind() as usize] = Some(Link { signal, depth });
-        }
     }
 
-    fn update(&mut self, levels: &Levels, time: f32, dt: f32) {
+    fn update(&mut self, levels: &Levels, pace: Pace, time: f32, dt: f32) {
         let p = &self.param;
         let push = self
             .links
-            .map(|l| l.map_or(0.0, |l| l.depth * l.signal.value(levels, time)));
+            .map(|l| l.map_or(0.0, |l| l.depth * l.signal.value(levels, pace, time)));
         let at = |push: f32| (p.value + push * (p.max - p.min)).clamp(p.min, p.max);
         let target = at(push[0] + push[1]);
         if let Some(from) = self.glide_from.take() {
@@ -343,7 +212,7 @@ impl Knob {
 
     /// Connects to a signal instead of any other of its kind. The first connection
     /// puts the slider halfway up its range at most, so that there is room to move.
-    fn connect(&mut self, signal: Signal) {
+    fn connect(&mut self, signal: Signal, usual: Strengths) {
         let kind = signal.kind();
         let alone = self.link(kind.other()).is_none();
         let depth = match self.link(kind) {
@@ -351,10 +220,10 @@ impl Knob {
             None => {
                 if alone {
                     let (from, p) = (self.param.value, &mut self.param);
-                    p.set(from.min(p.max - DEPTH * (p.max - p.min)));
+                    p.set(from.min(p.max - usual.first * (p.max - p.min)));
                     self.moved = Some((from, p.value));
                 }
-                let usual = if alone { DEPTH } else { SECOND_DEPTH };
+                let usual = if alone { usual.first } else { usual.second };
                 self.depths[kind as usize].unwrap_or(usual)
             }
         };
@@ -363,12 +232,12 @@ impl Knob {
 
     /// Without any connection left, the slider goes back to where it was, unless
     /// it has been moved since.
-    fn disconnect(&mut self, kind: Kind) {
+    fn disconnect(&mut self, kind: Kind, usual: Strengths) {
         let Some(link) = self.links[kind as usize].take() else {
             return;
         };
         // If nobody has chosen this, it can start as it likes next time.
-        if link.depth != DEPTH {
+        if link.depth != usual.first {
             self.depths[kind as usize] = Some(link.depth);
         }
         if self.links == [None; 2]
@@ -380,15 +249,15 @@ impl Knob {
     }
 
     /// The next one of its kind, or nothing after the last.
-    fn connect_next(&mut self, kind: Kind) {
+    fn connect_next(&mut self, kind: Kind, usual: Strengths) {
         let all = kind.signals();
         let next = match self.link(kind) {
             None => all.first(),
             Some(l) => all.iter().skip_while(|s| **s != l.signal).nth(1),
         };
         match next {
-            Some(signal) => self.connect(*signal),
-            None => self.disconnect(kind),
+            Some(signal) => self.connect(*signal, usual),
+            None => self.disconnect(kind, usual),
         }
     }
 
@@ -408,14 +277,16 @@ impl Knob {
     }
 }
 
-/// A kind of component, from one shader file.
+/// A kind of component, from a shader and the file beside it.
 struct Component {
     name: String,
     source: String,
+    /// What the file with its title, kind and sliders says. Blank if there is none.
+    spec: String,
     title: String,
     is_source: bool,
     params: Vec<Param>,
-    /// The source last given to the GPU, whether or not it compiled.
+    /// What was last compiled, whether or not that worked.
     tried: String,
     /// The last version that compiled, which is the one in use.
     working: Option<String>,
@@ -423,39 +294,49 @@ struct Component {
 }
 
 impl Component {
-    fn new(name: String, source: String) -> Self {
+    fn new(name: String, source: String, spec: String) -> Self {
         let mut c = Self {
             title: name.clone(),
             name,
-            source: String::new(),
+            source,
+            spec: String::new(),
             is_source: false,
             params: Vec::new(),
             tried: String::new(),
             working: None,
             error: None,
         };
-        c.set_source(source);
+        c.set_spec(spec);
         // Known now, so that patches can be set up before compiling.
-        c.params = slider::parse(&c.source).unwrap_or_default();
+        c.params = Spec::read(&c.spec).map_or(Vec::new(), |s| s.params);
         c
     }
 
-    fn set_source(&mut self, source: String) {
-        // The first line is like "// Cube (source): a spinning cube."
-        let first = source
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches(['/', ' ']);
-        if let Some((title, kind)) = first.split_once(" (") {
-            self.title = title.to_owned();
-            self.is_source = kind.starts_with("source");
+    /// A mistake is reported when it is compiled.
+    fn set_spec(&mut self, spec: String) {
+        if let Ok(spec) = Spec::read(&spec) {
+            self.title = spec.title;
+            self.is_source = spec.is_source;
         }
-        self.source = source;
+        self.spec = spec;
+    }
+
+    /// Its sliders, or what is wrong in their file.
+    fn read_spec(&self) -> Result<Vec<Param>, String> {
+        let file = format!("{}.toml", self.name);
+        if self.spec.trim().is_empty() {
+            return Err(format!(
+                "{file} is missing, with its title, kind and sliders"
+            ));
+        }
+        match Spec::read(&self.spec) {
+            Ok(spec) => Ok(spec.params),
+            Err(e) => Err(format!("{file} {e}")),
+        }
     }
 
     /// Turns "line 90: ..." in the whole shader into the right file and line.
-    fn locate(&self, error: &str) -> String {
+    fn locate(&self, error: &str, common: &str) -> String {
         let parsed = error.strip_prefix("line ").and_then(|e| e.split_once(": "));
         let Some((mut line, message)) =
             parsed.and_then(|(n, m)| Some((n.parse::<usize>().ok()?, m)))
@@ -469,6 +350,9 @@ impl Component {
                 return format!("{file}.wgsl line {line}: {message}");
             }
             line -= lines;
+        }
+        if line > common.lines().count() {
+            return format!("{}.toml: {message}", self.name);
         }
         format!("common.wgsl line {line}: {message}")
     }
@@ -498,12 +382,12 @@ struct Slot {
 
 impl Slot {
     /// Follows an edited shader: sliders that were moved stay where they are.
-    fn adopt(&mut self, component: &Component) {
+    fn adopt(&mut self, component: &Component, amount: &Param) {
         self.title = component.title.clone();
         self.is_source = component.is_source;
         let mut old: Vec<Knob> = std::mem::take(&mut self.knobs);
-        for param in std::iter::once(amount()).chain(component.params.iter().cloned()) {
-            let mut knob = Knob::new(param);
+        for param in std::iter::once(amount).chain(&component.params) {
+            let mut knob = Knob::new(param.clone());
             if let Some(i) = old.iter().position(|k| k.param.name == knob.param.name) {
                 let before = old.swap_remove(i);
                 if before.param.changed() {
@@ -519,10 +403,6 @@ impl Slot {
             self.apply(&name, &text);
         }
     }
-}
-
-fn amount() -> Param {
-    slider::parse_field(AMOUNT).expect("the amount slider is valid")
 }
 
 /// What the lower half of the sidebar is showing instead of sliders.
@@ -543,16 +423,16 @@ enum Menu {
     },
 }
 
-fn advance(slots: &mut [Slot], levels: &Levels, time: f32, dt: f32) {
+fn advance(slots: &mut [Slot], levels: &Levels, pace: Pace, time: f32, dt: f32) {
     for slot in slots {
-        let step = dt / FADE;
+        let step = dt / pace.fade;
         slot.fade = if slot.on {
             (slot.fade + step).min(1.0)
         } else {
             (slot.fade - step).max(0.0)
         };
         for knob in &mut slot.knobs {
-            knob.update(levels, time, dt);
+            knob.update(levels, pace, time, dt);
         }
         if let Some(speed) = slot.knobs.iter().find(|k| k.param.name == "speed") {
             slot.phase += speed.live * dt;
@@ -599,12 +479,15 @@ fn layers(slots: &[Slot]) -> Vec<Layer<'_>> {
 }
 
 pub struct Rack {
+    /// How everything is set when it starts.
+    pub config: Settings,
     common: String,
     components: Vec<Component>,
     /// Goes up with each component that is compiled.
     shaders: u32,
     slots: Vec<Slot>,
-    /// In the order of `SHARED`.
+    /// The beat threshold, the patch fade and auto mode, which are the same whatever
+    /// is playing.
     shared: [Knob; 3],
     auto: Auto,
     triggers: [Trigger; 3],
@@ -668,17 +551,21 @@ impl Rack {
     }
 
     pub fn new() -> Self {
+        let components = BUILT_IN
+            .map(|(name, source, spec)| Component::new(name.into(), source.into(), spec.into()));
+        Self::with(Settings::shipped(), components.into())
+    }
+
+    fn with(config: Settings, components: Vec<Component>) -> Self {
+        let shared = [&config.beat_threshold, &config.patch_fade, &config.auto];
         Self {
             common: COMMON.into(),
-            components: BUILT_IN
-                .map(|(name, source)| Component::new(name.into(), source.into()))
-                .into(),
+            components,
             shaders: 0,
             slots: Vec::new(),
-            shared: SHARED
-                .map(|s| Knob::new(slider::parse_field(s).expect("shared sliders are valid"))),
+            shared: shared.map(|p| Knob::new(p.clone())),
             auto: Auto::new(),
-            triggers: Trigger::all(),
+            triggers: Trigger::all(&config),
             trigger: None,
             settings: BTreeMap::new(),
             changes: Changes::new(),
@@ -711,7 +598,27 @@ impl Rack {
             message: String::new(),
             picking: None,
             checked: None,
+            config,
         }
+    }
+
+    /// For tests: the sliders and the settings are always the same, whatever ships.
+    /// Any newer components and sliders are there as well.
+    #[cfg(test)]
+    pub fn fixed() -> Self {
+        let parse = |text: &str| text.parse::<toml_edit::DocumentMut>().unwrap();
+        let fixed = parse(include_str!("fixtures/sliders.toml"));
+        let components = BUILT_IN.map(|(name, source, spec)| {
+            let mut spec = parse(spec);
+            let old = fixed.get(name).and_then(|i| i.as_table_like());
+            for (slider, was) in old.into_iter().flat_map(|t| t.iter()) {
+                if let Some(now) = spec["sliders"].get_mut(slider) {
+                    *now = was.clone();
+                }
+            }
+            Component::new(name.into(), source.into(), spec.to_string())
+        });
+        Self::with(Settings::fixed(), components.into())
     }
 
     /// The names of all the components, in a good order for the stack.
@@ -752,7 +659,7 @@ impl Rack {
             if slot.component == "hexagons"
                 && let Some(knob) = slot.knobs.iter_mut().find(|k| k.param.name == "bulge")
             {
-                knob.connect(Signal::Wave);
+                knob.connect(Signal::Wave, self.config.connect);
             }
             slot.on = ["hexagons", "cube", "trails"].contains(&slot.component.as_str());
         }
@@ -798,11 +705,18 @@ impl Rack {
         if let Some(common) = read(&folder.join("common.wgsl")) {
             self.common = common;
         }
-        for (name, source) in read_all(&folder.join("components")) {
+        for (name, source, spec) in read_all(&folder.join("components")) {
             match self.components.iter_mut().find(|c| c.name == name) {
-                Some(c) if c.source != source => c.set_source(source),
-                Some(_) => {}
-                None => self.components.push(Component::new(name, source)),
+                Some(c) => {
+                    c.source = source;
+                    if let Some(spec) = spec.filter(|s| *s != c.spec) {
+                        c.set_spec(spec);
+                    }
+                }
+                None => {
+                    let spec = spec.unwrap_or_default();
+                    self.components.push(Component::new(name, source, spec));
+                }
             }
         }
         self.components.sort_by_key(|c| !c.is_source);
@@ -811,25 +725,21 @@ impl Rack {
     fn compile(&mut self, renderer: &mut Renderer) {
         for c in &mut self.components {
             let whole = join(&c.source, &self.common);
-            if whole == c.tried {
+            let now = format!("{whole}{}", c.spec);
+            if now == c.tried {
                 continue;
             }
-            let known = |params: Vec<Param>| {
-                let wrong = params
-                    .iter()
-                    .filter_map(|p| p.follows.as_ref())
-                    .find(|(s, _)| Signal::named(s).is_none());
-                wrong.map_or(Ok(params.clone()), |(s, _)| {
-                    Err(format!("there is no signal called {s}"))
-                })
-            };
-            let result = slider::parse(&whole)
-                .and_then(known)
-                .and_then(|p| renderer.load_component(&c.name, &whole).map(|()| p));
+            let result = c.read_spec().and_then(|params| {
+                let whole = whole.clone() + &declare(&params);
+                match renderer.load_component(&c.name, &whole) {
+                    Ok(()) => Ok((params, whole)),
+                    Err(e) => Err(c.locate(&e, &self.common)),
+                }
+            });
             c.error = match result {
-                Ok(params) => {
+                Ok((params, whole)) => {
                     c.params = params;
-                    c.working = Some(whole.clone());
+                    c.working = Some(whole);
                     self.shaders += 1;
                     // Its sliders may have changed, so old states no longer fit.
                     self.changes.outgoing.clear();
@@ -839,12 +749,12 @@ impl Rack {
                     self.slots
                         .iter_mut()
                         .filter(|s| s.component == c.name)
-                        .for_each(|s| s.adopt(c));
+                        .for_each(|s| s.adopt(c, &self.config.amount));
                     None
                 }
-                Err(e) => Some(c.locate(&e)),
+                Err(e) => Some(e),
             };
-            c.tried = whole;
+            c.tried = now;
         }
         self.sort();
         self.knob = self.knob.min(self.knobs().saturating_sub(1));
@@ -874,20 +784,21 @@ impl Rack {
     /// Moves everything on by one frame.
     pub fn update(&mut self, levels: &Levels, time: f32, dt: f32) {
         self.beat_light = levels.beat > 0.4;
+        let pace = self.config.pace();
         let triggers = self.triggers.iter_mut().flat_map(|t| &mut t.knobs);
         for knob in self.shared.iter_mut().chain(triggers) {
-            knob.update(levels, time, dt);
+            knob.update(levels, pace, time, dt);
         }
         if self.in_gallery() {
             self.changes.outgoing.clear();
         }
         self.changes
-            .update(dt, |slots| advance(slots, levels, time, dt));
+            .update(dt, |slots| advance(slots, levels, pace, time, dt));
         if let Some(gallery) = &mut self.gallery {
-            advance(&mut gallery.slots, levels, time, dt);
+            advance(&mut gallery.slots, levels, pace, time, dt);
             return;
         }
-        advance(&mut self.slots, levels, time, dt);
+        advance(&mut self.slots, levels, pace, time, dt);
         while let Some(i) = self.slots.iter().position(|s| s.leaving && s.fade == 0.0) {
             self.slots.remove(i);
             if self.selected > i {
@@ -925,10 +836,9 @@ impl Rack {
     pub(super) fn aside<T>(&mut self, run: impl FnOnce(&mut Rack) -> T) -> T {
         let components = std::mem::take(&mut self.components);
         let mut other = Rack {
-            components,
             next_id: self.next_id,
             rng: self.rng.split(),
-            ..Rack::new()
+            ..Rack::with(self.config.clone(), components)
         };
         let result = run(&mut other);
         self.components = other.components;
@@ -969,7 +879,7 @@ impl Rack {
             knobs: Vec::new(),
             unplaced: Vec::new(),
         };
-        slot.adopt(c);
+        slot.adopt(c, &self.config.amount);
         self.next_id += 1;
         Some(slot)
     }
@@ -1227,18 +1137,20 @@ impl Rack {
         if !self.can_follow() {
             self.message = "this one can't follow anything".into();
         } else {
-            self.knob_at_mut(self.knob).connect_next(kind);
+            let usual = self.config.connect;
+            self.knob_at_mut(self.knob).connect_next(kind, usual);
             self.picking = Some(kind);
         }
     }
 
     fn disconnect_selected(&mut self, kind: Kind) {
+        let usual = self.config.connect;
         let knob = self.knob_at_mut(self.knob);
         let label = knob.param.label.clone();
         let link = knob.meant(kind).and_then(|k| knob.link(k));
         self.message = match link {
             Some(l) => {
-                knob.disconnect(l.signal.kind());
+                knob.disconnect(l.signal.kind(), usual);
                 format!("{label} no longer follows {}", l.signal.name())
             }
             None => format!("{label} follows nothing"),
@@ -1609,7 +1521,7 @@ mod tests {
 
     #[test]
     fn components_come_in_and_go_out() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill("cube, twist, trails").unwrap();
         assert!(r.fill("banana").unwrap_err().contains("waveform"));
         assert!(r.layers().is_empty());
@@ -1631,7 +1543,7 @@ mod tests {
 
     #[test]
     fn keys_go_along_and_across_the_columns() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill("orb,cube,terrain,twist,trails").unwrap();
         let mut go = |modifiers, codes: &[KeyCode]| -> Vec<usize> {
             let press = |code: &KeyCode| {
@@ -1664,7 +1576,7 @@ mod tests {
 
     #[test]
     fn components_keep_their_places() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         let names = |r: &Rack| {
             let all = [r.column(true), r.column(false)].concat();
             let names = all.iter().map(|i| r.slots[*i].component.clone());
@@ -1697,7 +1609,7 @@ mod tests {
 
     #[test]
     fn tab_goes_to_what_plays() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.starter(); // the hexagons, the cube and the trails
         let mut go = |code, times| -> Vec<String> {
             let steps = (0..times).map(|_| {
@@ -1716,7 +1628,7 @@ mod tests {
 
     #[test]
     fn remembers_the_slider_of_each_component() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill("cube,orb,twist").unwrap();
         let begin = |r: &mut Rack, c: &str| {
             r.go_to(r.slots.iter().position(|s| s.component == c));
@@ -1749,7 +1661,7 @@ mod tests {
 
     #[test]
     fn control_moves_sliders_faster() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill("cube").unwrap();
         let mut left = |modifiers| {
             r.key(KeyEvent::new(KeyCode::Left, modifiers));
@@ -1761,7 +1673,7 @@ mod tests {
 
     #[test]
     fn starts_with_everything_listed() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.starter();
         assert_eq!(r.slots.len(), BUILT_IN.len());
         settle(&mut r);
@@ -1774,7 +1686,7 @@ mod tests {
 
     #[test]
     fn adding_moving_and_removing() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill("cube,trails").unwrap();
         settle(&mut r);
         press(&mut r, KeyCode::Char('a'));
@@ -1824,7 +1736,7 @@ mod tests {
 
     #[test]
     fn sliders_follow_signals() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill("cube").unwrap();
         for _ in 0..4 {
             press(&mut r, KeyCode::Char('v')); // bass, mid, treble, beat
@@ -1849,7 +1761,7 @@ mod tests {
 
     #[test]
     fn a_slider_stops_following_at_once() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill("cube").unwrap();
         let amount = |r: &Rack| r.slots[0].knobs[0].param.value;
         let before = amount(&r);
@@ -1875,7 +1787,7 @@ mod tests {
 
     /// The cube with its amount selected, which comes without a connection.
     fn bare() -> Rack {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill("cube").unwrap();
         r
     }
@@ -1898,7 +1810,9 @@ mod tests {
             assert!(s as usize == i && Signal::named(s.name()) == Some(s));
             assert!(s.kind().signals().contains(&s));
         }
-        let waves = |t| [Signal::Wave, Signal::Slow].map(|s| s.value(&Levels::default(), t));
+        let pace = Settings::fixed().pace();
+        let value = |s: Signal, t| s.value(&Levels::default(), pace, t);
+        let waves = |t| [Signal::Wave, Signal::Slow].map(|s| value(s, t));
         assert_eq!(waves(0.0), [0.0, 0.0]);
         assert!(waves(4.0)[0] > 0.999 && waves(15.0)[1] > 0.999);
     }
@@ -1961,17 +1875,29 @@ mod tests {
         assert_eq!(follows(&r), "0.5 bass +0.5");
     }
 
+    /// The files as they ship, which the other tests don't depend on.
     #[test]
-    fn every_operator_reacts_from_the_start() {
-        let mut r = Rack::new();
-        for c in r.components.iter().filter(|c| !c.is_source) {
-            let follows: Vec<_> = c.params.iter().filter_map(|p| p.follows.as_ref()).collect();
-            assert!(
-                !follows.is_empty() && follows.iter().all(|(s, _)| Signal::named(s).is_some()),
-                "{}",
-                c.name
-            );
+    fn what_ships_is_complete() {
+        let r = Rack::new();
+        for c in &r.components {
+            assert!(c.read_spec().is_ok(), "{:?}", c.read_spec());
+            for p in &c.params {
+                // The clock in the shaders goes by the speed.
+                let used = c.source.contains(&format!("params.{}", p.name)) || p.name == "speed";
+                assert!(used, "{}: {} does nothing", c.name, p.name);
+            }
+            let reacts = c.params.iter().any(|p| p.follows != [None; 2]);
+            assert!(reacts || c.is_source, "{} never moves", c.name);
         }
+        for (name, _, spec) in read_all(&Path::new(FOLDER).join("components")) {
+            assert!(spec.is_some(), "{name} has no .toml file");
+            assert!(BUILT_IN.iter().any(|c| c.0 == name), "{name} is left out");
+        }
+    }
+
+    #[test]
+    fn an_operator_reacts_from_the_start() {
+        let mut r = Rack::fixed();
         r.fill("glitch").unwrap();
         press(&mut r, KeyCode::Down);
         let tear = |r: &mut Rack| {
@@ -1996,7 +1922,7 @@ mod tests {
 
     #[test]
     fn shared_sliders_are_under_every_component() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         for names in ["", "cube", "twist"] {
             r.fill(names).unwrap();
             r.select(r.slots.len().saturating_sub(1), true);
@@ -2020,7 +1946,7 @@ mod tests {
 
     #[test]
     fn whole_number_sliders_stay_whole() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.compile(&mut Renderer::new(16, 16).unwrap());
         r.fill("kaleidoscope").unwrap();
         press(&mut r, KeyCode::Down);
@@ -2039,21 +1965,24 @@ mod tests {
 
     #[test]
     fn errors_point_at_the_right_file() {
-        let r = Rack::new();
+        let r = Rack::fixed();
         let c = &r.components[2];
         let own = c.source.trim_end().lines().count();
-        assert_eq!(c.locate("line 3: oops"), "cube.wgsl line 3: oops");
+        assert_eq!(c.locate("line 3: oops", COMMON), "cube.wgsl line 3: oops");
         assert_eq!(
-            c.locate(&format!("line {}: oops", own + 2)),
+            c.locate(&format!("line {}: oops", own + 2), COMMON),
             "common.wgsl line 2: oops"
         );
-        assert_eq!(c.locate("oops"), "cube.wgsl: oops");
+        assert_eq!(c.locate("oops", COMMON), "cube.wgsl: oops");
         assert_eq!(complete(&c.source).lines().nth(own), COMMON.lines().next());
 
-        let c = Component::new("dots".into(), "// Dots (source)\nfn point( earlier(".into());
+        let dots = "// Dots\nfn point( earlier(".into();
+        let c = Component::new("dots".into(), dots, String::new());
         let whole = complete(&c.source);
+        let after = format!("line {}: oops", whole.lines().count() + 1);
+        assert_eq!(c.locate(&after, COMMON), "dots.toml: oops");
         for (i, line) in whole.lines().enumerate() {
-            let error = c.locate(&format!("line {}: oops", i + 1));
+            let error = c.locate(&format!("line {}: oops", i + 1), COMMON);
             let (file, at) = error.split_once(".wgsl line ").unwrap();
             let at: usize = at.trim_end_matches(": oops").parse().unwrap();
             let source = match file {
@@ -2077,23 +2006,37 @@ mod tests {
         let file = |name| folder.join("components").join(name);
         std::fs::create_dir_all(folder.join("components")).unwrap();
         std::fs::write(file("cube.wgsl"), "").unwrap();
-        std::fs::write(file("mine.wgsl"), "// My own (source): new").unwrap();
+        std::fs::write(file("cube.toml"), "").unwrap();
+        std::fs::write(file("mine.wgsl"), "// new").unwrap();
         std::fs::write(file(".#mine.wgsl"), "// temporary").unwrap();
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         let find = |r: &Rack, name| {
             let c = r.components.iter().find(|c| c.name == name);
-            c.map(|c| (c.title.clone(), c.source.clone())).unwrap()
+            c.map(|c| (c.title.clone(), c.source.clone(), c.spec.clone()))
+                .unwrap()
         };
         let cube = find(&r, "cube");
         r.refresh(&folder);
         assert_eq!(r.components.len(), BUILT_IN.len() + 1);
         assert_eq!(
             (find(&r, "cube"), find(&r, "mine").0),
-            (cube, "My own".into())
+            (cube, "mine".into())
         );
-        std::fs::write(file("mine.wgsl"), "// Renamed (operator): edited").unwrap();
+        let mine = |r: &Rack| {
+            let c = r.components.iter().find(|c| c.name == "mine").unwrap();
+            (c.title.clone(), c.is_source, c.read_spec().err())
+        };
+        assert!(mine(&r).2.unwrap().starts_with("mine.toml is missing"));
+        let spec = "title = \"My own\"\nkind = \"source\"\nabout = \"new\"\n";
+        std::fs::write(file("mine.toml"), spec).unwrap();
         r.refresh(&folder);
-        assert_eq!(find(&r, "mine").0, "Renamed");
+        assert_eq!(mine(&r), ("My own".into(), true, None));
+        // A mistake leaves it as it was.
+        std::fs::write(file("mine.toml"), spec.replace("\"source\"", "source")).unwrap();
+        r.refresh(&folder);
+        let (title, is_source, error) = mine(&r);
+        assert!(title == "My own" && is_source);
+        assert!(error.unwrap().starts_with("mine.toml line 2: "));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -2101,17 +2044,28 @@ mod tests {
     #[test]
     fn edits_keep_your_settings_and_mistakes_keep_the_picture() {
         let mut renderer = Renderer::new(16, 16).unwrap();
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.compile(&mut renderer);
         r.fill("cube").unwrap();
         press(&mut r, KeyCode::Down);
         press(&mut r, KeyCode::Right);
         let size = r.slots[0].knobs[1].param.value;
         let good = r.components[2].source.clone();
-        r.components[2].set_source(good.replace("fn part(", "fn prat("));
+        r.components[2].source = good.replace("fn part(", "fn prat(");
         r.compile(&mut renderer);
         assert!(r.error().unwrap().contains("wgsl"), "{:?}", r.error());
-        r.components[2].set_source(good.replace("default 0.02", "default 0.05"));
+        r.components[2].source = good;
+        let spec = r.components[2].spec.clone();
+        for (from, to, want) in [
+            ("value = 0.02", "value = 2", "cube.toml line "),
+            ("glow ", "glov ", "cube.wgsl line "), // the shader has no such slider
+        ] {
+            assert!(spec.contains(from));
+            r.components[2].set_spec(spec.replace(from, to));
+            r.compile(&mut renderer);
+            assert!(r.error().unwrap().starts_with(want), "{:?}", r.error());
+        }
+        r.components[2].set_spec(spec.replace("value = 0.02", "value = 0.05"));
         r.compile(&mut renderer);
         assert_eq!(r.error(), None);
         assert_eq!(
@@ -2129,7 +2083,7 @@ mod tests {
         use crate::audio::Analyser;
         use crate::render::Uniforms;
         let mut renderer = Renderer::new(160, 90).unwrap();
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.compile(&mut renderer);
         for (names, tunnel, seam) in [
             ("seraph", 0.0, 3.0),
@@ -2174,7 +2128,7 @@ mod tests {
         use crate::audio::Analyser;
         use crate::render::Uniforms;
         let mut renderer = Renderer::new(160, 90).unwrap();
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.compile(&mut renderer);
         for name in ["lasers", "jellyfish", "murmuration"] {
             r.slots.clear();

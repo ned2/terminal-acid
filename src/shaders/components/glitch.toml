@@ -1,0 +1,11 @@
+title = "Glitch"
+kind = "operator"
+about = "tears the picture into shifted strips and blocks"
+
+[sliders]
+tear   = { label = "Tear", range = [0, 1], step = 0.05, value = 0.05, follows = { beat = 0.6 } }
+chance = { label = "How many", range = [0, 1], step = 0.05, value = 0.35 }
+strips = { label = "Strips", range = [2, 60], step = 1, value = 18 }
+blocks = { label = "Blocks", range = [0, 1], step = 0.05, value = 0.3 }
+split  = { label = "Colour split", range = [0, 1], step = 0.05, value = 0.3 }
+rate   = { label = "Changes", range = [1, 20], step = 1, value = 8 }

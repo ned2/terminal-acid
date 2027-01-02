@@ -1,14 +1,3 @@
-// Hexagons (source): a mesh whose cells light up by pitch, low in the middle.
-
-struct Params {
-    size: f32,  // slider: Cell size, 0.05 to 1, step 0.01, default 0.25
-    width: f32, // slider: Line width, 0 to 0.3, step 0.01, default 0.04
-    fill: f32,  // slider: Cell glow, 0 to 2, step 0.1, default 0.8
-    speed: f32, // slider: Turn, -2 to 2, step 0.05, default 0.1
-    bulge: f32, // slider: Bulge, -1 to 1, step 0.05, default 0
-    hue: f32,   // slider: Colour, 0 to 1, step 0.01, default 0.55
-};
-
 const ROW: vec2f = vec2f(1.0, 1.7320508);
 
 fn part(p: vec2f) -> vec3f {

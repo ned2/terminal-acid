@@ -1,18 +1,3 @@
-// Elsewhere (operator): folds the picture into a living mandala in curved space,
-// where every cell holds all of it again, and a drop breaks through into a tunnel.
-
-struct Params {
-    petals: f32,  // slider: Petals, 4 to 12, step 2, default 6
-    crowd: f32,   // slider: Crowding, 4 to 8, step 1, default 4
-    depth: f32,   // slider: Depth, 0.5 to 4, step 0.1, default 1.8, follows bass +0.1
-    speed: f32,   // slider: Fly, -2 to 2, step 0.05, default 0.3
-    tunnel: f32,  // slider: Break through, 0 to 1, step 0.05, default 0, follows drop +1
-    nest: f32,    // slider: Worlds within, 0 to 0.9, step 0.05, default 0.6
-    view: f32,    // slider: Cell view, 0.2 to 2, step 0.05, default 0.8
-    breathe: f32, // slider: Breathing, 0 to 1, step 0.05, default 0.4
-    jewels: f32,  // slider: Jewels, 0 to 1, step 0.05, default 0.5, follows treble +0.3
-    colour: f32,  // slider: Iridescence, 0 to 1, step 0.05, default 0.5
-};
 // This is a tiling of the hyperbolic plane, which has more room in it than flat
 // space could hold, worked out in the unit disc (the Poincaré model). Its cells have `petals` sides, and `crowd` of them meet at
 // each corner. Mirrors cut each cell into slices, and folding along them brings

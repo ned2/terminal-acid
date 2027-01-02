@@ -1,0 +1,16 @@
+title = "Glyphs"
+kind = "source"
+about = "old and odd symbols that melt into others on the beat"
+
+[sliders]
+kind   = { label = "Set", range = [0, 6], step = 1, value = 0 }
+count  = { label = "Count", range = [1, 40], step = 1, value = 7 }
+size   = { label = "Size", range = [0.1, 2], step = 0.05, value = 0.7, follows = { bass = 0.38 } }
+spread = { label = "Spread", range = [0, 1.5], step = 0.05, value = 0.9 }
+speed  = { label = "Drift", range = [-2, 2], step = 0.05, value = 0.3 }
+spin   = { label = "Spin", range = [0, 4], step = 0.1, value = 0 }
+change = { label = "Beat change", range = [0, 1], step = 0.05, value = 0.4 }
+line   = { label = "Outline", range = [0, 1], step = 0.05, value = 0 }
+react  = { label = "Pitch glow", range = [0, 3], step = 0.1, value = 1 }
+glow   = { label = "Glow", range = [0, 2], step = 0.1, value = 0.6 }
+hue    = { label = "Colour", range = [0, 1], step = 0.01, value = 0.12 }

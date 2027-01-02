@@ -1,21 +1,3 @@
-// Mosaic (operator): the picture in thousands of small tiles that tilt and glint. A
-// drop shatters it, and every tile finds its way back.
-
-struct Params {
-    size: f32,  // slider: Tile size, 1 to 4, step 0.1, default 1
-    gap: f32,   // slider: Gap, 0 to 0.6, step 0.05, default 0.15
-    rows: f32,  // slider: Curved rows, 0 to 1, step 1, default 1
-    tilt: f32,  // slider: Tilt, 0 to 1, step 0.05, default 0.5
-    glint: f32, // slider: Glint, 0 to 2, step 0.1, default 1, follows treble +0.2
-    pitch: f32, // slider: Pitch glint, 0 to 2, step 0.1, default 1
-    speed: f32, // slider: Lamp, -2 to 2, step 0.1, default 0.3
-    lift: f32,  // slider: Lift, 0 to 2, step 0.1, default 1
-    burst: f32, // slider: Shatter, 0 to 1, step 0.05, default 1
-    gold: f32,  // slider: Gold, 0 to 1, step 0.05, default 0.3
-    light: f32, // slider: Brightness, 0 to 3, step 0.1, default 1.5
-    keep: f32,  // slider: Keep picture, 0 to 1, step 0.05, default 0.1
-};
-
 const RINGS: f32 = 57.0;
 const POINTS: i32 = 9919; // as many as there are in so many rings, and the middle one
 

@@ -1,20 +1,5 @@
-// Matrix (source): digital rain that swells and flares on the beat.
-
 // Each beat lights up a new set of columns. Each column also glows with one
 // pitch, low in the middle and high at the sides.
-struct Params {
-    speed: f32,   // slider: Fall speed, 0 to 2.5, step 0.05, default 0.15, follows bass +0.2
-    pulse: f32,   // slider: Text pulse, 0 to 3, step 0.1, default 2.2
-    strike: f32,  // slider: Beat flash, 0 to 3, step 0.1, default 1
-    ripple: f32,  // slider: Beat ripple, 0 to 4, step 0.1, default 0
-    size: f32,    // slider: Glyph size, 0.03 to 0.25, step 0.01, default 0.08
-    tail: f32,    // slider: Tail length, 1 to 30, step 1, default 9
-    density: f32, // slider: Density, 0.2 to 3, step 0.1, default 1
-    change: f32,  // slider: Glyph change, 0 to 10, step 0.5, default 2.5
-    react: f32,   // slider: Pitch glow, 0 to 3, step 0.1, default 1
-    depth: f32,   // slider: Far rain, 0 to 1, step 0.05, default 0.45
-    hue: f32,     // slider: Colour, 0 to 1, step 0.01, default 0.65
-};
 
 // Katakana and digits, 5 by 7 dots: rows 0 to 3, then rows 4 to 6.
 const KANA: i32 = 36;

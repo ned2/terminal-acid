@@ -1,0 +1,9 @@
+title = "Twist"
+kind = "operator"
+about = "winds the picture up around the middle, and ripples it"
+
+[sliders]
+twist  = { label = "Twist", range = [-4, 4], step = 0.1, value = 0.6, follows = { bass = 1.6 } }
+reach  = { label = "Reach", range = [0.1, 2], step = 0.05, value = 0.8 }
+ripple = { label = "Ripple", range = [0, 1], step = 0.05, value = 0 }
+speed  = { label = "Ripple speed", range = [-4, 4], step = 0.1, value = 1 }

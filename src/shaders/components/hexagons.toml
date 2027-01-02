@@ -1,0 +1,11 @@
+title = "Hexagons"
+kind = "source"
+about = "a mesh whose cells light up by pitch, low in the middle"
+
+[sliders]
+size  = { label = "Cell size", range = [0.05, 1], step = 0.01, value = 0.25 }
+width = { label = "Line width", range = [0, 0.3], step = 0.01, value = 0.04 }
+fill  = { label = "Cell glow", range = [0, 2], step = 0.1, value = 0.8 }
+speed = { label = "Turn", range = [-2, 2], step = 0.05, value = 0.1 }
+bulge = { label = "Bulge", range = [-1, 1], step = 0.05, value = 0 }
+hue   = { label = "Colour", range = [0, 1], step = 0.01, value = 0.55 }

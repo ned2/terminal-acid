@@ -1,14 +1,3 @@
-// Starfield (source): stars flying past you.
-
-struct Params {
-    speed: f32,   // slider: Speed, -4 to 4, step 0.1, default 0.3, follows bass +0.3
-    density: f32, // slider: Stars, 0.05 to 1, step 0.05, default 0.4
-    size: f32,    // slider: Star size, 0.005 to 0.08, step 0.005, default 0.01
-    streak: f32,  // slider: Streaks, 0 to 20, step 0.5, default 2, follows beat +0.4
-    hue: f32,     // slider: Colour, 0 to 1, step 0.01, default 0.6
-    vivid: f32,   // slider: Vividness, 0 to 1, step 0.05, default 0.35
-};
-
 const SHEETS: i32 = 10;
 
 fn part(p: vec2f) -> vec3f {

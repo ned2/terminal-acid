@@ -1,14 +1,3 @@
-// Polar (operator): wraps the picture round a circle, with its bottom edge at
-// the middle. Bars become a sunburst, and hills a planet.
-
-struct Params {
-    repeats: f32, // slider: Repeats, 1 to 8, step 1, default 2
-    inner: f32,   // slider: Hole, 0 to 1, step 0.05, default 0.3
-    size: f32,    // slider: Size, 0.2 to 3, step 0.05, default 0.9, follows bass +0.2
-    speed: f32,   // slider: Turn, -2 to 2, step 0.05, default 0.1
-    swirl: f32,   // slider: Swirl, -2 to 2, step 0.05, default 0
-};
-
 fn part(p: vec2f) -> vec3f {
     let r = length(p);
     let out = (r - params.inner) / params.size;

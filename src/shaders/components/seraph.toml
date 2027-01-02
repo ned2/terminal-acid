@@ -1,0 +1,17 @@
+title = "Seraph"
+kind = "source"
+about = "a flower of feathers and eyes that never stops opening, and looks back"
+
+[sliders]
+size  = { label = "Size", range = [0.3, 2.5], step = 0.05, value = 1.2, follows = { bass = 0.22 } }
+count = { label = "Feathers", range = [3, 16], step = 1, value = 8 }
+rings = { label = "Rings", range = [2, 9], step = 1, value = 6 }
+speed = { label = "Opening", range = [-2, 2], step = 0.05, value = 0.35 }
+spin  = { label = "Spin", range = [-1, 1], step = 0.05, value = 0.2 }
+eyes  = { label = "Eyes", range = [0, 1], step = 0.05, value = 0.6 }
+lids  = { label = "Wide open", range = [0, 1], step = 0.05, value = 0.55, follows = { beat = 0.4 } }
+pupil = { label = "Pupils", range = [0, 1], step = 0.05, value = 0.3, follows = { bass = 0.4 } }
+veins = { label = "Veins", range = [0, 1], step = 0.05, value = 0.6 }
+react = { label = "Pitch glow", range = [0, 3], step = 0.1, value = 1 }
+hue   = { label = "Colour", range = [0, 1], step = 0.01, value = 0.78 }
+range = { label = "Colour range", range = [0, 1], step = 0.05, value = 0.6 }

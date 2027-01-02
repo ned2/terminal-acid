@@ -1,16 +1,3 @@
-// Orb (source): a solid ball whose surface spikes with the sound.
-
-struct Params {
-    size: f32,   // slider: Size, 0.1 to 1.2, step 0.05, default 0.5
-    spikes: f32, // slider: Spikes, 0 to 2, step 0.05, default 0.6
-    detail: f32, // slider: Detail, 2 to 16, step 1, default 7
-    speed: f32,  // slider: Spin, -4 to 4, step 0.1, default 0.4
-    x: f32,      // slider: Left/right, -1.5 to 1.5, step 0.05, default 0
-    y: f32,      // slider: Up/down, -1 to 1, step 0.05, default 0
-    rim: f32,    // slider: Rim light, 0 to 3, step 0.1, default 1.2
-    hue: f32,    // slider: Colour, 0 to 1, step 0.01, default 0.95
-};
-
 // Roughly how far a point is from the surface, for a ball of radius 1.
 fn surface(at: vec3f) -> f32 {
     let r = length(at);

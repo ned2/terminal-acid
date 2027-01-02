@@ -1,20 +1,3 @@
-// Seraph (source): a flower of feathers and eyes that never stops opening, and
-// looks back.
-
-struct Params {
-    size: f32,   // slider: Size, 0.3 to 2.5, step 0.05, default 1.2, follows bass +0.1
-    count: f32,  // slider: Feathers, 3 to 16, step 1, default 8
-    rings: f32,  // slider: Rings, 2 to 9, step 1, default 6
-    speed: f32,  // slider: Opening, -2 to 2, step 0.05, default 0.35
-    spin: f32,   // slider: Spin, -1 to 1, step 0.05, default 0.2
-    eyes: f32,   // slider: Eyes, 0 to 1, step 0.05, default 0.6
-    lids: f32,   // slider: Wide open, 0 to 1, step 0.05, default 0.55, follows beat +0.4
-    pupil: f32,  // slider: Pupils, 0 to 1, step 0.05, default 0.3, follows bass +0.4
-    veins: f32,  // slider: Veins, 0 to 1, step 0.05, default 0.6
-    react: f32,  // slider: Pitch glow, 0 to 3, step 0.1, default 1
-    hue: f32,    // slider: Colour, 0 to 1, step 0.01, default 0.78
-    range: f32,  // slider: Colour range, 0 to 1, step 0.05, default 0.6
-};
 // Each ring of feathers is the same shape as the next one in, but larger. They all
 // grow until the outermost has faded and a new one has come out from under the eye.
 

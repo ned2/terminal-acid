@@ -35,6 +35,17 @@ pub enum Source {
 }
 
 impl Source {
+    pub const ALL: [Self; 3] = [Self::System, Self::Demo, Self::Mic];
+
+    /// What it is called in the settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Mic => "mic",
+            Source::System => "system",
+            Source::Demo => "demo",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Source::Mic => "mic",

@@ -1,0 +1,8 @@
+title = "Zoom trails"
+kind = "operator"
+about = "old light lingers, flying outwards or inwards"
+
+[sliders]
+linger = { label = "Length", range = [0.05, 3], step = 0.05, value = 0.4 }
+zoom   = { label = "Fly out/in", range = [-2, 2], step = 0.05, value = 0.2, follows = { bass = 1.2 } }
+turn   = { label = "Swirl", range = [-2, 2], step = 0.05, value = 0.2 }

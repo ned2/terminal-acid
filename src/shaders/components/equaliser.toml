@@ -1,0 +1,12 @@
+title = "Equaliser"
+kind = "source"
+about = "a bar for each pitch, low on the left"
+
+[sliders]
+bars   = { label = "Bars", range = [4, 64], step = 1, value = 24 }
+height = { label = "Height", range = [0, 2], step = 0.05, value = 1 }
+gap    = { label = "Gap", range = [0, 0.8], step = 0.05, value = 0.25 }
+base   = { label = "Up/down", range = [-1, 1], step = 0.05, value = -1 }
+mirror = { label = "Both ways", range = [0, 1], step = 0.05, value = 0 }
+hue    = { label = "Colour", range = [0, 1], step = 0.01, value = 0.75 }
+spread = { label = "Rainbow", range = [0, 1], step = 0.05, value = 0.4 }

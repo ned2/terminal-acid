@@ -1,17 +1,3 @@
-// Slit scan (operator): every row of the picture is from a different moment, so what
-// moves bends. Kicks run down it, and the gate makes a corridor of the last seconds.
-
-struct Params {
-    span: f32,  // slider: Seconds, 0 to 2, step 0.1, default 1.5
-    rings: f32, // slider: Rows to rings, 0 to 1, step 0.05, default 0
-    turn: f32,  // slider: Direction, -1 to 1, step 0.05, default 0
-    slats: f32, // slider: Slats, 0 to 40, step 1, default 0
-    kick: f32,  // slider: Kick, 0 to 2, step 0.1, default 0.5, follows bass +0.1
-    gate: f32,  // slider: Gate, 0 to 1, step 0.05, default 0
-    wide: f32,  // slider: Gate size, 0.1 to 1, step 0.05, default 0.4
-    speed: f32, // slider: Slit drift, -1 to 1, step 0.05, default 0.25
-};
-
 // Two walls that go far away. Their light comes from one slit in the picture, and the
 // further away a place is, the later it left. The slit wanders, as the picture may be
 // dark anywhere.

@@ -1,13 +1,3 @@
-// Tile (operator): repeats the picture in a grid.
-
-struct Params {
-    count: f32,   // slider: Count, 1 to 9, step 1, default 3
-    flip: f32,    // slider: Mirrored, 0 to 1, step 1, default 1
-    stagger: f32, // slider: Stagger, 0 to 1, step 0.05, default 0
-    speed: f32,   // slider: Scroll, -2 to 2, step 0.05, default 0, follows bass +0.2
-    turn: f32,    // slider: Angle, 0 to 1, step 0.02, default 0
-};
-
 fn tiled(p: vec2f) -> vec3f {
     // In whole tiles, with one in the middle of the screen.
     var q = rotate(p, params.turn * PI) * params.count / (2.0 * aspect()) + 0.5;

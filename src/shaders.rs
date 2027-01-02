@@ -17,8 +17,9 @@ pub fn read(path: &Path) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-/// The names and contents of all the shaders in a folder, in order.
-pub fn read_all(folder: &Path) -> Vec<(String, String)> {
+/// The names of all the shaders in a folder, in order, each with its contents and
+/// those of the .toml file beside it, if there is one.
+pub fn read_all(folder: &Path) -> Vec<(String, String, Option<String>)> {
     let mut paths: Vec<_> = fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -32,6 +33,9 @@ pub fn read_all(folder: &Path) -> Vec<(String, String)> {
         (!name.is_empty() && !name.starts_with('.')).then_some((name, path))
     });
     named
-        .filter_map(|(name, path)| Some((name.to_owned(), read(path)?)))
+        .filter_map(|(name, path)| {
+            let spec = read(&path.with_extension("toml"));
+            Some((name.to_owned(), read(path)?, spec))
+        })
         .collect()
 }

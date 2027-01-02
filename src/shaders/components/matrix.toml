@@ -1,0 +1,16 @@
+title = "Matrix"
+kind = "source"
+about = "digital rain that swells and flares on the beat"
+
+[sliders]
+speed   = { label = "Fall speed", range = [0, 2.5], step = 0.05, value = 0.15, follows = { bass = 0.5 } }
+pulse   = { label = "Text pulse", range = [0, 3], step = 0.1, value = 2.2 }
+strike  = { label = "Beat flash", range = [0, 3], step = 0.1, value = 1 }
+ripple  = { label = "Beat ripple", range = [0, 4], step = 0.1, value = 0 }
+size    = { label = "Glyph size", range = [0.03, 0.25], step = 0.01, value = 0.08 }
+tail    = { label = "Tail length", range = [1, 30], step = 1, value = 9 }
+density = { label = "Density", range = [0.2, 3], step = 0.1, value = 1 }
+change  = { label = "Glyph change", range = [0, 10], step = 0.5, value = 2.5 }
+react   = { label = "Pitch glow", range = [0, 3], step = 0.1, value = 1 }
+depth   = { label = "Far rain", range = [0, 1], step = 0.05, value = 0.45 }
+hue     = { label = "Colour", range = [0, 1], step = 0.01, value = 0.65 }

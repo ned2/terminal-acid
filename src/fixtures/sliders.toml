@@ -1,0 +1,348 @@
+# The sliders as they were when they moved to TOML. Tests use these, so that they
+# don't depend on what ships. Don't change them along with the real ones.
+
+[city]
+speed    = { label = "Fly", range = [-4, 4], step = 0.1, value = 0.5, follows = { bass = 0.8 } }
+height   = { label = "Towers", range = [0, 3], step = 0.1, value = 1 }
+altitude = { label = "Altitude", range = [0.2, 5], step = 0.1, value = 0.9 }
+weave    = { label = "Weaving", range = [0, 1], step = 0.05, value = 0.5 }
+bank     = { label = "Banking", range = [0, 1], step = 0.05, value = 0.4 }
+rise     = { label = "Pitch height", range = [0, 2], step = 0.1, value = 0.3 }
+windows  = { label = "Windows", range = [0, 1], step = 0.05, value = 0.5 }
+neon     = { label = "Neon", range = [0, 3], step = 0.1, value = 1 }
+pulse    = { label = "Beat light", range = [0, 3], step = 0.1, value = 1.2 }
+fog      = { label = "Fog", range = [0.02, 0.3], step = 0.02, value = 0.06 }
+haze     = { label = "Haze", range = [0, 2], step = 0.1, value = 0.4, follows = { bass = 0.4 } }
+spire    = { label = "Spire", range = [0, 1], step = 0.05, value = 0 }
+lift     = { label = "Sky height", range = [-0.5, 1], step = 0.05, value = 0.3 }
+hue      = { label = "Colour", range = [0, 1], step = 0.01, value = 0.5 }
+
+[colour]
+shift = { label = "Shift", range = [0, 1], step = 0.02, value = 0.3 }
+speed = { label = "Cycle", range = [0, 2], step = 0.05, value = 0 }
+vivid = { label = "Vividness", range = [0, 2], step = 0.05, value = 1 }
+light = { label = "Brightness", range = [0, 3], step = 0.1, value = 1 }
+split = { label = "Split", range = [0, 1], step = 0.05, value = 0, follows = { beat = 0.6 } }
+
+[cube]
+size  = { label = "Size", range = [0.1, 2], step = 0.05, value = 0.7, follows = { beat = 0.38 } }
+speed = { label = "Spin", range = [-4, 4], step = 0.1, value = 0.6 }
+width = { label = "Thickness", range = [0.005, 0.1], step = 0.005, value = 0.02 }
+x     = { label = "Left/right", range = [-1.5, 1.5], step = 0.05, value = 0 }
+y     = { label = "Up/down", range = [-1, 1], step = 0.05, value = 0 }
+glow  = { label = "Glow", range = [0, 2], step = 0.1, value = 0.6 }
+hue   = { label = "Colour", range = [0, 1], step = 0.01, value = 0.05 }
+
+[edges]
+width    = { label = "Thickness", range = [0.5, 8], step = 0.5, value = 1.5 }
+strength = { label = "Strength", range = [0.2, 6], step = 0.2, value = 1.4, follows = { beat = 1.74 } }
+keep     = { label = "Keep picture", range = [0, 1], step = 0.05, value = 0 }
+tint     = { label = "Tint", range = [0, 1], step = 0.05, value = 0 }
+hue      = { label = "Tint colour", range = [0, 1], step = 0.01, value = 0.5 }
+
+[elsewhere]
+petals  = { label = "Petals", range = [4, 12], step = 2, value = 6 }
+crowd   = { label = "Crowding", range = [4, 8], step = 1, value = 4 }
+depth   = { label = "Depth", range = [0.5, 4], step = 0.1, value = 1.8, follows = { bass = 0.35 } }
+speed   = { label = "Fly", range = [-2, 2], step = 0.05, value = 0.3 }
+tunnel  = { label = "Break through", range = [0, 1], step = 0.05, value = 0, follows = { drop = 1 } }
+nest    = { label = "Worlds within", range = [0, 0.9], step = 0.05, value = 0.6 }
+view    = { label = "Cell view", range = [0.2, 2], step = 0.05, value = 0.8 }
+breathe = { label = "Breathing", range = [0, 1], step = 0.05, value = 0.4 }
+jewels  = { label = "Jewels", range = [0, 1], step = 0.05, value = 0.5, follows = { treble = 0.3 } }
+colour  = { label = "Iridescence", range = [0, 1], step = 0.05, value = 0.5 }
+
+[equaliser]
+bars   = { label = "Bars", range = [4, 64], step = 1, value = 24 }
+height = { label = "Height", range = [0, 2], step = 0.05, value = 1 }
+gap    = { label = "Gap", range = [0, 0.8], step = 0.05, value = 0.25 }
+base   = { label = "Up/down", range = [-1, 1], step = 0.05, value = -1 }
+mirror = { label = "Both ways", range = [0, 1], step = 0.05, value = 0 }
+hue    = { label = "Colour", range = [0, 1], step = 0.01, value = 0.75 }
+spread = { label = "Rainbow", range = [0, 1], step = 0.05, value = 0.4 }
+
+[flood]
+level = { label = "Level", range = [-1, 1], step = 0.05, value = -0.15 }
+film  = { label = "Shallow", range = [0, 1], step = 0.05, value = 0.35 }
+chop  = { label = "Chop", range = [0, 1], step = 0.05, value = 0.3 }
+smear = { label = "Smear", range = [0, 1], step = 0.05, value = 0.6 }
+rings = { label = "Rings", range = [0, 2], step = 0.1, value = 1 }
+rain  = { label = "Rain", range = [0, 1], step = 0.05, value = 0.2, follows = { treble = 0.4 } }
+shine = { label = "Shine", range = [0, 2], step = 0.1, value = 0.9 }
+speed = { label = "Flow", range = [-2, 2], step = 0.1, value = 0.5 }
+
+[glitch]
+tear   = { label = "Tear", range = [0, 1], step = 0.05, value = 0.05, follows = { beat = 0.6 } }
+chance = { label = "How many", range = [0, 1], step = 0.05, value = 0.35 }
+strips = { label = "Strips", range = [2, 60], step = 1, value = 18 }
+blocks = { label = "Blocks", range = [0, 1], step = 0.05, value = 0.3 }
+split  = { label = "Colour split", range = [0, 1], step = 0.05, value = 0.3 }
+rate   = { label = "Changes", range = [1, 20], step = 1, value = 8 }
+
+[glyphs]
+kind   = { label = "Set", range = [0, 6], step = 1, value = 0 }
+count  = { label = "Count", range = [1, 40], step = 1, value = 7 }
+size   = { label = "Size", range = [0.1, 2], step = 0.05, value = 0.7, follows = { bass = 0.38 } }
+spread = { label = "Spread", range = [0, 1.5], step = 0.05, value = 0.9 }
+speed  = { label = "Drift", range = [-2, 2], step = 0.05, value = 0.3 }
+spin   = { label = "Spin", range = [0, 4], step = 0.1, value = 0 }
+change = { label = "Beat change", range = [0, 1], step = 0.05, value = 0.4 }
+line   = { label = "Outline", range = [0, 1], step = 0.05, value = 0 }
+react  = { label = "Pitch glow", range = [0, 3], step = 0.1, value = 1 }
+glow   = { label = "Glow", range = [0, 2], step = 0.1, value = 0.6 }
+hue    = { label = "Colour", range = [0, 1], step = 0.01, value = 0.12 }
+
+[hexagons]
+size  = { label = "Cell size", range = [0.05, 1], step = 0.01, value = 0.25 }
+width = { label = "Line width", range = [0, 0.3], step = 0.01, value = 0.04 }
+fill  = { label = "Cell glow", range = [0, 2], step = 0.1, value = 0.8 }
+speed = { label = "Turn", range = [-2, 2], step = 0.05, value = 0.1 }
+bulge = { label = "Bulge", range = [-1, 1], step = 0.05, value = 0 }
+hue   = { label = "Colour", range = [0, 1], step = 0.01, value = 0.55 }
+
+[hologram]
+depth   = { label = "Depth", range = [0, 2], step = 0.05, value = 0.8 }
+panes   = { label = "Panes", range = [3, 16], step = 1, value = 9 }
+apart   = { label = "Seconds", range = [0, 2], step = 0.1, value = 1 }
+speed   = { label = "Sway", range = [-2, 2], step = 0.1, value = 0.5 }
+angle   = { label = "Angle", range = [0, 1], step = 0.05, value = 0.6 }
+burst   = { label = "Burst", range = [0, 1], step = 0.05, value = 0, follows = { drop = 1 } }
+kick    = { label = "Kick light", range = [0, 3], step = 0.1, value = 1 }
+light   = { label = "Brightness", range = [0, 2], step = 0.1, value = 1 }
+rainbow = { label = "Rainbow", range = [0, 1], step = 0.05, value = 0.35 }
+lines   = { label = "Scan lines", range = [0, 1], step = 0.05, value = 0.25 }
+edge    = { label = "Glass edges", range = [0, 1], step = 0.05, value = 0.3 }
+
+[jellyfish]
+count     = { label = "How many", range = [1, 12], step = 1, value = 7 }
+size      = { label = "Size", range = [0.1, 1], step = 0.05, value = 0.45 }
+speed     = { label = "Swim", range = [0, 3], step = 0.1, value = 0.4, follows = { bass = 0.3 } }
+squeeze   = { label = "Squeeze", range = [0, 1], step = 0.05, value = 0.7 }
+tentacles = { label = "Tentacles", range = [0, 24], step = 1, value = 12 }
+long      = { label = "Length", range = [0.5, 5], step = 0.1, value = 2.6 }
+sway      = { label = "Sway", range = [0, 2], step = 0.1, value = 1 }
+shiver    = { label = "Shiver", range = [0, 1], step = 0.05, value = 0.1, follows = { treble = 0.3 } }
+pitch     = { label = "Pitch glow", range = [0, 4], step = 0.1, value = 2 }
+clear     = { label = "See-through", range = [0, 1], step = 0.05, value = 0.6 }
+glow      = { label = "Glow", range = [0, 2], step = 0.1, value = 0.8 }
+hue       = { label = "Colour", range = [0, 1], step = 0.01, value = 0.3 }
+range     = { label = "Colour range", range = [0, 1], step = 0.05, value = 0.3 }
+
+[kaleidoscope]
+slices = { label = "Slices", range = [2, 16], step = 1, value = 6 }
+speed  = { label = "Turn", range = [-2, 2], step = 0.05, value = 0.15 }
+zoom   = { label = "Zoom", range = [0.3, 3], step = 0.05, value = 0.9, follows = { bass = 0.54 } }
+shift  = { label = "Off centre", range = [0, 1], step = 0.05, value = 0.2 }
+
+[lasers]
+count  = { label = "Projectors", range = [1, 8], step = 1, value = 5 }
+beams  = { label = "Beams", range = [1, 24], step = 1, value = 9 }
+spread = { label = "Spread", range = [0.1, 2], step = 0.1, value = 1 }
+sweep  = { label = "Sweep", range = [0, 2], step = 0.1, value = 1 }
+every  = { label = "Beats per shape", range = [4, 16], step = 4, value = 8 }
+height = { label = "Height", range = [-1, 2], step = 0.1, value = 1.1 }
+far    = { label = "Distance", range = [2, 12], step = 0.5, value = 5 }
+sheet  = { label = "Sheets", range = [0, 1], step = 0.05, value = 0.15 }
+haze   = { label = "Haze", range = [0, 1], step = 0.05, value = 0.7 }
+width  = { label = "Thickness", range = [0.2, 4], step = 0.1, value = 1 }
+tunnel = { label = "Tunnel", range = [0, 1], step = 0.05, value = 0, follows = { drop = 1 } }
+pitch  = { label = "Pitch glow", range = [0, 3], step = 0.1, value = 1.5 }
+pulse  = { label = "Beat light", range = [0, 3], step = 0.1, value = 1 }
+bright = { label = "Brightness", range = [0, 3], step = 0.1, value = 1 }
+hue    = { label = "Colour", range = [0, 1], step = 0.01, value = 0.42 }
+range  = { label = "Colour range", range = [0, 1], step = 0.05, value = 0.5 }
+
+[matrix]
+speed   = { label = "Fall speed", range = [0, 2.5], step = 0.05, value = 0.15, follows = { bass = 0.5 } }
+pulse   = { label = "Text pulse", range = [0, 3], step = 0.1, value = 2.2 }
+strike  = { label = "Beat flash", range = [0, 3], step = 0.1, value = 1 }
+ripple  = { label = "Beat ripple", range = [0, 4], step = 0.1, value = 0 }
+size    = { label = "Glyph size", range = [0.03, 0.25], step = 0.01, value = 0.08 }
+tail    = { label = "Tail length", range = [1, 30], step = 1, value = 9 }
+density = { label = "Density", range = [0.2, 3], step = 0.1, value = 1 }
+change  = { label = "Glyph change", range = [0, 10], step = 0.5, value = 2.5 }
+react   = { label = "Pitch glow", range = [0, 3], step = 0.1, value = 1 }
+depth   = { label = "Far rain", range = [0, 1], step = 0.05, value = 0.45 }
+hue     = { label = "Colour", range = [0, 1], step = 0.01, value = 0.65 }
+
+[mosaic]
+size  = { label = "Tile size", range = [1, 4], step = 0.1, value = 1 }
+gap   = { label = "Gap", range = [0, 0.6], step = 0.05, value = 0.15 }
+rows  = { label = "Curved rows", range = [0, 1], step = 1, value = 1 }
+tilt  = { label = "Tilt", range = [0, 1], step = 0.05, value = 0.5 }
+glint = { label = "Glint", range = [0, 2], step = 0.1, value = 1, follows = { treble = 0.4 } }
+pitch = { label = "Pitch glint", range = [0, 2], step = 0.1, value = 1 }
+speed = { label = "Lamp", range = [-2, 2], step = 0.1, value = 0.3 }
+lift  = { label = "Lift", range = [0, 2], step = 0.1, value = 1 }
+burst = { label = "Shatter", range = [0, 1], step = 0.05, value = 1 }
+gold  = { label = "Gold", range = [0, 1], step = 0.05, value = 0.3 }
+light = { label = "Brightness", range = [0, 3], step = 0.1, value = 1.5 }
+keep  = { label = "Keep picture", range = [0, 1], step = 0.05, value = 0.1 }
+
+[murmuration]
+birds   = { label = "Birds", range = [1000, 24000], step = 1000, value = 14000 }
+bird    = { label = "Bird size", range = [0.3, 4], step = 0.1, value = 1 }
+size    = { label = "Flock size", range = [0.3, 2], step = 0.05, value = 0.9 }
+speed   = { label = "Fly", range = [0, 3], step = 0.1, value = 0.6, follows = { bass = 0.3 } }
+folding = { label = "Folding", range = [0, 2], step = 0.1, value = 1 }
+ripple  = { label = "Ripple", range = [0, 2], step = 0.1, value = 1 }
+scatter = { label = "Scatter", range = [0, 2], step = 0.1, value = 1 }
+pitch   = { label = "Pitch glow", range = [0, 2], step = 0.1, value = 0.7 }
+streak  = { label = "Streaks", range = [0, 5], step = 0.1, value = 0 }
+light   = { label = "Brightness", range = [0, 2], step = 0.1, value = 1.3 }
+dark    = { label = "Silhouette", range = [0, 1], step = 0.05, value = 0 }
+dusk    = { label = "Dusk", range = [0, 1], step = 0.05, value = 0.2 }
+hue     = { label = "Colour", range = [0, 1], step = 0.01, value = 0.52 }
+range   = { label = "Colour range", range = [0, 1], step = 0.05, value = 0.3 }
+
+[omen]
+size     = { label = "Size", range = [0.4, 2], step = 0.05, value = 1.2 }
+speed    = { label = "Change", range = [-1, 1], step = 0.05, value = 0.25 }
+hold     = { label = "Hold", range = [0, 0.9], step = 0.05, value = 0.5 }
+likeness = { label = "Likeness", range = [0, 1], step = 0.05, value = 0.8 }
+edge     = { label = "Ragged edge", range = [0, 1], step = 0.05, value = 0.35, follows = { treble = 0.1 } }
+uneven   = { label = "Unevenness", range = [0, 0.2], step = 0.01, value = 0.04 }
+press    = { label = "Press", range = [0, 2], step = 0.1, value = 0.9 }
+pitch    = { label = "Pitch reach", range = [0, 3], step = 0.1, value = 1 }
+drops    = { label = "Fresh ink", range = [0, 2], step = 0.1, value = 1 }
+fold     = { label = "Fold", range = [0, 1], step = 0.05, value = 0 }
+grain    = { label = "Texture", range = [0, 1], step = 0.05, value = 0.4 }
+rim      = { label = "Dried rim", range = [0, 2], step = 0.1, value = 0.8 }
+stain    = { label = "Window/stain", range = [-1, 1], step = 0.05, value = 0.6 }
+paper    = { label = "Paper", range = [0, 0.6], step = 0.05, value = 0 }
+glow     = { label = "Glow", range = [0, 2], step = 0.1, value = 1.1 }
+tint     = { label = "Tint", range = [0, 1], step = 0.05, value = 0.6 }
+accent   = { label = "Second ink", range = [0, 1], step = 0.05, value = 0.7 }
+hue      = { label = "Colour", range = [0, 1], step = 0.01, value = 0.55 }
+
+[orb]
+size   = { label = "Size", range = [0.1, 1.2], step = 0.05, value = 0.5 }
+spikes = { label = "Spikes", range = [0, 2], step = 0.05, value = 0.6 }
+detail = { label = "Detail", range = [2, 16], step = 1, value = 7 }
+speed  = { label = "Spin", range = [-4, 4], step = 0.1, value = 0.4 }
+x      = { label = "Left/right", range = [-1.5, 1.5], step = 0.05, value = 0 }
+y      = { label = "Up/down", range = [-1, 1], step = 0.05, value = 0 }
+rim    = { label = "Rim light", range = [0, 3], step = 0.1, value = 1.2 }
+hue    = { label = "Colour", range = [0, 1], step = 0.01, value = 0.95 }
+
+[polar]
+repeats = { label = "Repeats", range = [1, 8], step = 1, value = 2 }
+inner   = { label = "Hole", range = [0, 1], step = 0.05, value = 0.3 }
+size    = { label = "Size", range = [0.2, 3], step = 0.05, value = 0.9, follows = { bass = 0.56 } }
+speed   = { label = "Turn", range = [-2, 2], step = 0.05, value = 0.1 }
+swirl   = { label = "Swirl", range = [-2, 2], step = 0.05, value = 0 }
+
+[relief]
+height = { label = "Height", range = [0, 2], step = 0.1, value = 1, follows = { bass = 0.4 } }
+soft   = { label = "Softness", range = [0, 1], step = 0.05, value = 0.4 }
+speed  = { label = "Lamp orbit", range = [-2, 2], step = 0.1, value = 0.3 }
+lamp   = { label = "Lamp height", range = [0.1, 1.5], step = 0.05, value = 0.45 }
+light  = { label = "Lamp light", range = [0, 3], step = 0.1, value = 1 }
+polish = { label = "Polish", range = [0, 1], step = 0.05, value = 0.6 }
+hammer = { label = "Hammered", range = [0, 1], step = 0.05, value = 0.35 }
+ring   = { label = "Ringing", range = [0, 1], step = 0.05, value = 0.5 }
+hue    = { label = "Metal", range = [0, 1], step = 0.01, value = 0.08 }
+enamel = { label = "Enamel", range = [0, 1], step = 0.05, value = 0.6 }
+inlay  = { label = "Own light", range = [0, 1], step = 0.05, value = 0.35 }
+
+[seraph]
+size  = { label = "Size", range = [0.3, 2.5], step = 0.05, value = 1.2, follows = { bass = 0.22 } }
+count = { label = "Feathers", range = [3, 16], step = 1, value = 8 }
+rings = { label = "Rings", range = [2, 9], step = 1, value = 6 }
+speed = { label = "Opening", range = [-2, 2], step = 0.05, value = 0.35 }
+spin  = { label = "Spin", range = [-1, 1], step = 0.05, value = 0.2 }
+eyes  = { label = "Eyes", range = [0, 1], step = 0.05, value = 0.6 }
+lids  = { label = "Wide open", range = [0, 1], step = 0.05, value = 0.55, follows = { beat = 0.4 } }
+pupil = { label = "Pupils", range = [0, 1], step = 0.05, value = 0.3, follows = { bass = 0.4 } }
+veins = { label = "Veins", range = [0, 1], step = 0.05, value = 0.6 }
+react = { label = "Pitch glow", range = [0, 3], step = 0.1, value = 1 }
+hue   = { label = "Colour", range = [0, 1], step = 0.01, value = 0.78 }
+range = { label = "Colour range", range = [0, 1], step = 0.05, value = 0.6 }
+
+[shaft]
+speed  = { label = "Fly", range = [-4, 4], step = 0.1, value = 0.4, follows = { bass = 0.8 } }
+bend   = { label = "Bends", range = [0, 2], step = 0.1, value = 1 }
+bank   = { label = "Banking", range = [0, 1], step = 0.05, value = 0.3 }
+square = { label = "Square", range = [0, 1], step = 0.05, value = 1 }
+count  = { label = "Pictures", range = [1, 4], step = 1, value = 1 }
+fog    = { label = "Fog", range = [0.02, 0.4], step = 0.02, value = 0.1 }
+pulse  = { label = "Beat light", range = [0, 3], step = 0.1, value = 0.6 }
+within = { label = "Shaft within", range = [0, 1], step = 0.05, value = 0 }
+
+[shockwave]
+pace   = { label = "Pace", range = [0.2, 6], step = 0.1, value = 2 }
+width  = { label = "Thickness", range = [0.005, 0.3], step = 0.005, value = 0.05 }
+linger = { label = "Lasts", range = [0.1, 1.5], step = 0.05, value = 0.5 }
+rough  = { label = "Roughness", range = [0, 1], step = 0.05, value = 0.25 }
+x      = { label = "Left/right", range = [-1.5, 1.5], step = 0.05, value = 0 }
+y      = { label = "Up/down", range = [-1, 1], step = 0.05, value = 0 }
+glow   = { label = "Glow", range = [0, 2], step = 0.1, value = 0.8 }
+hue    = { label = "Colour", range = [0, 1], step = 0.01, value = 0.5 }
+
+[slitscan]
+span  = { label = "Seconds", range = [0, 2], step = 0.1, value = 1.5 }
+rings = { label = "Rows to rings", range = [0, 1], step = 0.05, value = 0 }
+turn  = { label = "Direction", range = [-1, 1], step = 0.05, value = 0 }
+slats = { label = "Slats", range = [0, 40], step = 1, value = 0 }
+kick  = { label = "Kick", range = [0, 2], step = 0.1, value = 0.5, follows = { bass = 0.2 } }
+gate  = { label = "Gate", range = [0, 1], step = 0.05, value = 0 }
+wide  = { label = "Gate size", range = [0.1, 1], step = 0.05, value = 0.4 }
+speed = { label = "Slit drift", range = [-1, 1], step = 0.05, value = 0.25 }
+
+[starfield]
+speed   = { label = "Speed", range = [-4, 4], step = 0.1, value = 0.3, follows = { bass = 2.4 } }
+density = { label = "Stars", range = [0.05, 1], step = 0.05, value = 0.4 }
+size    = { label = "Star size", range = [0.005, 0.08], step = 0.005, value = 0.01 }
+streak  = { label = "Streaks", range = [0, 20], step = 0.5, value = 2, follows = { beat = 8 } }
+hue     = { label = "Colour", range = [0, 1], step = 0.01, value = 0.6 }
+vivid   = { label = "Vividness", range = [0, 1], step = 0.05, value = 0.35 }
+
+[terrain]
+height  = { label = "Height", range = [0, 3], step = 0.1, value = 1 }
+horizon = { label = "Horizon", range = [-0.8, 0.8], step = 0.05, value = 0.15 }
+depth   = { label = "Spacing", range = [0.03, 0.5], step = 0.01, value = 0.14 }
+width   = { label = "Thickness", range = [0.002, 0.05], step = 0.002, value = 0.008 }
+solid   = { label = "Solid", range = [0, 1], step = 0.05, value = 1 }
+hue     = { label = "Colour", range = [0, 1], step = 0.01, value = 0.8 }
+spread  = { label = "Rainbow", range = [0, 1], step = 0.05, value = 0.35 }
+
+[tesseract]
+size  = { label = "Size", range = [0.1, 2], step = 0.05, value = 0.75 }
+speed = { label = "Turn", range = [-3, 3], step = 0.1, value = 0.3, follows = { bass = 0.6 } }
+round = { label = "Rounded", range = [0, 1], step = 0.05, value = 0.35 }
+depth = { label = "Depth", range = [0, 1], step = 0.05, value = 0.6 }
+width = { label = "Thickness", range = [0.005, 0.1], step = 0.005, value = 0.02 }
+faces = { label = "Faces", range = [0, 1], step = 0.05, value = 0.3 }
+pitch = { label = "Pitch glow", range = [0, 3], step = 0.1, value = 1.2 }
+pulse = { label = "Beat light", range = [0, 3], step = 0.1, value = 1 }
+glow  = { label = "Glow", range = [0, 2], step = 0.1, value = 0.6 }
+x     = { label = "Left/right", range = [-1.5, 1.5], step = 0.05, value = 0 }
+y     = { label = "Up/down", range = [-1, 1], step = 0.05, value = 0 }
+hue   = { label = "Colour", range = [0, 1], step = 0.01, value = 0.12 }
+range = { label = "Colour range", range = [0, 1], step = 0.05, value = 0.5 }
+
+[tile]
+count   = { label = "Count", range = [1, 9], step = 1, value = 3 }
+flip    = { label = "Mirrored", range = [0, 1], step = 1, value = 1 }
+stagger = { label = "Stagger", range = [0, 1], step = 0.05, value = 0 }
+speed   = { label = "Scroll", range = [-2, 2], step = 0.05, value = 0, follows = { bass = 0.8 } }
+turn    = { label = "Angle", range = [0, 1], step = 0.02, value = 0 }
+
+[trails]
+linger = { label = "Length", range = [0.05, 3], step = 0.05, value = 0.4 }
+zoom   = { label = "Fly out/in", range = [-2, 2], step = 0.05, value = 0.2, follows = { bass = 1.2 } }
+turn   = { label = "Swirl", range = [-2, 2], step = 0.05, value = 0.2 }
+
+[twist]
+twist  = { label = "Twist", range = [-4, 4], step = 0.1, value = 0.6, follows = { bass = 1.6 } }
+reach  = { label = "Reach", range = [0.1, 2], step = 0.05, value = 0.8 }
+ripple = { label = "Ripple", range = [0, 1], step = 0.05, value = 0 }
+speed  = { label = "Ripple speed", range = [-4, 4], step = 0.1, value = 1 }
+
+[waveform]
+height = { label = "Height", range = [0, 2], step = 0.05, value = 0.5 }
+width  = { label = "Thickness", range = [0.005, 0.1], step = 0.005, value = 0.015 }
+angle  = { label = "Angle", range = [0, 1], step = 0.02, value = 0 }
+place  = { label = "Up/down", range = [-1, 1], step = 0.05, value = 0 }
+glow   = { label = "Glow", range = [0, 2], step = 0.1, value = 0.6 }
+hue    = { label = "Colour", range = [0, 1], step = 0.01, value = 0.5 }

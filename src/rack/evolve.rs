@@ -8,12 +8,11 @@ use super::judge::playing;
 use super::{Link, MAX_SLOTS, Rack, Signal, Slot, advance, layers};
 use crate::audio::{Analyser, BUFFER, Levels, demo_with};
 use crate::render::Renderer;
+use crate::settings::{Pace, Settings};
 
 /// How often to try again if a mutation changes nothing.
 const ATTEMPTS: usize = 20;
 const UNDOS: usize = 100;
-/// At most this many components play at once after a change.
-const BUSY: usize = 6;
 /// An operator is never mixed in less than this, or it would hardly show.
 const FAINTEST: f32 = 0.3;
 
@@ -160,6 +159,7 @@ impl Rack {
             slot.on = false;
         }
 
+        let busy = self.config.most_playing.value as usize;
         let mood = rng.unit(); // one colour to build the others around
         let mut chosen = Vec::new();
         for is_source in [true, false] {
@@ -185,7 +185,7 @@ impl Rack {
                             && ready(&s.component)
                     })
                     .collect();
-                let full = slots.iter().filter(|s| s.on).count() >= BUSY;
+                let full = slots.iter().filter(|s| s.on).count() >= busy;
                 let Some(i) = rng.pick(&able).filter(|_| !full) else {
                     break;
                 };
@@ -193,7 +193,7 @@ impl Rack {
                     break;
                 };
                 fresh.id = slots[i].id;
-                fresh.shake(&mut rng, mood);
+                fresh.shake(&mut rng, mood, &self.config);
                 slots[i] = fresh;
                 chosen.push(i);
             }
@@ -223,11 +223,11 @@ impl Rack {
     }
 
     fn change_some(&mut self, wish: Wish) -> Option<(Vec<Slot>, String)> {
-        let rng = &mut self.rng;
+        let (rng, config) = (&mut self.rng, &self.config);
         let mut slots: Vec<Slot> = self.slots.iter().filter(|s| !s.leaving).cloned().collect();
         let mut done: Vec<String> = Vec::new();
         if wish == Wish::Swap {
-            done.extend(switch(&mut slots, rng));
+            done.extend(switch(&mut slots, rng, config));
             return (!done.is_empty()).then(|| (slots, brief(&done)));
         }
         // Without the last kind of change, it stays recognisable.
@@ -238,8 +238,10 @@ impl Rack {
                 .collect();
             let what = match kinds * rng.unit() {
                 x if x < 0.55 => rng.pick(&playing).and_then(|i| slots[i].nudge_some(rng)),
-                x if x < 0.80 => rng.pick(&playing).and_then(|i| slots[i].rewire(rng)),
-                _ => switch(&mut slots, rng),
+                x if x < 0.80 => rng
+                    .pick(&playing)
+                    .and_then(|i| slots[i].rewire(rng, config)),
+                _ => switch(&mut slots, rng, config),
             };
             done.extend(what.filter(|w| !done.contains(w)));
         }
@@ -261,10 +263,11 @@ fn brief(done: &[String]) -> String {
 }
 
 /// Brings a component in, or takes one out.
-fn switch(slots: &mut [Slot], rng: &mut Rng) -> Option<String> {
+fn switch(slots: &mut [Slot], rng: &mut Rng, config: &Settings) -> Option<String> {
     let on = slots.iter().filter(|s| s.on).count();
     let sources = slots.iter().filter(|s| s.on && s.is_source).count();
-    let bring_in = on < 3 || (on < BUSY && rng.chance(0.5));
+    let busy = config.most_playing.value as usize;
+    let bring_in = on < 3 || (on < busy && rng.chance(0.5));
     let able = |bring_in: bool| -> Vec<usize> {
         let able = |i: &usize| {
             let s = &slots[*i];
@@ -273,7 +276,7 @@ fn switch(slots: &mut [Slot], rng: &mut Rng) -> Option<String> {
         (0..slots.len()).filter(able).collect()
     };
     // The other way round if there is nothing to bring in, or to take out.
-    let full = on >= BUSY;
+    let full = on >= busy;
     let (bring_in, i) = match rng.pick(&able(bring_in)) {
         Some(i) => (bring_in, i),
         None if full => return None,
@@ -315,7 +318,7 @@ impl Slot {
     }
 
     /// Random settings, not too far from the usual ones.
-    fn shake(&mut self, rng: &mut Rng, mood: f32) {
+    fn shake(&mut self, rng: &mut Rng, mood: f32, config: &Settings) {
         for knob in &mut self.knobs[1..] {
             let p = &mut knob.param;
             if p.name == "hue" {
@@ -333,7 +336,7 @@ impl Slot {
                 .set(FAINTEST + rng.unit() * (0.9 - FAINTEST));
         }
         if rng.chance(0.4) {
-            self.rewire(rng);
+            self.rewire(rng, config);
         }
     }
 
@@ -382,7 +385,7 @@ impl Slot {
     }
 
     /// Changes what a slider follows, or how strongly.
-    fn rewire(&mut self, rng: &mut Rng) -> Option<String> {
+    fn rewire(&mut self, rng: &mut Rng, config: &Settings) -> Option<String> {
         let able: Vec<usize> = (1..self.knobs.len()).collect();
         let linked: Vec<usize> = able
             .iter()
@@ -406,10 +409,10 @@ impl Slot {
         // one of them, and what comes instead is of the same kind.
         let followed: Vec<Link> = knob.links.into_iter().flatten().collect();
         match rng.pick(&followed) {
-            Some(l) if spare && rng.chance(0.3) => knob.disconnect(l.signal.kind()),
+            Some(l) if spare && rng.chance(0.3) => knob.disconnect(l.signal.kind(), config.connect),
             Some(l) => {
                 let fits = |s: &Signal| s.kind() == l.signal.kind() && *s != l.signal;
-                let others: Vec<Signal> = Signal::LIVELY.into_iter().filter(fits).collect();
+                let others: Vec<Signal> = config.signals.iter().copied().filter(fits).collect();
                 let other = rng.pick(&others).filter(|_| rng.chance(0.5));
                 knob.links[l.signal.kind() as usize] = Some(match other {
                     Some(signal) => Link { signal, ..l },
@@ -420,7 +423,7 @@ impl Slot {
                 });
             }
             None => {
-                let signal = rng.pick(&Signal::LIVELY)?;
+                let signal = rng.pick(&config.signals)?;
                 let depth = depth(rng);
                 knob.links[signal.kind() as usize] = Some(Link { signal, depth });
             }
@@ -456,6 +459,7 @@ const HATS: f32 = 0.03;
 fn film(
     renderer: &mut Renderer,
     slots: &[Slot],
+    pace: Pace,
     sound: bool,
     fps: usize,
     seconds: f32,
@@ -470,6 +474,7 @@ fn film(
     slots.iter_mut().for_each(Slot::stop_gliding);
     renderer.at_size(SMALL, |renderer| {
         let mut analyser = Analyser::new();
+        analyser.beats.tempo.bar_beats = pace.bar;
         let mut samples = vec![0.0; BUFFER];
         let mut film = Vec::new();
         let dt = 1.0 / fps as f32;
@@ -482,7 +487,7 @@ fn film(
                 demo_with(time, HATS, &mut samples);
             }
             let levels: Levels = analyser.update(&samples, dt);
-            advance(&mut slots, &levels, time, dt);
+            advance(&mut slots, &levels, pace, time, dt);
             let u = crate::render::Uniforms::new(SMALL, time, dt, levels, analyser.scroll);
             let mut pixels = Vec::new();
             renderer
@@ -502,10 +507,11 @@ fn film(
 pub fn audition(
     renderer: &mut Renderer,
     slots: &[Slot],
+    pace: Pace,
     seconds: f32,
     go_on: &dyn Fn() -> bool,
 ) -> Result<Vec<Vec<u8>>, Dud> {
-    let film60 = film(renderer, slots, true, 60, seconds, go_on).unwrap_or_default();
+    let film60 = film(renderer, slots, pace, true, 60, seconds, go_on).unwrap_or_default();
     if film60.is_empty() {
         return Err(Dud::Dark); // it could not be drawn
     }
@@ -541,7 +547,7 @@ pub fn audition(
     } else if flashes(&film60, 60) {
         return Err(Dud::Flashing);
     }
-    let quiet = film(renderer, slots, false, 30, seconds, go_on).unwrap_or_default();
+    let quiet = film(renderer, slots, pace, false, 30, seconds, go_on).unwrap_or_default();
     let hearing = average(&mut loud.iter().zip(&quiet).map(|(a, b)| difference(a, b)));
     if hearing < 1.5 {
         return Err(Dud::Deaf);
@@ -664,12 +670,15 @@ mod tests {
 
     /// What is wrong with a patch, from a glimpse of it.
     fn judge(renderer: &mut Renderer, slots: &[Slot]) -> Option<Dud> {
-        audition(renderer, slots, GLIMPSE, &|| true).err()
+        audition(renderer, slots, Settings::fixed().pace(), GLIMPSE, &|| true).err()
     }
 
     fn rack(names: &str) -> (Rack, Renderer) {
+        set_up(Rack::fixed(), names)
+    }
+
+    fn set_up(mut r: Rack, names: &str) -> (Rack, Renderer) {
         let mut renderer = Renderer::new(320, 180).unwrap();
-        let mut r = Rack::new();
         r.compile(&mut renderer);
         r.fill(names).unwrap();
         r.rng = Rng(7);
@@ -717,7 +726,7 @@ mod tests {
             r.slots[0].knobs[1].param.set(set as f32);
             for count in [1.0, 7.0, 40.0] {
                 r.slots[0].knobs[2].param.set(count);
-                let film = audition(&mut renderer, &r.slots, GLIMPSE, &|| true);
+                let film = audition(&mut renderer, &r.slots, r.config.pace(), GLIMPSE, &|| true);
                 let film = film.unwrap_or_else(|e| panic!("{set}, {count}: {e:?}"));
                 assert!(pictures.insert(film.last().unwrap().clone()), "{set}");
             }
@@ -748,8 +757,8 @@ mod tests {
             "city,relief",
             "hexagons,relief",
         ] {
-            let (r, mut renderer) = rack(names);
-            let film = audition(&mut renderer, &r.slots, 5.0, &|| true);
+            let (r, mut renderer) = set_up(Rack::new(), names);
+            let film = audition(&mut renderer, &r.slots, r.config.pace(), 5.0, &|| true);
             assert!(film.is_ok(), "{names}: {:?}", film.err());
         }
     }
@@ -833,7 +842,7 @@ mod tests {
             assert!(text.contains(&cube), "{text}");
             assert!(seen.insert(text), "the same twice");
             let on: Vec<_> = r.slots.iter().filter(|s| s.on).collect();
-            assert!(on.len() <= BUSY && on[0].is_source, "nothing to operate on");
+            assert!(on.len() <= 6 && on[0].is_source, "nothing to operate on");
             assert!(
                 r.components
                     .iter()
@@ -926,7 +935,7 @@ mod tests {
         }
         let locked = |r: &Rack| {
             let kept: Vec<_> = r.slots.iter().filter(|s| s.locked).cloned().collect();
-            let mut only = Rack::new();
+            let mut only = Rack::fixed();
             only.slots = kept;
             only.to_text()
         };
@@ -944,7 +953,7 @@ mod tests {
         let mut rng = Rng::new();
         let slot = &mut r.slots[0];
         for _ in 0..300 {
-            slot.rewire(&mut rng);
+            slot.rewire(&mut rng, &Settings::fixed());
             let two = |k: &super::super::Knob| k.links.iter().flatten().count() == 2;
             assert!(!slot.knobs.iter().any(two));
         }
@@ -954,7 +963,7 @@ mod tests {
         for _ in 0..300 {
             slot.knobs.iter_mut().for_each(|k| k.links = [None; 2]);
             slot.knobs[1].links = before;
-            slot.rewire(&mut rng);
+            slot.rewire(&mut rng, &Settings::fixed());
             let now = slot.knobs[1].links;
             let others = now.iter().zip(&before).filter(|(a, b)| a != b);
             assert!(others.count() <= 1);

@@ -1,0 +1,13 @@
+title = "Shockwave"
+kind = "source"
+about = "a ring that bursts outwards on every beat"
+
+[sliders]
+pace   = { label = "Pace", range = [0.2, 6], step = 0.1, value = 2 }
+width  = { label = "Thickness", range = [0.005, 0.3], step = 0.005, value = 0.05 }
+linger = { label = "Lasts", range = [0.1, 1.5], step = 0.05, value = 0.5 }
+rough  = { label = "Roughness", range = [0, 1], step = 0.05, value = 0.25 }
+x      = { label = "Left/right", range = [-1.5, 1.5], step = 0.05, value = 0 }
+y      = { label = "Up/down", range = [-1, 1], step = 0.05, value = 0 }
+glow   = { label = "Glow", range = [0, 2], step = 0.1, value = 0.8 }
+hue    = { label = "Colour", range = [0, 1], step = 0.01, value = 0.5 }

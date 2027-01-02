@@ -1,20 +1,3 @@
-// Relief (operator): the picture beaten out of a sheet of metal and enamelled, under a
-// lamp that goes around it. Kicks ring through the plate.
-
-struct Params {
-    height: f32, // slider: Height, 0 to 2, step 0.1, default 1, follows bass +0.2
-    soft: f32,   // slider: Softness, 0 to 1, step 0.05, default 0.4
-    speed: f32,  // slider: Lamp orbit, -2 to 2, step 0.1, default 0.3
-    lamp: f32,   // slider: Lamp height, 0.1 to 1.5, step 0.05, default 0.45
-    light: f32,  // slider: Lamp light, 0 to 3, step 0.1, default 1
-    polish: f32, // slider: Polish, 0 to 1, step 0.05, default 0.6
-    hammer: f32, // slider: Hammered, 0 to 1, step 0.05, default 0.35
-    ring: f32,   // slider: Ringing, 0 to 1, step 0.05, default 0.5
-    hue: f32,    // slider: Metal, 0 to 1, step 0.01, default 0.08
-    enamel: f32, // slider: Enamel, 0 to 1, step 0.05, default 0.6
-    inlay: f32,  // slider: Own light, 0 to 1, step 0.05, default 0.35
-};
-
 const LOOKS: i32 = 16;
 const TURN: f32 = 2.3999632; // the angle between two seeds of a sunflower
 

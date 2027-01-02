@@ -1,0 +1,19 @@
+title = "Murmuration"
+kind = "source"
+about = "thousands of birds that fly as one. Waves run through them on the beat, and a drop scatters them"
+
+[sliders]
+birds   = { label = "Birds", range = [1000, 24000], step = 1000, value = 14000 }
+bird    = { label = "Bird size", range = [0.3, 4], step = 0.1, value = 1 }
+size    = { label = "Flock size", range = [0.3, 2], step = 0.05, value = 0.9 }
+speed   = { label = "Fly", range = [0, 3], step = 0.1, value = 0.6, follows = { bass = 0.3 } }
+folding = { label = "Folding", range = [0, 2], step = 0.1, value = 1 }
+ripple  = { label = "Ripple", range = [0, 2], step = 0.1, value = 1 }
+scatter = { label = "Scatter", range = [0, 2], step = 0.1, value = 1 }
+pitch   = { label = "Pitch glow", range = [0, 2], step = 0.1, value = 0.7 }
+streak  = { label = "Streaks", range = [0, 5], step = 0.1, value = 0 }
+light   = { label = "Brightness", range = [0, 2], step = 0.1, value = 1.3 }
+dark    = { label = "Silhouette", range = [0, 1], step = 0.05, value = 0 }
+dusk    = { label = "Dusk", range = [0, 1], step = 0.05, value = 0.2 }
+hue     = { label = "Colour", range = [0, 1], step = 0.01, value = 0.52 }
+range   = { label = "Colour range", range = [0, 1], step = 0.05, value = 0.3 }

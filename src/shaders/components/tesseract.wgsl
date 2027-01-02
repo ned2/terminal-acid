@@ -1,20 +1,3 @@
-// Tesseract (source): a cube with a fourth dimension, turning through itself.
-
-struct Params {
-    size: f32,   // slider: Size, 0.1 to 2, step 0.05, default 0.75
-    speed: f32,  // slider: Turn, -3 to 3, step 0.1, default 0.3, follows bass +0.1
-    round: f32,  // slider: Rounded, 0 to 1, step 0.05, default 0.35
-    depth: f32,  // slider: Depth, 0 to 1, step 0.05, default 0.6
-    width: f32,  // slider: Thickness, 0.005 to 0.1, step 0.005, default 0.02
-    faces: f32,  // slider: Faces, 0 to 1, step 0.05, default 0.3
-    pitch: f32,  // slider: Pitch glow, 0 to 3, step 0.1, default 1.2
-    pulse: f32,  // slider: Beat light, 0 to 3, step 0.1, default 1
-    glow: f32,   // slider: Glow, 0 to 2, step 0.1, default 0.6
-    x: f32,      // slider: Left/right, -1.5 to 1.5, step 0.05, default 0
-    y: f32,      // slider: Up/down, -1 to 1, step 0.05, default 0
-    hue: f32,    // slider: Colour, 0 to 1, step 0.01, default 0.12
-    range: f32,  // slider: Colour range, 0 to 1, step 0.05, default 0.5
-};
 // Its corners are at -1 or 1 in each of x, y, z and w. An eye in the fourth dimension
 // sees a solid shape, and the eye here sees that. The edges go in four directions,
 // and each of those listens to a part of the pitches.

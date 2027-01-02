@@ -1,20 +1,3 @@
-// Hologram (operator): the picture on a stack of clear panes that sways, each one a
-// little further back in time. A drop pulls them apart.
-
-struct Params {
-    depth: f32,   // slider: Depth, 0 to 2, step 0.05, default 0.8
-    panes: f32,   // slider: Panes, 3 to 16, step 1, default 9
-    apart: f32,   // slider: Seconds, 0 to 2, step 0.1, default 1
-    speed: f32,   // slider: Sway, -2 to 2, step 0.1, default 0.5
-    angle: f32,   // slider: Angle, 0 to 1, step 0.05, default 0.6
-    burst: f32,   // slider: Burst, 0 to 1, step 0.05, default 0, follows drop +1
-    kick: f32,    // slider: Kick light, 0 to 3, step 0.1, default 1
-    light: f32,   // slider: Brightness, 0 to 2, step 0.1, default 1
-    rainbow: f32, // slider: Rainbow, 0 to 1, step 0.05, default 0.35
-    lines: f32,   // slider: Scan lines, 0 to 1, step 0.05, default 0.25
-    edge: f32,    // slider: Glass edges, 0 to 1, step 0.05, default 0.3
-};
-
 const EYE: f32 = 2.6; // from the middle of the stack
 
 fn part(p: vec2f) -> vec3f {

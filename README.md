@@ -153,10 +153,13 @@ something you have judged.
 
 ## Adding your own
 
-Components are WGSL shaders in `src/shaders/components/`. Edits show up as soon as
-you save, and a new file is picked up while the program runs.
-`src/shaders/common.wgsl` explains how a component works, and `twist.wgsl` is a
-short example.
+A component is two files in `src/shaders/components/`: a WGSL shader, such as
+`twist.wgsl`, and `twist.toml` with its title, its kind and its sliders. Edits to either
+show up as soon as you save, and new ones are picked up while the program runs.
+`src/shaders/common.wgsl` explains how a component works, and Twist is a short example.
+
+The settings that aren't part of a patch, such as how the triggers begin, are in
+`src/settings.toml`. Those take a new build.
 
 Any component can draw the symbols of the Glyphs source with `glyph()`. They come
 from the [Noto fonts](https://fonts.google.com/noto), and `tools/glyphs.py` picks

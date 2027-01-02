@@ -1,0 +1,12 @@
+title = "Terrain"
+kind = "source"
+about = "hills made of the last few seconds of sound, rolling away"
+
+[sliders]
+height  = { label = "Height", range = [0, 3], step = 0.1, value = 1 }
+horizon = { label = "Horizon", range = [-0.8, 0.8], step = 0.05, value = 0.15 }
+depth   = { label = "Spacing", range = [0.03, 0.5], step = 0.01, value = 0.14 }
+width   = { label = "Thickness", range = [0.002, 0.05], step = 0.002, value = 0.008 }
+solid   = { label = "Solid", range = [0, 1], step = 0.05, value = 1 }
+hue     = { label = "Colour", range = [0, 1], step = 0.01, value = 0.8 }
+spread  = { label = "Rainbow", range = [0, 1], step = 0.05, value = 0.35 }

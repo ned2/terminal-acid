@@ -5,40 +5,17 @@
 use super::ideas::Wish;
 use super::{AUTO, Knob, Rack};
 use crate::audio::Levels;
-use crate::slider;
+use crate::settings::{Settings, TriggerSettings};
 
-/// The positions of the slider for auto mode, and of `Does`.
+/// The positions of the slider for auto mode.
 pub const MODES: [&str; 2] = ["off", "on"];
-pub const DOES: [&str; 5] = ["surprise", "mutate", "swap", "tweak", "preset"];
 
-/// Each with its name, what it listens for, and its sliders. `Does` is always
-/// the first of those, and `Rest` the last, if there is one. If several fire at
-/// once, the first one wins.
-const TRIGGERS: [(&str, &str, &[&str]); 3] = [
-    (
-        "Drop",
-        "the bass comes back",
-        &[
-            "does: f32, // slider: Does, 0 to 4, step 1, default 0",
-            "break: f32, // slider: Break, 0.5 to 8, step 0.5, default 3",
-        ],
-    ),
-    (
-        "Hit",
-        "one of the hardest beats lately",
-        &[
-            "does: f32, // slider: Does, 0 to 4, step 1, default 1",
-            "rest: f32, // slider: Rest, 1 to 60, step 1, default 10",
-        ],
-    ),
-    (
-        "Beat",
-        "any beat, after a while",
-        &[
-            "does: f32, // slider: Does, 0 to 4, step 1, default 0",
-            "rest: f32, // slider: Rest, 5 to 120, step 5, default 45",
-        ],
-    ),
+/// Each with its name and what it listens for. If several fire at once, the first one
+/// wins.
+const TRIGGERS: [(&str, &str); 3] = [
+    ("Drop", "the bass comes back"),
+    ("Hit", "one of the hardest beats lately"),
+    ("Beat", "any beat, after a while"),
 ];
 const DROP: usize = 0;
 const HIT: usize = 1;
@@ -50,8 +27,6 @@ const ORDINARY: f32 = 0.4;
 const TAKEOVER: f32 = 0.35;
 /// Nobody can judge what they see sooner than this many seconds.
 const GLANCE: f32 = 0.5;
-/// Seconds that they all wait when you have changed something.
-const YOURS: f32 = 5.0;
 /// Seconds that it shows which of them has fired.
 const SHOWN: f32 = 1.5;
 
@@ -60,19 +35,21 @@ pub struct Trigger {
     pub name: &'static str,
     pub hears: &'static str,
     pub on: bool,
+    /// What it does is always the first.
     pub knobs: Vec<Knob>,
 }
 
 impl Trigger {
-    pub fn all() -> [Self; 3] {
-        TRIGGERS.map(|(name, hears, sliders)| Self {
-            name,
-            hears,
-            on: true,
-            knobs: sliders
-                .iter()
-                .map(|s| Knob::new(slider::parse_field(s).expect("trigger sliders are valid")))
-                .collect(),
+    pub fn all(config: &Settings) -> [Self; 3] {
+        std::array::from_fn(|i| {
+            let (name, hears) = TRIGGERS[i];
+            let TriggerSettings { on, params } = config.triggers[i].clone();
+            Self {
+                name,
+                hears,
+                on,
+                knobs: params.map(Knob::new).into(),
+            }
         })
     }
 
@@ -113,11 +90,11 @@ impl Auto {
         }
     }
 
-    /// The patch has changed.
-    pub fn changed(&mut self) {
+    /// The patch has changed. If it was you, they all wait for `hold` seconds.
+    pub fn changed(&mut self, hold: f32) {
         self.passed = 0.0;
         if !std::mem::take(&mut self.expected) {
-            self.hold = YOURS;
+            self.hold = hold;
             self.last = None;
         }
     }
@@ -281,7 +258,7 @@ mod tests {
 
     /// With ideas ready, and done waiting for you.
     fn rack() -> Rack {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.compile(&mut Renderer::new(16, 16).unwrap());
         r.fill("cube,twist").unwrap();
         ready(&mut r);

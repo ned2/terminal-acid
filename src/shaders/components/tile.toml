@@ -1,0 +1,10 @@
+title = "Tile"
+kind = "operator"
+about = "repeats the picture in a grid"
+
+[sliders]
+count   = { label = "Count", range = [1, 9], step = 1, value = 3 }
+flip    = { label = "Mirrored", range = [0, 1], step = 1, value = 1 }
+stagger = { label = "Stagger", range = [0, 1], step = 0.05, value = 0 }
+speed   = { label = "Scroll", range = [-2, 2], step = 0.05, value = 0, follows = { bass = 0.8 } }
+turn    = { label = "Angle", range = [0, 1], step = 0.02, value = 0 }

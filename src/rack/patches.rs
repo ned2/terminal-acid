@@ -465,8 +465,9 @@ impl Rack {
             let value = changed(param).filter(|_| param.name != NOT_KEPT);
             keep(param.name.clone(), value);
         }
-        for t in &self.triggers {
-            keep(t.setting("on"), (!t.on).then_some(0.0));
+        for (t, shipped) in self.triggers.iter().zip(&self.config.triggers) {
+            let on = (t.on != shipped.on).then_some(f32::from(u8::from(t.on)));
+            keep(t.setting("on"), on);
             for Knob { param, .. } in &t.knobs {
                 keep(t.setting(&param.name), changed(param));
             }
@@ -698,7 +699,7 @@ mod tests {
         }
 
         fn rack(&self, what: Option<&str>) -> Rack {
-            let mut r = Rack::new();
+            let mut r = Rack::fixed();
             r.store = Some(Store::new(self.0.clone()));
             r.start(what, true).unwrap();
             r
@@ -975,11 +976,11 @@ mod tests {
     fn a_mistake_in_a_shader_does_not_lose_its_settings() {
         let folder = Folder::new("typo");
         let cube = super::super::BUILT_IN.iter().find(|c| c.0 == "cube");
-        let good = cube.unwrap().1;
-        let bad = good.replacen(", default", " default", 1);
-        let start = |source: &str, what| {
-            let mut r = Rack::new();
-            let mine = super::super::Component::new("mine".into(), source.into());
+        let (_, source, good) = *cube.unwrap();
+        let bad = good.replacen(", value", " value", 1);
+        let start = |spec: &str, what| {
+            let mut r = Rack::fixed();
+            let mine = super::super::Component::new("mine".into(), source.into(), spec.into());
             r.components.push(mine);
             r.store = Some(Store::new(folder.0.clone()));
             r.start(what, true).unwrap();
@@ -1002,7 +1003,7 @@ mod tests {
         r.keep();
         let mut r = start(&bad, None);
         let c = r.components.iter_mut().find(|c| c.name == "mine").unwrap();
-        c.set_source(good.into());
+        c.set_spec(good.into());
         r.compile(&mut renderer);
         let after = mine(&r).unwrap();
         assert!(after.to_text() == before && after.unplaced.is_empty());
@@ -1016,7 +1017,7 @@ mod tests {
         r.keep();
         let previous = r.store.as_ref().unwrap().previous();
         for stays in [false, true] {
-            let mut r = Rack::new();
+            let mut r = Rack::fixed();
             r.store = Some(Store::new(folder.0.clone()));
             r.start(Some("cube"), stays).unwrap();
             assert_eq!(previous.exists(), stays);
@@ -1025,7 +1026,7 @@ mod tests {
 
     #[test]
     fn every_patch_comes_back_as_it_was() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         for _ in 0..300 {
             r.slots = r.surprise();
             let text = r.to_text();
@@ -1036,7 +1037,7 @@ mod tests {
 
     #[test]
     fn both_connections_are_saved_the_clock_first() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         for text in [
             "wave +0.3, bass -0.2",
             "bass -0.2, wave +0.3",
@@ -1055,7 +1056,7 @@ mod tests {
 
     #[test]
     fn odd_files_do_no_harm() {
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill("orb").unwrap();
         assert!(r.apply("nonsense").is_err());
         assert_eq!(playing(&r), ["orb"]);

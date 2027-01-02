@@ -269,7 +269,7 @@ mod tests {
         let folder =
             std::env::temp_dir().join(format!("terminal-acid-gallery-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
-        let mut r = Rack::new();
+        let mut r = Rack::fixed();
         r.fill("waveform,tile").unwrap();
         let mine = r.to_text();
         assert!(r.open_gallery().is_err()); // nowhere to look

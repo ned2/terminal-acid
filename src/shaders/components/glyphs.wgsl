@@ -1,18 +1,3 @@
-// Glyphs (source): old and odd symbols that melt into others on the beat.
-
-struct Params {
-    kind: f32,   // slider: Set, 0 to 6, step 1, default 0
-    count: f32,  // slider: Count, 1 to 40, step 1, default 7
-    size: f32,   // slider: Size, 0.1 to 2, step 0.05, default 0.7, follows bass +0.2
-    spread: f32, // slider: Spread, 0 to 1.5, step 0.05, default 0.9
-    speed: f32,  // slider: Drift, -2 to 2, step 0.05, default 0.3
-    spin: f32,   // slider: Spin, 0 to 4, step 0.1, default 0
-    change: f32, // slider: Beat change, 0 to 1, step 0.05, default 0.4
-    line: f32,   // slider: Outline, 0 to 1, step 0.05, default 0
-    react: f32,  // slider: Pitch glow, 0 to 3, step 0.1, default 1
-    glow: f32,   // slider: Glow, 0 to 2, step 0.1, default 0.6
-    hue: f32,    // slider: Colour, 0 to 1, step 0.01, default 0.12
-};
 // The sets: 0 all of them, 1 runes, 2 alchemy and planets, 3 hieroglyphs,
 // 4 cuneiform, 5 geometry and maths, 6 terminal.
 
