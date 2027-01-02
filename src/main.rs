@@ -1,5 +1,6 @@
 mod audio;
 mod beat;
+mod capture;
 mod config;
 mod convert;
 mod drops;
@@ -24,6 +25,7 @@ mod tempo;
 mod timeline;
 mod view;
 
+use std::io::{self, IsTerminal, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -32,13 +34,15 @@ use anyhow::{Context, Result, bail};
 use crossterm::event::{self, Event};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-use audio::{Analyser, BUFFER, Capture, Source};
+use audio::{Analyser, BUFFER, Source};
+use capture::Capture;
 use input::{KeyEvent, Mouse, MouseButton};
 use log::Log;
 use marks::Notes;
 use rack::Rack;
 use render::{Renderer, Uniforms};
-use screen::{Graphics, Screen, Wait};
+use screen::{Screen, Wait};
+use settings::Graphics;
 use storage::Folder;
 use timeline::Timeline;
 use view::{Action, View};
@@ -165,9 +169,7 @@ fn main() -> Result<()> {
         let mut renderer = Renderer::new(16, 16)?;
         let minutes = minutes.unwrap_or(rack.config.sweep_minutes);
         let time = Duration::from_secs_f32(minutes * 60.0);
-        return rack
-            .sweep(&mut renderer, time, &*stop_signals()?)
-            .map_err(anyhow::Error::msg);
+        return sweep(&mut rack, &mut renderer, time);
     }
     rack.start(options.patch.as_deref())
         .map_err(anyhow::Error::msg)?;
@@ -182,6 +184,24 @@ fn main() -> Result<()> {
             result
         }
     }
+}
+
+fn sweep(rack: &mut Rack, renderer: &mut Renderer, time: Duration) -> Result<()> {
+    let live = io::stdout().is_terminal();
+    let show = |line| {
+        if live {
+            print!("\r{line} | ctrl-c stops\x1b[K");
+            let _ = io::stdout().flush();
+        }
+    };
+    let report = rack
+        .sweep(renderer, time, &*stop_signals()?, show)
+        .map_err(anyhow::Error::msg)?;
+    if live {
+        print!("\r\x1b[K");
+    }
+    println!("{report}");
+    Ok(())
 }
 
 /// Set when being killed, or when the window closes, to stop in an orderly way.
@@ -208,7 +228,7 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         options
             .graphics
             .or(rack.config.graphics)
-            .unwrap_or_else(Graphics::detect),
+            .unwrap_or_else(screen::detect),
         &rack.config,
     )?;
     let mut view = View::default();

@@ -7,7 +7,6 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -356,25 +355,20 @@ impl Rack {
         Ok(())
     }
 
-    /// Fills the gallery until the time is up or it is told to stop. This uses
-    /// the rack to work in, so whatever was in it is lost.
+    /// Fills the gallery until the time is up or it is told to stop, and returns what
+    /// came of that. Until then, `show` is told how far it is. This uses the rack to
+    /// work in, so whatever was in it is lost.
     pub fn sweep(
         &mut self,
         renderer: &mut Renderer,
         time: Duration,
         stop: &AtomicBool,
-    ) -> Result<(), String> {
+        show: impl Fn(String),
+    ) -> Result<String, String> {
         self.compile(renderer);
         if let Some(e) = self.error() {
             return Err(format!("shader error: {e}"));
         }
-        let live = io::stdout().is_terminal();
-        let show = |line: String| {
-            if live {
-                print!("\r{line} | ctrl-c stops\x1b[K");
-                let _ = io::stdout().flush();
-            }
-        };
         let full = self.config.sweep_keep;
         let mut sweep = Sweep::open(self, renderer, full, |i, count| {
             show(format!("Looking at the gallery so far: {i} of {count}"));
@@ -400,20 +394,18 @@ impl Rack {
                 ));
             }
         }
-        if live {
-            print!("\r\x1b[K");
-        }
         if sweep.tried == 0 {
-            println!("Stopped before trying anything new.");
-            return Ok(());
+            return Ok("Stopped before trying anything new.".into());
         }
-        println!(
-            "Tried {} ideas. {} were duds, and {} were too much like ones you have judged.",
-            sweep.tried, sweep.duds, sweep.known
-        );
-        println!("The gallery has {} patches.", sweep.kept.len());
-        println!("Look through them, with your music on: terminal-acid --gallery");
-        Ok(())
+        Ok(format!(
+            "Tried {} ideas. {} were duds, and {} were too much like ones you have judged.\n\
+             The gallery has {} patches.\n\
+             Look through them, with your music on: terminal-acid --gallery",
+            sweep.tried,
+            sweep.duds,
+            sweep.known,
+            sweep.kept.len()
+        ))
     }
 }
 

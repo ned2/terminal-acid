@@ -2,7 +2,6 @@
 //! starts.
 
 use crate::audio::Source;
-use crate::screen::Graphics;
 use crate::signals::Signal;
 use crate::slider::Param;
 use crate::spec::{Fields, Place, Read, file};
@@ -11,6 +10,15 @@ const SHIPPED: &str = include_str!("settings.toml");
 
 /// What a trigger can do, in the order of its slider.
 pub const DOES: [&str; 5] = ["surprise", "mutate", "swap", "tweak", "preset"];
+
+/// How a terminal shows the picture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Graphics {
+    /// Real pixels through the Kitty graphics protocol.
+    Kitty,
+    /// Two pixels per character; works in any truecolor terminal.
+    Blocks,
+}
 
 #[derive(Clone)]
 pub struct Settings {

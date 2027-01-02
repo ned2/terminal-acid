@@ -15,36 +15,27 @@ use rustix::io::Errno;
 
 use crate::help::Panel;
 use crate::input::KeyCode;
-use crate::settings::Settings;
+use crate::settings::{Graphics, Settings};
 use crate::view::Room;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Graphics {
-    /// Real pixels through the Kitty graphics protocol.
-    Kitty,
-    /// Two pixels per character; works in any truecolor terminal.
-    Blocks,
+/// The best that this terminal can show.
+pub fn detect() -> Graphics {
+    suited(|name| std::env::var(name).unwrap_or_default().to_lowercase())
 }
 
-impl Graphics {
-    pub fn detect() -> Self {
-        Self::suited(|name| std::env::var(name).unwrap_or_default().to_lowercase())
-    }
-
-    fn suited(var: impl Fn(&str) -> String) -> Self {
-        // The pictures are files, which a terminal on another computer can't read.
-        let remote = !var("SSH_CONNECTION").is_empty() || !var("SSH_TTY").is_empty();
-        // tmux keeps the outer terminal's variables but blocks its graphics.
-        let multiplexed = !var("TMUX").is_empty() || !var("STY").is_empty();
-        let known = ["kitty", "ghostty", "wezterm"];
-        let supported = known
-            .iter()
-            .any(|k| var("TERM").contains(k) || var("TERM_PROGRAM").contains(k));
-        if supported && !multiplexed && !remote {
-            Graphics::Kitty
-        } else {
-            Graphics::Blocks
-        }
+fn suited(var: impl Fn(&str) -> String) -> Graphics {
+    // The pictures are files, which a terminal on another computer can't read.
+    let remote = !var("SSH_CONNECTION").is_empty() || !var("SSH_TTY").is_empty();
+    // tmux keeps the outer terminal's variables but blocks its graphics.
+    let multiplexed = !var("TMUX").is_empty() || !var("STY").is_empty();
+    let known = ["kitty", "ghostty", "wezterm"];
+    let supported = known
+        .iter()
+        .any(|k| var("TERM").contains(k) || var("TERM_PROGRAM").contains(k));
+    if supported && !multiplexed && !remote {
+        Graphics::Kitty
+    } else {
+        Graphics::Blocks
     }
 }
 
@@ -503,18 +494,18 @@ mod tests {
 
     #[test]
     fn graphics_suit_the_terminal() {
-        let suited = |set: &[(&str, &str)]| {
-            Graphics::suited(|name| {
+        let found = |set: &[(&str, &str)]| {
+            suited(|name| {
                 let found = set.iter().find(|(n, _)| *n == name);
                 found.map_or(String::new(), |(_, value)| value.to_string())
             })
         };
         let ghostty = ("TERM", "xterm-ghostty");
-        assert_eq!(suited(&[ghostty]), Graphics::Kitty);
-        assert_eq!(suited(&[("TERM_PROGRAM", "wezterm")]), Graphics::Kitty);
-        assert_eq!(suited(&[("TERM", "xterm-256color")]), Graphics::Blocks);
+        assert_eq!(found(&[ghostty]), Graphics::Kitty);
+        assert_eq!(found(&[("TERM_PROGRAM", "wezterm")]), Graphics::Kitty);
+        assert_eq!(found(&[("TERM", "xterm-256color")]), Graphics::Blocks);
         for other in ["TMUX", "STY", "SSH_CONNECTION", "SSH_TTY"] {
-            assert_eq!(suited(&[ghostty, (other, "x")]), Graphics::Blocks);
+            assert_eq!(found(&[ghostty, (other, "x")]), Graphics::Blocks);
         }
     }
 

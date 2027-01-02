@@ -113,7 +113,11 @@ fn meter(level: f32) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen::status_room;
+
+    /// What is left of this many columns beside the buttons of the terminal.
+    fn status_room(cols: usize) -> usize {
+        cols - 39
+    }
 
     #[test]
     fn what_matters_most_stays() {
