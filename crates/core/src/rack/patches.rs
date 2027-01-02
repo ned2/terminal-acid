@@ -5,7 +5,7 @@ use std::io;
 
 use super::evolve::Moment;
 use super::judge::playing;
-use super::{MAX_SLOTS, Menu, Rack, Slot};
+use super::{Menu, Rack, Slot};
 use crate::patch::{Part, Patch, Setting, began_as};
 use crate::storage::Storage;
 
@@ -237,18 +237,22 @@ impl Rack {
         self.slots.clear();
         let mut missing = Vec::new();
         for part in patch.parts {
-            if self.slots.len() >= MAX_SLOTS || !self.push(&part.name) {
+            let full = part.on && self.is_full(&self.slots);
+            if full || !self.push(&part.name) {
                 missing.push(part.name);
                 continue;
             }
             let slot = self.slots.last_mut().expect("just added");
             (slot.on, slot.locked, slot.listed) = (part.on, part.locked, true);
+            slot.guest = part.on;
             for (name, setting) in part.sliders {
                 slot.put(&name, setting);
             }
         }
         self.sort();
-        self.list_the_rest();
+        let mut slots = std::mem::take(&mut self.slots);
+        self.list_in(&mut slots, &self.in_order());
+        self.slots = slots;
         let first = self.slots.iter().position(|s| s.on).unwrap_or(0);
         self.select(first, true);
         self.message = match patch.mistakes.as_slice() {
@@ -308,21 +312,46 @@ impl Rack {
         Ok(())
     }
 
-    /// Adds every component not in the rack yet, switched off. Each goes before the
-    /// first one that is usually drawn after it.
-    fn list_the_rest(&mut self) {
-        for name in self.in_order() {
-            if self.slots.len() >= MAX_SLOTS || self.slots.iter().any(|s| s.component == name) {
+    /// Adds those of these components that aren't there yet, switched off. Each goes
+    /// before the first one that is usually drawn after it.
+    pub(super) fn list_in(&mut self, slots: &mut Vec<Slot>, names: &[String]) {
+        for name in names {
+            if self.is_full(slots) || slots.iter().any(|s| s.component == *name) {
                 continue;
             }
-            let Some(new) = self.make(&name).map(Slot::out) else {
+            let Some(new) = self.make(name).map(Slot::out) else {
                 continue;
             };
-            let place = (!new.is_source, self.place(&name));
-            let later = |s: &Slot| (!s.is_source, self.place(&s.component)) > place;
-            let at = self.slots.iter().position(later);
-            self.slots.insert(at.unwrap_or(self.slots.len()), new);
+            let place = self.place(name);
+            let at = slots.iter().position(|s| self.place(&s.component) > place);
+            slots.insert(at.unwrap_or(slots.len()), new);
         }
+    }
+
+    /// The starting rack, without what you have hidden. There is always something to
+    /// see: another source, or all of it if you have hidden every one.
+    pub(super) fn starter_patch(&self) -> String {
+        let text = include_str!("../starter.toml");
+        let mut parts = Patch::read(text).expect("a test reads it").parts;
+        let listed = [true, false].map(|kind| self.choices(kind));
+        let name = |i: &usize| self.components[*i].name.as_str();
+        let has = |kind: usize, part: &Part| listed[kind].iter().any(|i| name(i) == part.name);
+        let count = parts.len();
+        parts.retain(|p| has(0, p) || has(1, p));
+        let Some(first) = listed[0].first().filter(|_| parts.len() < count) else {
+            return text.into();
+        };
+        if !parts.iter().any(|p| has(0, p)) {
+            let (name, sliders) = (name(first).to_owned(), Vec::new());
+            let (on, locked) = (true, false);
+            parts.push(Part {
+                name,
+                on,
+                locked,
+                sliders,
+            });
+        }
+        parts.iter().map(Part::write).collect()
     }
 
     /// Sets up the rack when the program starts: a saved patch, a list of
@@ -481,7 +510,7 @@ impl Rack {
                 let patch = Patch::read(&text).ok().and_then(|p| p.began_as);
                 (text, patch)
             }
-            Entry::Starter => (include_str!("../starter.toml").into(), None),
+            Entry::Starter => (self.starter_patch(), None),
         })
     }
 
@@ -539,7 +568,9 @@ impl Rack {
             match slots.iter_mut().find(same) {
                 Some(slot) => *slot = mine.clone(),
                 None => {
-                    slots.truncate(MAX_SLOTS - 1);
+                    while self.is_full(&slots) {
+                        slots.pop();
+                    }
                     slots.push(mine.clone());
                 }
             }
@@ -630,6 +661,7 @@ impl Rack {
 
 #[cfg(test)]
 mod tests {
+    use super::super::MAX_SLOTS;
     use super::*;
     use crate::input::{KeyCode, KeyEvent, KeyModifiers};
     use crate::settings::Name;

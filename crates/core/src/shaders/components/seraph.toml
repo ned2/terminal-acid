@@ -1,6 +1,7 @@
 title = "Seraph"
 kind = "source"
 about = "a flower of feathers and eyes that never stops opening, and looks back"
+layer = 110
 
 [sliders]
 size  = { label = "Size", range = [0.3, 2.5], step = 0.05, value = 1.2, follows = { bass = 0.22 } }

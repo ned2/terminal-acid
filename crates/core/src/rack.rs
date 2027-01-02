@@ -4,6 +4,7 @@
 
 mod auto;
 mod change;
+mod components;
 mod defaults;
 mod evolve;
 mod gallery;
@@ -69,10 +70,7 @@ const BUILT_IN: [(&str, &str, &str); 32] = built_in![
     "jellyfish",
     "omen",
     "murmuration",
-    // Last, as the other sources are its sky.
     "city",
-    // Each operator works on what the ones before it made: tiles folded by the
-    // kaleidoscope look better than a tiled kaleidoscope, for example.
     "tile",
     "glitch",
     "slitscan",
@@ -87,11 +85,10 @@ const BUILT_IN: [(&str, &str, &str); 32] = built_in![
     "relief",
     "flood",
     "polar",
-    // Its tiles would be torn up by anything that comes after.
     "mosaic",
 ];
 
-/// Those that are out cost nothing to draw.
+/// How many can be listed or play. Those that are out cost nothing to draw.
 const MAX_SLOTS: usize = 48;
 /// The whole shader for a component but for its sliders. It comes first, to keep its
 /// line numbers.
@@ -385,6 +382,8 @@ struct Component {
     mistakes: Vec<String>,
     title: String,
     is_source: bool,
+    /// Where it is drawn among those of its kind, if it is new in a patch.
+    layer: f64,
     /// The amount, then the shader's own.
     params: Vec<Param>,
     /// What was last compiled, whether or not that worked.
@@ -408,6 +407,7 @@ impl Component {
             good_yours: String::new(),
             mistakes: Vec::new(),
             is_source: false,
+            layer: f64::INFINITY,
             params: Vec::new(),
             tried: String::new(),
             working: None,
@@ -428,6 +428,7 @@ impl Component {
         if let Ok(spec) = Spec::read(&spec) {
             self.title = spec.title;
             self.is_source = spec.is_source;
+            self.layer = spec.layer;
         }
         self.spec = spec;
     }
@@ -536,6 +537,8 @@ struct Slot {
     locked: bool,
     /// The patch has it, even while it is out.
     listed: bool,
+    /// Stays in the rack until the patch changes, even if it is hidden and goes out.
+    guest: bool,
     tuned: Tuned,
     /// Follows `on` smoothly, from 0 to 1.
     fade: f32,
@@ -578,7 +581,11 @@ impl Slot {
 
     /// The same, but out.
     fn out(self) -> Self {
-        Self { on: false, ..self }
+        Self {
+            on: false,
+            guest: false,
+            ..self
+        }
     }
 
     /// How you have tuned it, if you have, for another patch that doesn't use it.
@@ -852,39 +859,39 @@ impl Rack {
         Self::with(config, components.into())
     }
 
-    /// The names of all the components, in a good order for the stack.
+    /// The names of the components that are on the lists, in the order that they are
+    /// drawn in.
     fn in_order(&self) -> Vec<String> {
-        let mut all: Vec<_> = self.components.iter().collect();
-        all.sort_by_key(|c| (!c.is_source, self.place(&c.name)));
-        all.iter().map(|c| c.name.clone()).collect()
+        let mut all = [self.choices(true), self.choices(false)].concat();
+        all.sort_by(|a, b| {
+            let place = |i: usize| self.place(&self.components[i].name);
+            place(*a).partial_cmp(&place(*b)).expect("no layer is NaN")
+        });
+        let name = |i: usize| self.components[i].name.clone();
+        all.into_iter().map(name).collect()
     }
 
-    /// Where a component goes among those of its kind.
-    fn place(&self, component: &str) -> (usize, usize) {
-        // Backdrops and solid things go first, or they would hide the others.
-        // Components of your own follow the sources or operators here.
-        const ORDER: [&str; 10] = [
-            "starfield",
-            "matrix",
-            "terrain",
-            "orb",
-            "hexagons",
-            "cube",
-            "glyphs",
-            "waveform",
-            "equaliser",
-            "shockwave",
-        ];
-        let first = ORDER.iter().position(|o| *o == component);
-        let listed = self.components.iter().position(|c| c.name == component);
-        let last = self.components.len();
-        (first.unwrap_or(ORDER.len()), listed.unwrap_or(last))
+    /// Where a component is usually drawn.
+    fn place<'a>(&self, component: &'a str) -> (bool, f64, &'a str) {
+        let c = self.components.iter().find(|c| c.name == component);
+        let (is_source, layer) = c.map_or((false, f64::INFINITY), |c| (c.is_source, c.layer));
+        (!is_source, layer, component)
+    }
+
+    /// Whether a component shows in the rack: it is on a list, it plays, or it did
+    /// when this patch began.
+    fn is_shown(&self, slot: &Slot) -> bool {
+        let listed = self.config.lists(&slot.component, slot.is_source);
+        !slot.leaving && (listed || slot.on || slot.guest)
+    }
+
+    fn is_full(&self, slots: &[Slot]) -> bool {
+        slots.iter().filter(|s| self.is_shown(s)).count() >= MAX_SLOTS
     }
 
     /// The starting rack.
     fn starter(&mut self) {
-        self.apply(include_str!("starter.toml"))
-            .expect("a test reads it");
+        self.apply(&self.starter_patch()).expect("a test reads it");
         self.selected = self
             .slots
             .iter()
@@ -1034,6 +1041,7 @@ impl Rack {
                 self.selected -= 1;
             }
             self.select(self.selected.min(self.slots.len().saturating_sub(1)), false);
+            self.select_shown();
         }
     }
 
@@ -1119,6 +1127,7 @@ impl Rack {
             on: true,
             locked: false,
             listed: false,
+            guest: true,
             tuned: Tuned::No,
             fade: 0.0,
             leaving: false,
@@ -1137,7 +1146,7 @@ impl Rack {
         let Some(c) = self.components.get(component) else {
             return;
         };
-        if self.slots.iter().filter(|s| !s.leaving).count() >= MAX_SLOTS {
+        if self.is_full(&self.slots) {
             self.message = format!("full: {MAX_SLOTS} is the most");
             return;
         }
@@ -1197,6 +1206,14 @@ impl Rack {
         }
     }
 
+    /// Selects something else if what is selected doesn't show.
+    fn select_shown(&mut self) {
+        let shows = |s: &Slot| self.is_shown(s);
+        if !self.slots.get(self.selected).is_some_and(shows) {
+            self.select_row(self.in_sources(), 0);
+        }
+    }
+
     /// Selects the next component that plays, or the one before, through the
     /// sources and then the operators.
     fn step(&mut self, forward: bool) {
@@ -1223,6 +1240,7 @@ impl Rack {
 
     fn toggle(&mut self, slot: usize) {
         if let Some(s) = self.slots.get_mut(slot).filter(|s| !s.leaving) {
+            s.guest |= s.on;
             s.on = !s.on;
             // So that it can be saved as it is now.
             s.listed |= !s.on && s.tuned == Tuned::No && !s.is_as_it_came();
@@ -1242,26 +1260,45 @@ impl Rack {
 
     fn remove_selected(&mut self) {
         self.remember();
-        let (here, kind) = (self.selected, self.in_sources());
-        let row = self.column(kind).iter().position(|i| *i == here);
-        if let Some(s) = self.slots.get_mut(here) {
+        let (kind, row) = self.row();
+        if let Some(s) = self.slots.get_mut(self.selected) {
             s.leaving = true;
             s.on = false;
         }
-        // Go on with the one that takes its place in the list.
-        let (column, other) = (self.column(kind), self.column(!kind));
-        let next = column.get(row.unwrap_or(0)).or(column.last());
-        if let Some(next) = next.or(other.first()) {
-            self.select(*next, false);
-        }
+        self.select_row(kind, row);
     }
 
-    /// The slots in one column of the sidebar, from the top. Each component has
-    /// its own place there, whatever order the patch draws them in.
+    /// Where the selected component is in the sidebar: whether it is a source, and
+    /// how far down.
+    fn row(&self) -> (bool, usize) {
+        let kind = self.in_sources();
+        let row = self.column(kind).iter().position(|i| *i == self.selected);
+        (kind, row.unwrap_or(0))
+    }
+
+    /// Selects what is there now, after something has gone.
+    fn select_row(&mut self, kind: bool, row: usize) {
+        let (column, other) = (self.column(kind), self.column(!kind));
+        let next = column.get(row).or(column.last());
+        // If nothing shows, nothing is selected.
+        let next = next.or(other.first()).copied();
+        self.select(next.unwrap_or(self.slots.len()), false);
+    }
+
+    /// The slots in one column of the sidebar, from the top. They are in the order of
+    /// the list, whatever order the patch draws them in, and then what is only there
+    /// for now.
     fn column(&self, is_source: bool) -> Vec<usize> {
-        let shown = |i: &usize| !self.slots[*i].leaving && self.slots[*i].is_source == is_source;
-        let mut column: Vec<usize> = (0..self.slots.len()).filter(shown).collect();
-        column.sort_by_key(|i| self.place(&self.slots[*i].component));
+        let fits = |i: &usize| {
+            let slot = &self.slots[*i];
+            slot.is_source == is_source && self.is_shown(slot)
+        };
+        let mut column: Vec<usize> = (0..self.slots.len()).filter(fits).collect();
+        let list = &self.config.listed[usize::from(!is_source)];
+        column.sort_by_key(|i| {
+            let name = &self.slots[*i].component;
+            list.iter().position(|n| n == name).unwrap_or(list.len())
+        });
         column
     }
 
@@ -1270,10 +1307,14 @@ impl Rack {
         self.slots.get(self.selected).is_none_or(|s| s.is_source)
     }
 
-    /// The components of one kind, as listed when adding one.
+    /// The components of one kind that are on its list, in that order.
     fn choices(&self, is_source: bool) -> Vec<usize> {
-        let same = |i: &usize| self.components[*i].is_source == is_source;
-        (0..self.components.len()).filter(same).collect()
+        let list = self.config.listed[usize::from(!is_source)].iter();
+        let find = |name: &String| {
+            let mut all = self.components.iter();
+            all.position(|c| c.name == *name && c.is_source == is_source)
+        };
+        list.filter_map(find).collect()
     }
 
     /// Has the selected component drawn before or after the next one of its kind
@@ -1422,8 +1463,12 @@ impl Rack {
         let faster = if key.modifiers.control { 5.0 } else { 1.0 };
         match key.code {
             KeyCode::Char('a') => {
-                let first = self.choices(self.in_sources()).first().copied();
-                self.menu = Menu::Add(first.unwrap_or(0));
+                let [here, other] = [true, false].map(|same| same == self.in_sources());
+                let all = [self.choices(here), self.choices(other)].concat();
+                match all.first() {
+                    Some(first) => self.menu = Menu::Add(*first),
+                    None => self.message = "all are hidden; o, Components shows them".into(),
+                }
             }
             KeyCode::Char('s') => {
                 let text = self.patch.clone().unwrap_or_default();
@@ -1454,6 +1499,7 @@ impl Rack {
             KeyCode::Char('[') => self.shift(false),
             KeyCode::Char(']') => self.shift(true),
             KeyCode::Char('k') => self.lock(self.selected),
+            KeyCode::Char('h') => self.hide_selected(),
             KeyCode::Char('<' | '>' | ',' | '.' | 'c' | 'v' | 'C' | 'V')
             | KeyCode::Char('0' | 'r' | 'D' | 'R')
             | KeyCode::Up
@@ -1728,12 +1774,12 @@ mod tests {
         };
         use KeyCode::{BackTab, Down, Left, Right, Tab, Up};
         let shift = KeyModifiers::SHIFT;
-        // The terrain is above the orb, whatever the patch says.
-        assert_eq!(go(shift, &[Up, Up, Down, Left]), [2, 1, 2, 2]);
+        // The cube is above the orb, whatever the patch says.
+        assert_eq!(go(shift, &[Up, Up, Down, Left]), [1, 2, 1, 1]);
         let alt = KeyModifiers::ALT;
         assert_eq!(go(alt, &[Right, Right, Down, Left]), [3, 3, 4, 0]);
-        assert_eq!(go(shift, &[Down, Right]), [1, 4]); // the shorter column
-        assert_eq!(go(KeyModifiers::NONE, &[Tab; 6]), [2, 0, 1, 3, 4, 2]);
+        assert_eq!(go(shift, &[Down, Right]), [2, 4]); // the shorter column
+        assert_eq!(go(KeyModifiers::NONE, &[Tab; 6]), [1, 0, 2, 3, 4, 1]);
         assert_eq!(go(shift, &[BackTab, BackTab]), [4, 3]);
         // The number keys do nothing here.
         let key = KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE);
@@ -1793,8 +1839,8 @@ mod tests {
             });
             steps.collect()
         };
-        assert_eq!(go(KeyCode::Tab, 3), ["trails", "hexagons", "cube"]);
-        assert_eq!(go(KeyCode::BackTab, 2), ["hexagons", "trails"]);
+        assert_eq!(go(KeyCode::Tab, 3), ["hexagons", "trails", "cube"]);
+        assert_eq!(go(KeyCode::BackTab, 2), ["trails", "hexagons"]);
         r.slots.iter_mut().for_each(|s| s.on = false);
         let before = r.selected;
         press(&mut r, KeyCode::Tab);
@@ -1858,17 +1904,17 @@ mod tests {
         // An operator goes to the end of the operators, as a source is selected.
         assert_eq!(
             (stack(&r), r.selected),
-            (vec!["cube", "trails", "glitch"], 2)
+            (vec!["cube", "trails", "edges"], 2)
         );
         press(&mut r, KeyCode::Char('['));
         assert_eq!(
             (stack(&r), r.selected),
-            (vec!["cube", "glitch", "trails"], 1)
+            (vec!["cube", "edges", "trails"], 1)
         );
         press(&mut r, KeyCode::Char('[')); // it can't leave its section
         assert_eq!(
             (stack(&r), r.selected),
-            (vec!["cube", "glitch", "trails"], 1)
+            (vec!["cube", "edges", "trails"], 1)
         );
         press(&mut r, KeyCode::BackTab);
         // Quick presses take out different ones.

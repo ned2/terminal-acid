@@ -1,6 +1,7 @@
 title = "Glyphs"
 kind = "source"
 about = "old and odd symbols that melt into others on the beat"
+layer = 70
 
 [sliders]
 kind   = { label = "Set", range = [0, 6], step = 1, value = 0 }

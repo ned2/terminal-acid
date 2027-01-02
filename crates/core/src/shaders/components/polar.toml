@@ -1,6 +1,7 @@
 title = "Polar"
 kind = "operator"
 about = "wraps the picture round a circle, with its bottom edge at the middle. Bars become a sunburst, and hills a planet"
+layer = 140
 
 [sliders]
 repeats = { label = "Repeats", range = [1, 8], step = 1, value = 2 }

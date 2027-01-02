@@ -1,6 +1,7 @@
 title = "Tile"
 kind = "operator"
 about = "repeats the picture in a grid"
+layer = 10  # tiles folded by the kaleidoscope look better than a tiled kaleidoscope
 
 [sliders]
 count   = { label = "Count", range = [1, 9], step = 1, value = 3 }

@@ -1,15 +1,16 @@
 //! The Settings sidebar: everything that isn't part of a patch. It has a page for the
-//! clocks.
+//! clocks, and one for which components there are.
 
 use std::cell::Cell;
 
 use super::Rack;
 use super::auto::TRIGGERS;
+use super::components::{KEYS, Listing};
 use super::defaults::{Target, Zero, kept, kept_all, same, went_to};
 use super::evolve::Step;
 use super::sidebar::{
-    BASE, BRIGHT, DIM, ORANGE, PLAIN, SET, TEAL, TRACK, VIOLET, WIDTH, YELLOW, along_track, cell,
-    fit, label, say_how_to_keep,
+    BASE, BRIGHT, DIM, HALF, ORANGE, PLAIN, SET, Scroll, TEAL, TRACK, VIOLET, WIDTH, YELLOW,
+    along_track, cell, fit, label, say_how_to_keep,
 };
 use crate::audio::Source;
 use crate::input::{KeyCode, KeyEvent, Mouse, MouseButton};
@@ -30,8 +31,9 @@ const MISTAKES: usize = 3;
 const NO_MIC: &str = "i, or a click on mic, switches it on";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Page {
+pub(super) enum Page {
     Main,
+    Components,
     Clocks,
 }
 
@@ -39,8 +41,8 @@ enum Page {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Item {
     Setting(Name),
-    /// Opens their page.
-    Clocks,
+    /// Opens it.
+    Page(Page),
 }
 
 struct Group {
@@ -58,6 +60,9 @@ enum Row {
     Item(Item),
     /// The clock that there is nothing to set about.
     Pulse,
+    /// The names of the two columns of components, and a line of those.
+    Kinds,
+    Components([Option<usize>; 2]),
     Blank,
     Mistake(String),
     Info,
@@ -69,6 +74,7 @@ pub struct Panel {
     /// The selected one on each page.
     main: Item,
     clock: Item,
+    pub(super) listing: Listing,
     /// The first line that there was space for. Drawing keeps this up to date.
     top: Cell<usize>,
     dragging: Option<Name>,
@@ -86,6 +92,7 @@ impl Panel {
             page: Page::Main,
             main: Item::Setting(Name::Input),
             clock: Item::Setting(Name::Bar),
+            listing: Listing::default(),
             top: Cell::new(0),
             dragging: None,
             offers_mic: false,
@@ -98,6 +105,7 @@ impl Panel {
     pub fn forget(&mut self, key: KeyCode) {
         self.offers_mic &= key == KeyCode::Enter;
         self.sure &= matches!(key, KeyCode::Char('D' | 'R'));
+        self.listing.forget(key);
     }
 
     fn groups(&self) -> Vec<Group> {
@@ -129,15 +137,16 @@ impl Panel {
         groups.push(Group {
             title: "Pages",
             trigger: None,
-            items: vec![Item::Clocks],
+            items: [Page::Components, Page::Clocks].map(Item::Page).into(),
         });
         groups
     }
 
-    /// The selected one, and the group that it is in.
+    /// The selected one, and the group that it is in. The page for the components has
+    /// its own.
     fn selected(&self) -> (Item, Group) {
         let item = match self.page {
-            Page::Main => self.main,
+            Page::Main | Page::Components => self.main,
             Page::Clocks => self.clock,
         };
         let mut groups = self.groups();
@@ -151,7 +160,7 @@ impl Panel {
 
     fn select(&mut self, item: Item) {
         match self.page {
-            Page::Main => self.main = item,
+            Page::Main | Page::Components => self.main = item,
             Page::Clocks => self.clock = item,
         }
     }
@@ -168,15 +177,16 @@ impl Panel {
         self.select(groups[(at + by) % groups.len()][0]);
     }
 
-    fn open(&mut self, page: Page) {
+    pub(super) fn open(&mut self, page: Page) {
         self.page = page;
         self.top.set(0);
+        self.listing.begin();
     }
 
     /// The width of a name, and where the value starts.
     fn columns(&self) -> (usize, usize) {
         let label = match self.page {
-            Page::Main => LABEL,
+            Page::Main | Page::Components => LABEL,
             Page::Clocks => SHORT,
         };
         (label, 3 + label)
@@ -269,6 +279,7 @@ impl Rack {
         self.panel.dragging = None;
         self.panel.offers_mic = false;
         self.panel.sure = false;
+        self.panel.listing.begin();
     }
 
     /// Whether the terminal shows real pixels.
@@ -457,11 +468,14 @@ impl Rack {
     /// The keys, while Settings are open.
     pub fn settings_key(&mut self, key: KeyEvent) -> bool {
         self.note_key(key);
+        if self.panel.page == Page::Components {
+            return self.components_key(key.code);
+        }
         let (item, group) = self.panel.selected();
         let faster = if key.modifiers.control { 5.0 } else { 1.0 };
         let in_group = |i: &Item| match i {
             Item::Setting(name) => Some(*name),
-            Item::Clocks => None,
+            Item::Page(_) => None,
         };
         let names: Vec<Name> = group.items.iter().filter_map(in_group).collect();
         match (key.code, item) {
@@ -471,12 +485,12 @@ impl Rack {
             (KeyCode::Tab | KeyCode::BackTab, _) => {
                 self.panel.step(key.code == KeyCode::Tab, true);
             }
-            (KeyCode::Enter | KeyCode::Right | KeyCode::Char(' '), Item::Clocks) => {
-                self.panel.open(Page::Clocks);
+            (KeyCode::Enter | KeyCode::Right | KeyCode::Char(' '), Item::Page(page)) => {
+                self.panel.open(page);
             }
-            (KeyCode::Left, Item::Clocks) => {}
-            (KeyCode::Char('0' | 'r' | 'D' | 'R') | KeyCode::Backspace, Item::Clocks) => {
-                self.message = "enter opens the page for these".into();
+            (KeyCode::Left, Item::Page(_)) => {}
+            (KeyCode::Char('0' | 'r' | 'D' | 'R') | KeyCode::Backspace, Item::Page(_)) => {
+                self.message = "enter opens this page".into();
             }
             (KeyCode::Left, Item::Setting(name)) => self.nudge_setting(name, -faster),
             (KeyCode::Right, Item::Setting(name)) => self.nudge_setting(name, faster),
@@ -521,7 +535,7 @@ impl Rack {
             }
             _ => {}
         }
-        let row = self.setting_rows(rows).into_iter().nth(y as usize);
+        let row = self.setting_rows(rows).0.into_iter().nth(y as usize);
         let Some(row) = row.filter(|_| x >= 0) else {
             return;
         };
@@ -529,6 +543,7 @@ impl Rack {
         self.zero = None;
         self.panel.offers_mic = false;
         self.panel.sure = false;
+        self.panel.listing.forget(KeyCode::Esc);
         let left = mouse == Mouse::Down(MouseButton::Left);
         let item = match row {
             Row::Item(item) => item,
@@ -536,6 +551,8 @@ impl Rack {
                 self.leave_page();
                 return;
             }
+            Row::Components(two) => return self.components_mouse(mouse, x as usize, two),
+            _ if self.panel.page == Page::Components => return,
             // Away from the sliders, the wheel goes through them.
             _ => {
                 match mouse {
@@ -547,11 +564,14 @@ impl Rack {
             }
         };
         self.panel.select(item);
-        let Item::Setting(name) = item else {
-            if left {
-                self.panel.open(Page::Clocks);
+        let name = match item {
+            Item::Setting(name) => name,
+            Item::Page(page) => {
+                if left {
+                    self.panel.open(page);
+                }
+                return;
             }
-            return;
         };
         let (at, first) = (x as usize, start - 1);
         let choices = name.choices();
@@ -590,13 +610,36 @@ impl Rack {
         }
     }
 
-    fn setting_rows(&self, rows: u16) -> Vec<Row> {
+    /// The two columns of the page for the components, and the line with the
+    /// selected one.
+    fn component_rows(&self) -> (Vec<Row>, usize) {
+        let [left, right] = self.listing();
+        let here = self.selected_component();
+        let pair = |i| [left.get(i).copied(), right.get(i).copied()];
+        let pairs = (0..left.len().max(right.len())).map(pair);
+        let at = pairs.clone().position(|two| two.contains(&here));
+        (pairs.map(Row::Components).collect(), at.unwrap_or(0))
+    }
+
+    /// What each line shows, and the list that may not show all of its own.
+    fn setting_rows(&self, rows: u16) -> (Vec<Row>, Scroll) {
         let rows = rows as usize;
         let here = self.panel.selected().0;
         let mut list = Vec::new();
         // Where the selected one is, and the name of its group.
         let (mut at, mut above) = (0, 0);
-        for (i, group) in self.panel.groups().into_iter().enumerate() {
+        let mut lines = vec![Row::Title];
+        let groups = match self.panel.page {
+            Page::Components => {
+                (list, at) = self.component_rows();
+                above = at;
+                lines.push(Row::Kinds);
+                Vec::new()
+            }
+            _ => self.panel.groups(),
+        };
+        let head = lines.len();
+        for (i, group) in groups.into_iter().enumerate() {
             let heading = list.len();
             list.push(Row::Heading(i));
             if self.panel.page == Page::Clocks && i == 0 {
@@ -618,45 +661,58 @@ impl Rack {
             }
         };
         // They only take the place of settings if there is enough of it.
-        let fits = rows >= 2 + mistakes.len() + 4;
+        let fits = rows > head + mistakes.len() + 4;
         let mistakes = if fits { mistakes } else { Vec::new() };
-        let visible = rows.saturating_sub(2 + mistakes.len()).max(1);
+        let visible = rows.saturating_sub(head + 1 + mistakes.len()).max(1);
         let lowest = (at + 1).saturating_sub(visible);
         let highest = if at - above < visible { above } else { at };
         let most = list.len().saturating_sub(visible);
         let first = self.panel.top.get().clamp(lowest, highest).min(most);
         self.panel.top.set(first);
-        let mut lines = vec![Row::Title];
+        let scroll = Scroll {
+            from: head,
+            visible: list.len().min(visible),
+            first,
+            all: list.len(),
+        };
         lines.extend(list.into_iter().skip(first).take(visible));
         let end = rows.saturating_sub(1 + mistakes.len());
         lines.resize(lines.len().max(end), Row::Blank);
         lines.extend(mistakes.into_iter().map(Row::Mistake));
         lines.push(Row::Info);
         lines.truncate(rows);
-        lines
+        (lines, scroll)
     }
 
     /// Draws the sidebar as `rows` lines, each exactly `WIDTH` columns wide.
     pub fn draw_settings(&self, rows: u16) -> Vec<String> {
         let groups = self.panel.groups();
         let here = self.panel.selected().0;
+        let component = self.selected_component();
         let line = |row| match row {
             Row::Title => {
                 let mine = Name::ALL.iter().filter(|n| **n != Name::Amount);
                 let mine = mine.filter(|n| self.config[**n].is_yours()).count();
-                let count = match mine {
+                let count = match mine + self.own_lists() {
+                    _ if self.panel.page == Page::Components => self.count_listed(),
                     0 => String::new(),
                     n => format!("{n} of your own"),
                 };
                 let name = match self.panel.page {
                     Page::Main => "Settings",
+                    Page::Components => "Settings › Components",
                     Page::Clocks => "Settings › Clocks",
                 };
                 let w = W - 2 - count.len();
                 format!("{BRIGHT}\x1b[48;5;238m {name:<w$.w$}{count} ")
             }
             Row::Heading(i) => self.draw_heading(&groups[i], i == 0),
-            Row::Item(Item::Clocks) => self.draw_clocks_row(here == Item::Clocks),
+            Row::Item(Item::Page(page)) => self.draw_page_row(page, here == Item::Page(page)),
+            Row::Kinds => self.draw_kinds(),
+            Row::Components(two) => {
+                let cell = |i| self.draw_component(i, component == Some(i));
+                two.map(|i| i.map_or(" ".repeat(HALF), cell)).concat()
+            }
             Row::Item(Item::Setting(name)) => self.draw_setting(name, here == Item::Setting(name)),
             Row::Pulse => {
                 let text = format!("{PLAIN}   {:<SHORT$}{DIM}", "Pulse");
@@ -666,9 +722,10 @@ impl Rack {
             Row::Mistake(text) => format!("{YELLOW} {text:<w$}", w = W - 1),
             Row::Info => format!(" {}", fit(&self.about_setting(here), W - 1)),
         };
-        self.setting_rows(rows)
-            .into_iter()
-            .map(|r| format!("{BASE}{}\x1b[0m", line(r)))
+        let (rows, scroll) = self.setting_rows(rows);
+        rows.into_iter()
+            .enumerate()
+            .map(|(i, r)| format!("{BASE}{}\x1b[0m", scroll.mark(i, line(r))))
             .collect()
     }
 
@@ -702,17 +759,27 @@ impl Rack {
         )
     }
 
-    fn draw_clocks_row(&self, chosen: bool) -> String {
+    /// The name of a page, and the most important of what is on it.
+    fn draw_page_row(&self, page: Page, chosen: bool) -> String {
         use Name::{Bar, Slow, Wave};
         let value = |name| self.config[name].shows_now();
-        let (bar, wave, slow) = (value(Bar), value(Wave), value(Slow));
-        let text = format!("bar {bar}, wave {wave}, slow {slow}");
-        let mine = [Bar, Wave, Slow].iter().any(|n| self.config[*n].is_yours());
-        let name = if mine { "Clocks •" } else { "Clocks" };
+        let (name, mine, text) = match page {
+            Page::Components => ("Components", self.own_lists() > 0, self.count_listed()),
+            _ => {
+                let mine = [Bar, Wave, Slow].iter().any(|n| self.config[*n].is_yours());
+                let (bar, wave, slow) = (value(Bar), value(Wave), value(Slow));
+                let text = format!("bar {bar}, wave {wave}, slow {slow}");
+                ("Clocks", mine, text)
+            }
+        };
+        let name = if mine {
+            format!("{name} •")
+        } else {
+            name.into()
+        };
         let (mark, style) = mark(chosen);
-        // The numbers say the most, so they get what the name leaves.
-        let w = W - 5 - 9;
-        format!("{style} {mark} {name:<9}{BASE}{text:<w$.w$}{style}› ")
+        let w = W - 5 - 13;
+        format!("{style} {mark} {name:<13}{BASE}{text:<w$.w$}{style}› ")
     }
 
     fn draw_setting(&self, name: Name, chosen: bool) -> String {
@@ -804,8 +871,13 @@ impl Rack {
         if !self.message.is_empty() && !again {
             return vec![(PLAIN, self.message.clone())];
         }
-        let Item::Setting(name) = item else {
-            return vec![(PLAIN, "enter: how fast they go".into())];
+        let name = match item {
+            _ if self.panel.page == Page::Components => return vec![(DIM, KEYS.into())],
+            Item::Page(Page::Components) => {
+                return vec![(PLAIN, "enter: what is in the rack".into())];
+            }
+            Item::Page(_) => return vec![(PLAIN, "enter: how fast they go".into())],
+            Item::Setting(name) => name,
         };
         let trigger = Name::TRIGGERS.iter().position(|t| t.contains(&name));
         let text = match trigger {
@@ -820,7 +892,7 @@ impl Rack {
     }
 }
 
-fn mark(chosen: bool) -> (&'static str, &'static str) {
+pub fn mark(chosen: bool) -> (&'static str, &'static str) {
     if chosen { (">", BRIGHT) } else { (" ", "") }
 }
 
@@ -989,7 +1061,7 @@ mod tests {
         }
         assert_eq!(r.panel.main, begin);
         press(&mut r, "↑");
-        assert_eq!(r.panel.main, Item::Clocks);
+        assert_eq!(r.panel.main, Item::Page(Page::Clocks));
         press(&mut r, "\t\t");
         assert_eq!(r.panel.main, Item::Setting(Name::Auto));
         r.settings_key(KeyCode::BackTab.into());
@@ -1222,7 +1294,7 @@ mod tests {
     #[test]
     fn the_page_for_the_clocks_shows_them_move() {
         let mut r = rack();
-        r.panel.select(Item::Clocks);
+        r.panel.select(Item::Page(Page::Clocks));
         press(&mut r, "D");
         assert!(r.panel.page == Page::Main);
         press(&mut r, "\n");

@@ -7,7 +7,7 @@ use super::defaults::Spot;
 use super::ideas::Wish;
 use super::judge::{SHOWN, playing};
 use super::patches::to_text;
-use super::{Knob, Link, MAX_SLOTS, Rack, Signal, Slot, advance, layers};
+use super::{Knob, Link, Rack, Signal, Slot, advance, layers};
 use crate::audio::{Analyser, BUFFER, Levels, demo_with};
 use crate::render::Renderer;
 use crate::settings::{Name, Pace, Settings};
@@ -188,12 +188,12 @@ impl Rack {
         }
     }
 
-    /// The rack with every other component listed too, switched off.
+    /// The rack with everything else on the lists too, switched off.
     pub(super) fn whole_list(&mut self) -> Vec<Slot> {
         let mut slots: Vec<Slot> = self.slots.iter().filter(|s| !s.leaving).cloned().collect();
         for name in self.in_order() {
-            if slots.len() < MAX_SLOTS && !slots.iter().any(|s| s.component == name) {
-                slots.extend(self.make(&name).map(|s| Slot { on: false, ..s }));
+            if !self.is_full(&slots) && !slots.iter().any(|s| s.component == name) {
+                slots.extend(self.make(&name).map(Slot::out));
             }
         }
         slots.sort_by_key(|s| !s.is_source);
@@ -233,6 +233,7 @@ impl Rack {
                             && !s.locked
                             && !on(&s.component)
                             && ready(&s.component)
+                            && self.config.lists(&s.component, is_source)
                     })
                     .collect();
                 let full = slots.iter().filter(|s| s.on).count() >= busy;
@@ -319,7 +320,11 @@ fn switch(slots: &mut [Slot], rng: &mut Rng, config: &Settings) -> Option<String
     let able = |bring_in: bool| -> Vec<usize> {
         let able = |i: &usize| {
             let s = &slots[*i];
-            !s.locked && s.on != bring_in && (bring_in || !s.is_source || sources > 1)
+            let able = match bring_in {
+                true => config.lists(&s.component, s.is_source),
+                false => !s.is_source || sources > 1,
+            };
+            able && !s.locked && s.on != bring_in
         };
         (0..slots.len()).filter(able).collect()
     };

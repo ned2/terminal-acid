@@ -1,6 +1,7 @@
 title = "Equaliser"
 kind = "source"
 about = "a bar for each pitch, low on the left"
+layer = 90
 
 [sliders]
 bars   = { label = "Bars", range = [4, 64], step = 1, value = 24 }

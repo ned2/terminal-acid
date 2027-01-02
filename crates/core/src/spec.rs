@@ -133,11 +133,14 @@ impl<'a> Fields<'a> {
         })
     }
 
+    pub fn names(&mut self, key: &'static str) -> Read<Vec<&'a str>> {
+        self.get(key, "a list of names", |i| {
+            i.as_array()?.iter().map(|v| v.as_str()).collect()
+        })
+    }
+
     pub fn signals(&mut self, key: &'static str) -> Read<Vec<Signal>> {
-        let names = self.get(key, "a list of names", |i| {
-            let names = i.as_array()?.iter().map(|v| v.as_str());
-            names.collect::<Option<Vec<_>>>()
-        })?;
+        let names = self.names(key)?;
         let signals = names.iter().map(|n| self.signal(key, n));
         let signals = signals.collect::<Read<Vec<_>>>()?;
         match signals.is_empty() {
@@ -360,6 +363,9 @@ pub fn by_component(text: &str) -> Read<BTreeMap<String, Vec<Param>>> {
 pub struct Spec {
     pub title: String,
     pub is_source: bool,
+    /// Where it is drawn among those of its kind, if it is new in a patch. Without
+    /// one it goes last.
+    pub layer: f64,
     pub params: Vec<Param>,
 }
 
@@ -369,6 +375,10 @@ impl Spec {
             let title = f.text("title")?.to_owned();
             let is_source = f.one_of("kind", &["source", "operator"])? == 0;
             f.text("about")?;
+            let layer = match f.has("layer") {
+                true => f.number("layer")?,
+                false => f64::INFINITY,
+            };
             let mut params = match f.has("sliders") {
                 true => {
                     let table = f.get("sliders", "a table", Item::as_table_like)?;
@@ -384,6 +394,7 @@ impl Spec {
             Ok(Self {
                 title,
                 is_source,
+                layer,
                 params,
             })
         })

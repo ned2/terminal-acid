@@ -1,6 +1,7 @@
 title = "Lasers"
 kind = "source"
 about = "fans of light that sweep through drifting haze, and cross over into new shapes every few beats"
+layer = 130
 
 [sliders]
 count  = { label = "Projectors", range = [1, 8], step = 1, value = 5 }

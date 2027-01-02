@@ -136,6 +136,7 @@ impl Rack {
         }
         for slot in &mut slots {
             slot.leaving = false;
+            slot.guest = slot.on;
             let before = old
                 .iter()
                 .position(|s| s.component == slot.component)
@@ -154,6 +155,7 @@ impl Rack {
         self.slots = slots;
         self.sort();
         self.select(to.selected.min(self.slots.len().saturating_sub(1)), true);
+        self.select_shown();
         self.patch = to.patch;
         self.saved = to.saved;
         self.changed = self.is_changed();

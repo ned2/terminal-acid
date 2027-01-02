@@ -1,6 +1,7 @@
 title = "Jellyfish"
 kind = "source"
 about = "see-through bells that squeeze on the beat and trail long tentacles, which the sound runs down"
+layer = 140
 
 [sliders]
 count     = { label = "How many", range = [1, 12], step = 1, value = 7 }

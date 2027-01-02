@@ -309,13 +309,14 @@ impl Sweep {
     }
 
     /// Something new, a mutation, or the sources of one patch with the
-    /// operators of another.
+    /// operators of another. What is hidden is left out.
     fn idea(&self, rack: &mut Rack) -> Vec<Slot> {
         let choice = rack.rng.below(3);
         let first = self.parent(rack);
         if let Some(first) = first.filter(|_| choice > 0)
             && rack.replace(&first).is_ok()
         {
+            rack.drop_hidden();
             if choice == 1 {
                 if let Some((slots, _)) = rack.mutate(Wish::Mutate) {
                     return slots;
@@ -323,6 +324,7 @@ impl Sweep {
             } else if let Some(second) = self.parent(rack).filter(|p| *p != first) {
                 let mut slots = std::mem::take(&mut rack.slots);
                 if rack.replace(&second).is_ok() {
+                    rack.drop_hidden();
                     slots.retain(|s| s.is_source);
                     slots.extend(rack.slots.drain(..).filter(|s| !s.is_source));
                     return slots;
@@ -353,6 +355,12 @@ impl Rack {
         self.apply(text)?;
         self.slots.iter_mut().for_each(|s| s.locked = false);
         Ok(())
+    }
+
+    fn drop_hidden(&mut self) {
+        let config = &self.config;
+        let listed = |s: &Slot| config.lists(&s.component, s.is_source);
+        self.slots.retain(listed);
     }
 
     /// Fills the gallery until the time is up or it is told to stop, and returns what

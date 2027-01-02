@@ -1,6 +1,7 @@
 title = "Shockwave"
 kind = "source"
 about = "a ring that bursts outwards on every beat"
+layer = 100
 
 [sliders]
 pace   = { label = "Pace", range = [0.2, 6], step = 0.1, value = 2 }

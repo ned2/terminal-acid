@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
+use std::mem::take;
 use std::time::{Duration, Instant};
 
 use super::evolve::Step;
@@ -260,10 +261,41 @@ impl Rack {
         if self.checked.is_some() && is_mic(input) && !is_mic(&old[Name::Input]) {
             input.value = old[Name::Input].value;
         }
+        if old.listed != self.config.listed {
+            self.follow_lists(&old);
+        }
         if old[Name::Amount] != self.config[Name::Amount] {
             (0..self.components.len()).for_each(|i| self.lay_out(i));
         }
         self.ideas.start_over();
+    }
+
+    /// What is new on the lists joins the rack, also where undo goes back to. What is
+    /// no longer on them stays while it plays.
+    fn follow_lists(&mut self, old: &Settings) {
+        let new = |name: &String| !old.listed.iter().flatten().any(|n| n == name);
+        let new: Vec<String> = self.in_order().into_iter().filter(new).collect();
+        // Before the start there is nothing to join yet.
+        if !self.slots.is_empty() {
+            let (mut undo, mut redo) = (take(&mut self.undo), take(&mut self.redo));
+            for step in undo.iter_mut().chain(&mut redo) {
+                if let Step::Patch(moment) = step {
+                    let selected = moment.slots.get(moment.selected).map(|s| s.id);
+                    self.list_in(&mut moment.slots, &new);
+                    let at = moment.slots.iter().position(|s| Some(s.id) == selected);
+                    moment.selected = at.unwrap_or(0);
+                }
+            }
+            (self.undo, self.redo) = (undo, redo);
+            let selected = self.slots.get(self.selected).map(|s| s.id);
+            let mut slots = take(&mut self.slots);
+            self.list_in(&mut slots, &new);
+            self.slots = slots;
+            self.slots.iter_mut().for_each(|s| s.guest = s.on);
+            let at = self.slots.iter().position(|s| Some(s.id) == selected);
+            self.selected = at.unwrap_or(0);
+        }
+        self.select_shown();
     }
 
     /// Works out the sliders of a component again, and everything that has it goes
@@ -296,6 +328,20 @@ impl Rack {
     pub fn mistakes(&self) -> Vec<String> {
         let yours = |name: &str, e: &String| format!("your {name}.toml {e}");
         let settings = self.yours.mistakes.iter().map(|e| yours("settings", e));
+        let lists = [("sources", true), ("operators", false)];
+        let lists = lists.into_iter().flat_map(|(list, is_source)| {
+            let names = self.config.listed[usize::from(!is_source)].iter();
+            names.filter_map(move |name| {
+                let c = self.components.iter().find(|c| c.name == *name);
+                let what = match c {
+                    None => format!("no component is called {name}"),
+                    Some(c) if c.is_source && !is_source => format!("{name} is a source"),
+                    Some(c) if !c.is_source && is_source => format!("{name} is an operator"),
+                    Some(_) => return None,
+                };
+                Some(yours("settings", &format!("rack.{list}: {what}")))
+            })
+        });
         let unknown = self.yours.files.iter().filter_map(|(file, text)| {
             let name = file.strip_prefix("components/")?.strip_suffix(".toml")?;
             let blank = text.as_ref().is_ok_and(|t| t.trim().is_empty());
@@ -306,7 +352,11 @@ impl Rack {
             let mistakes = c.mistakes.iter().map(|e| yours(&c.name, e));
             mistakes.chain(c.useless.clone())
         });
-        settings.chain(unknown).chain(sliders).collect()
+        settings
+            .chain(lists)
+            .chain(unknown)
+            .chain(sliders)
+            .collect()
     }
 
     /// Says so for a while when there is something new to say about that.

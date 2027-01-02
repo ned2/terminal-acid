@@ -1,6 +1,7 @@
 title = "Murmuration"
 kind = "source"
 about = "thousands of birds that fly as one. Waves run through them on the beat, and a drop scatters them"
+layer = 160
 
 [sliders]
 birds   = { label = "Birds", range = [1000, 24000], step = 1000, value = 14000 }

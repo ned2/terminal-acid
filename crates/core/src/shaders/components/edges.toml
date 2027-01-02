@@ -1,6 +1,7 @@
 title = "Edges"
 kind = "operator"
 about = "keeps only the outlines, like neon"
+layer = 110
 
 [sliders]
 width    = { label = "Thickness", range = [0.5, 8], step = 0.5, value = 1.5 }

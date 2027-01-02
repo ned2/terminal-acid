@@ -60,6 +60,7 @@ bass, and a clock that goes on steadily, such as a slow wave, or both at once.
 | `←` `→` | change it; faster with `ctrl` |
 | `[` `]` | draw the selected component earlier or later |
 | `space` | bring the selected component in or out |
+| `h` | hide the selected component, if you never want it |
 | `g` | surprise me: a random patch |
 | `m` | mutate the current patch a little |
 | `x` | no: go back to the one before, and remember that you didn't like this |
@@ -104,11 +105,24 @@ at the bottom says what the selected setting does.
 | `tab` | go to the next group |
 | `←` `→` | change it; faster with `ctrl` |
 | `space` | switch it on or off; anywhere in a trigger's group, the trigger |
-| `enter` | open the page for the clocks; `esc` goes back |
+| `enter` | open the page for the components or the clocks; `esc` goes back |
 | `0` `D` | to your default, or make this your default |
 | `r` `R` | the same for the whole group |
 
 The keys for playing, such as `g`, `m` and `u`, work here too.
+
+**Components** is where you choose which ones are in the rack, and in what order they are
+listed. What you hide isn't picked by surprises, mutations and sweeps either. Patches that
+you saved with it still play as they were.
+
+| Key | |
+|---|---|
+| arrows, `tab` | choose a component |
+| `space` | show or hide it |
+| `[` `]` | move it up or down the list |
+| `r` | go back to the lists that ship; it asks first |
+
+These changes, and `h` in the rack, are kept at once.
 
 The microphone is never switched on by accident: only `i`, a click on `mic`, or `enter`
 when it asks does that. To have it on at every start, `D` wants a second press.
@@ -217,7 +231,13 @@ rest = 20
 [start]
 patch = "slow cube"
 sidebar = "rack"
+
+[rack]
+sources = ["cube", "orb", "starfield"]
 ```
+
+Under `[rack]`, `sources` and `operators` list what is in the rack. Your list takes the place
+of the one that ships, so components that are added later stay hidden until you show them.
 
 All the settings are in
 [`crates/core/src/settings.toml`](crates/core/src/settings.toml). The sliders of each
@@ -278,6 +298,10 @@ A component is two files in `crates/core/src/shaders/components/`: a WGSL shader
 `twist.wgsl`, and `twist.toml` with its title, its kind and its sliders. Edits to either
 show up as soon as you save, and new ones are picked up while the program runs.
 `crates/core/src/shaders/common.wgsl` explains how a component works, and Twist is a short example.
+
+A new component is hidden at first. Show it on the Components page of the settings, or for
+everyone by adding it to a list under `[rack]` in `crates/core/src/settings.toml`. `layer` in
+its `.toml` says where it is usually drawn: those with a higher one go over the others.
 
 The settings that aren't part of a patch, such as how the triggers begin, are in
 `crates/core/src/settings.toml`. To change one only for yourself, see

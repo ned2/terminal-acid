@@ -167,6 +167,11 @@ impl Name {
 pub struct Settings {
     /// One for each `Name`.
     params: Vec<Param>,
+    /// The components that are in the rack, in the order that they are listed in:
+    /// sources, then operators. Everything else is hidden.
+    pub listed: [Vec<String>; 2],
+    /// The same as it ships.
+    pub shipped_lists: [Vec<String>; 2],
     /// What surprises and mutations may connect.
     pub signals: Vec<Signal>,
     pub connect: Strengths,
@@ -234,6 +239,7 @@ impl Settings {
         for (now, shipped) in settings.params.iter_mut().zip(&first.params) {
             now.compare_to(shipped);
         }
+        settings.shipped_lists = first.listed;
         Ok((settings, laid.mistakes))
     }
 
@@ -252,6 +258,12 @@ impl Settings {
 
     pub fn is_on(&self, name: Name) -> bool {
         self[name].value > 0.5
+    }
+
+    /// Whether a component is on the list for its kind.
+    pub fn lists(&self, component: &str, is_source: bool) -> bool {
+        let list = &self.listed[usize::from(!is_source)];
+        list.iter().any(|name| name == component)
     }
 
     pub fn read(text: &str) -> Read<Self> {
@@ -274,6 +286,18 @@ impl Settings {
                     all.push(set(f, key)?);
                 }
                 Ok(())
+            })?;
+            let listed = f.table("rack", |f| {
+                let mut list = |key| -> Read<Vec<String>> {
+                    let mut names: Vec<String> = Vec::new();
+                    for name in f.names(key)? {
+                        if !names.iter().any(|n| n == name) {
+                            names.push(name.to_owned());
+                        }
+                    }
+                    Ok(names)
+                };
+                Ok([list("sources")?, list("operators")?])
             })?;
             f.table("triggers", |f| {
                 for (key, other) in [("drop", "break"), ("hit", "rest"), ("beat", "rest")] {
@@ -324,6 +348,8 @@ impl Settings {
             })?;
             Ok(Self {
                 params: all,
+                shipped_lists: listed.clone(),
+                listed,
                 signals,
                 connect,
                 sweep_minutes,

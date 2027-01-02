@@ -16,9 +16,9 @@ const CLOCK: usize = 5;
 const HEARD: usize = 6;
 const HEARD_START: usize = TAG_START + CLOCK + 1;
 /// Sources are on the left, operators on the right.
-const HALF: usize = WIDTH as usize / 2;
+pub const HALF: usize = WIDTH as usize / 2;
 /// Up to here in its column, a click on a component switches it in or out.
-const SWITCH: i32 = 3;
+pub const SWITCH: i32 = 3;
 
 /// The keys for the menus. The others are on the help panel.
 const PICK_HELP: [&str; 1] = [" ↑↓ ←→   enter/1-9 add   esc cancel"];
@@ -76,8 +76,70 @@ enum Row {
     Blank,
 }
 
+/// A list with more lines than there is space for.
+pub struct Scroll {
+    /// The line of the sidebar that it starts on, and how many of them it has.
+    pub from: usize,
+    pub visible: usize,
+    /// Its first line that shows, and how many there are.
+    pub first: usize,
+    pub all: usize,
+}
+
+impl Scroll {
+    /// Puts a piece of a thin bar at the end of a line, if the list is there and some
+    /// of it doesn't show.
+    pub fn mark(&self, at: usize, line: String) -> String {
+        let hidden = self.all.saturating_sub(self.visible);
+        let Some(at) = at.checked_sub(self.from).filter(|a| *a < self.visible) else {
+            return line;
+        };
+        if hidden == 0 || self.visible < 2 {
+            return line;
+        }
+        let long = (self.visible * self.visible / self.all).max(1);
+        let space = self.visible - long;
+        // It only touches an end if the list does.
+        let top = match self.first.min(hidden) {
+            0 => 0,
+            first if first == hidden => space,
+            first => (first * space / hidden)
+                .min(space.saturating_sub(1))
+                .max(1)
+                .min(space),
+        };
+        let here = (top..top + long).contains(&at);
+        let piece = if here {
+            "\x1b[38;5;250m┃"
+        } else {
+            "\x1b[38;5;240m│"
+        };
+        // The last column is blank, but for what comes after it in colour codes.
+        let mut in_code = false;
+        let mut last = None;
+        for (i, c) in line.char_indices() {
+            match c {
+                '\x1b' => in_code = true,
+                'm' if in_code => in_code = false,
+                _ if !in_code => last = Some((i, c.len_utf8())),
+                _ => {}
+            }
+        }
+        match last {
+            Some((i, size)) => format!("{}{piece}{}", &line[..i], &line[i + size..]),
+            None => line,
+        }
+    }
+}
+
 impl Rack {
+    #[cfg(test)]
     fn rows(&self, rows: u16) -> Vec<Row> {
+        self.lay_out_rows(rows).0
+    }
+
+    /// What each line shows, and the lists that may not show all of theirs.
+    fn lay_out_rows(&self, rows: u16) -> (Vec<Row>, [Scroll; 2]) {
         let rows = rows as usize;
         let mut lines = vec![Row::Title];
         let (items, at, help): (Vec<Row>, _, &[&'static str]) = match self.menu {
@@ -104,6 +166,12 @@ impl Rack {
         let here = |r: &Row| matches!(r, Row::Slots(two) if two.contains(&Some(self.selected)));
         let at_slot = slots.iter().position(here).unwrap_or(0);
         let from = (at_slot + 1).saturating_sub(space);
+        let above = Scroll {
+            from: lines.len(),
+            visible: slots.len().min(space),
+            first: from,
+            all: slots.len(),
+        };
         lines.extend(slots.into_iter().skip(from).take(space));
         lines.push(Row::Heading);
         // The help goes only when there is hardly any space. Long lists scroll.
@@ -121,13 +189,19 @@ impl Rack {
             first = self.top.get().clamp(first.min(at), at).min(most);
             self.top.set(first);
         }
+        let below = Scroll {
+            from: lines.len(),
+            visible: items.len().min(visible),
+            first,
+            all: items.len(),
+        };
         lines.extend(items.into_iter().skip(first).take(visible));
         let spare = rows.saturating_sub(1 + help.len() + lines.len());
         lines.extend(vec![Row::Blank; spare]);
         lines.push(Row::Info);
         lines.extend(help.iter().map(|h| Row::Help(h)));
         lines.truncate(rows);
-        lines
+        (lines, [above, below])
     }
 
     /// Draws the sidebar as `rows` lines, each exactly `WIDTH` columns wide.
@@ -136,7 +210,7 @@ impl Rack {
         let line = |row| match row {
             Row::Title => {
                 let playing = self.slots.iter().filter(|s| s.on).count();
-                let staying = self.slots.iter().filter(|s| !s.leaving).count();
+                let staying = self.slots.iter().filter(|s| self.is_shown(s)).count();
                 let count = format!("{playing} of {staying}");
                 // A star means there are changes to save.
                 let star = if self.changed { "*" } else { "" };
@@ -154,13 +228,13 @@ impl Rack {
                 };
                 // In a menu, the arrows are for that.
                 let arrows = if self.menu_closed() { SELECT } else { "" };
-                let w = HALF - arrows.chars().count();
+                let w = HALF - 1 - arrows.chars().count();
                 kind("Sources", sources, HALF)
                     + &kind("Operators", !sources, w)
-                    + &format!("{DIM}{arrows}{BASE}")
+                    + &format!("{DIM}{arrows}{BASE} ")
             }
             Row::Slots(two) => self.pair(two, |i| self.draw_slot(i)),
-            Row::Heading if self.menu_closed() && !self.slots.is_empty() => {
+            Row::Heading if self.menu_closed() && self.here().is_some() => {
                 columns_heading(&self.slots[self.selected].title)
             }
             Row::Heading => {
@@ -212,9 +286,11 @@ impl Rack {
             Row::Help(text) => format!("{DIM}{text:<W$.W$}"),
             Row::Blank => " ".repeat(W),
         };
-        self.rows(rows)
-            .into_iter()
-            .map(|r| format!("{BASE}{}\x1b[0m", line(r)))
+        let (rows, [above, below]) = self.lay_out_rows(rows);
+        let marked = |(i, row)| below.mark(i, above.mark(i, line(row)));
+        rows.into_iter()
+            .enumerate()
+            .map(|r| format!("{BASE}{}\x1b[0m", marked(r)))
             .collect()
     }
 
@@ -318,7 +394,7 @@ impl Rack {
             }
             _ => {}
         }
-        let row = self.rows(rows).get(y as usize).copied();
+        let row = self.lay_out_rows(rows).0.get(y as usize).copied();
         let Some(row) = row.filter(|_| x >= 0) else {
             return;
         };
@@ -478,7 +554,7 @@ pub fn fit(texts: &[(&str, String)], width: usize) -> String {
 }
 
 /// The name of a kind of thing, brighter if one of them is selected.
-fn kind(text: &str, here: bool, width: usize) -> String {
+pub fn kind(text: &str, here: bool, width: usize) -> String {
     let style = if here {
         "\x1b[1;38;5;80m"
     } else {
@@ -790,6 +866,41 @@ mod tests {
     }
 
     #[test]
+    fn a_bar_shows_where_a_list_is() {
+        let bar = |first, visible, all| {
+            let scroll = Scroll {
+                from: 1,
+                visible,
+                first,
+                all,
+            };
+            let line = |i| scroll.mark(i, "ab\x1b[1m \x1b[0m".into());
+            assert!(line(0).ends_with("m \x1b[0m") && line(visible + 1) == line(0));
+            assert!((0..=visible).all(|i| text(&line(i)).chars().count() == 3));
+            let ends = (1..=visible).map(|i| text(&line(i)).pop().unwrap());
+            ends.collect::<String>()
+        };
+        assert_eq!(bar(0, 4, 4), "    ");
+        assert_eq!(bar(0, 4, 8), "┃┃││");
+        assert_eq!(bar(1, 4, 8), "│┃┃│");
+        assert_eq!(bar(4, 4, 8), "││┃┃");
+        // It only touches an end when the list does, if it has the space for that.
+        assert_eq!(bar(1, 5, 90), "│┃│││");
+        assert_eq!(bar(84, 5, 90), "│││┃│");
+        assert_eq!(bar(85, 5, 90), "││││┃");
+        for (visible, all) in [(1, 9), (2, 3), (2, 90), (3, 4)] {
+            for first in 0..=all - visible {
+                bar(first, visible, all);
+            }
+        }
+        // The rack has one when it is too tall.
+        let mut r = Rack::fixed();
+        r.starter();
+        let long = |r: &Rack, rows| r.draw(rows).iter().any(|l| l.contains('┃'));
+        assert!(long(&r, 14) && !long(&r, 60));
+    }
+
+    #[test]
     fn mouse_switches_drags_and_connects() {
         let mut r = rack();
         let left = Mouse::Down(MouseButton::Left);
@@ -801,7 +912,7 @@ mod tests {
         assert!(r.slots[3].locked && r.selected == 3);
         r.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
         assert!(!r.slots[3].locked && r.message == "unlocked Zoom trails");
-        mouse(&mut r, left, 12, 3); // the cube's name
+        mouse(&mut r, left, 12, 2); // the cube's name
         assert!(r.slots[1].on && r.selected == 1);
         // Title, column names, two rows, heading, amount, then the cube's own sliders.
         mouse(&mut r, left, TRACK_START as i32, 6);

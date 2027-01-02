@@ -20,6 +20,20 @@ component_fade = { label = "One component", range = [0, 4], step = 0.05, value =
 # How long the triggers wait after you have changed something.
 hold = { label = "Wait for you", range = [0, 30], step = 1, value = 5, unit = "sec" }
 
+# The components in the rack, in the order that they are listed in. One that is on
+# neither list is hidden: surprises don't use it either. Which is drawn first is up to
+# the `layer` of each.
+[rack]
+sources = [
+    "city", "cube", "equaliser", "glyphs", "hexagons", "jellyfish", "lasers", "matrix",
+    "murmuration", "omen", "orb", "seraph", "shockwave", "starfield", "terrain", "tesseract",
+    "waveform",
+]
+operators = [
+    "colour", "edges", "elsewhere", "flood", "glitch", "hologram", "kaleidoscope", "mosaic",
+    "polar", "relief", "shaft", "slitscan", "tile", "twist", "trails",
+]
+
 # What a trigger does is one of surprise, mutate, swap, tweak and preset.
 [triggers.drop]
 on = true

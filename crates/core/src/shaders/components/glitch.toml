@@ -1,6 +1,7 @@
 title = "Glitch"
 kind = "operator"
 about = "tears the picture into shifted strips and blocks"
+layer = 20
 
 [sliders]
 tear   = { label = "Tear", range = [0, 1], step = 0.05, value = 0.05, follows = { beat = 0.6 } }

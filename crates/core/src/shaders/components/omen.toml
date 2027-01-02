@@ -1,6 +1,7 @@
 title = "Omen"
 kind = "source"
 about = "ink on a folded page, always about to look like something. It soaks outwards with the sound, and a drop folds the page and opens it on another"
+layer = 150
 
 [sliders]
 size     = { label = "Size", range = [0.4, 2], step = 0.05, value = 1.2 }

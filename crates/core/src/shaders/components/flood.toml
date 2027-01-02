@@ -1,6 +1,7 @@
 title = "Flood"
 kind = "operator"
 about = "the picture stands in dark water. Kicks send rings across it, and high sounds rain on it"
+layer = 130
 
 [sliders]
 level = { label = "Level", range = [-1, 1], step = 0.05, value = -0.15 }

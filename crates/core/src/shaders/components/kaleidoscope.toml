@@ -1,6 +1,7 @@
 title = "Kaleidoscope"
 kind = "operator"
 about = "mirrors one slice of the picture all the way round"
+layer = 40
 
 [sliders]
 slices = { label = "Slices", range = [2, 16], step = 1, value = 6 }
