@@ -33,7 +33,7 @@ use patches::{Answer, Entry, Store};
 pub use sidebar::WIDTH;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
-const BUILT_IN: [(&str, &str); 28] = [
+const BUILT_IN: [(&str, &str); 29] = [
     ("waveform", include_str!("shaders/components/waveform.wgsl")),
     (
         "equaliser",
@@ -89,6 +89,8 @@ const BUILT_IN: [(&str, &str); 28] = [
     ("edges", include_str!("shaders/components/edges.wgsl")),
     ("flood", include_str!("shaders/components/flood.wgsl")),
     ("polar", include_str!("shaders/components/polar.wgsl")),
+    // Its tiles would be torn up by anything that comes after.
+    ("mosaic", include_str!("shaders/components/mosaic.wgsl")),
 ];
 
 /// Those that are out cost nothing to draw.
