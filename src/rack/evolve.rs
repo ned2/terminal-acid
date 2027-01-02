@@ -739,6 +739,14 @@ mod tests {
             "jellyfish",
             "omen",
             "murmuration",
+            "city,flood",
+            "starfield,mosaic",
+            "city,hologram",
+            "starfield,hologram",
+            "city,slitscan",
+            "starfield,slitscan",
+            "city,relief",
+            "hexagons,relief",
         ] {
             let (r, mut renderer) = rack(names);
             let film = audition(&mut renderer, &r.slots, 5.0, &|| true);
