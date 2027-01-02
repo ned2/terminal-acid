@@ -577,7 +577,6 @@ impl Rack {
         // Stay with the same component, as you may be looking at it.
         let selected = self.slots.get(self.selected).map(|s| &s.component);
         let stays = slots.iter().position(|s| Some(&s.component) == selected);
-        let knob = self.knob;
         let to = Moment {
             selected: stays.unwrap_or(0),
             slots,
@@ -585,7 +584,6 @@ impl Rack {
             saved: Some(text),
         };
         self.change(to, true);
-        self.knob = knob.min(self.knobs().saturating_sub(1));
         self.message = missing;
         Some(())
     }
@@ -612,6 +610,34 @@ impl Rack {
     }
 
     /// Opens the list of patches.
+    /// Lists the patches with this one selected, if it is there.
+    pub(super) fn list_from(&mut self, entry: Option<&Entry>) {
+        self.list_patches(0);
+        if let Some(at) = self.entries.iter().position(|e| Some(e) == entry) {
+            self.menu = Menu::Patches {
+                at,
+                deleting: false,
+            };
+        }
+    }
+
+    /// The start of the name of each component that plays in it.
+    fn inside(&self, entry: &Entry) -> String {
+        let file = self.store.as_ref().and_then(|s| match entry {
+            Entry::Saved(name) => Some(s.patch(name)),
+            Entry::Previous => Some(s.previous()),
+            Entry::Starter => None,
+        });
+        let text = file.and_then(|f| fs::read_to_string(f).ok());
+        let playing = text.as_deref().unwrap_or_default().lines().filter_map(|l| {
+            let (name, state) = l.strip_prefix('[')?.split_once("] ")?;
+            let on = state.split_whitespace().any(|w| w == "on");
+            let c = self.components.iter().find(|c| on && c.name == name)?;
+            Some(c.title.chars().take(3).collect())
+        });
+        playing.collect::<Vec<String>>().join(" ")
+    }
+
     pub(super) fn list_patches(&mut self, at: usize) {
         self.entries = self
             .store
@@ -625,6 +651,7 @@ impl Rack {
             self.entries.push(Entry::Previous);
         }
         self.entries.push(Entry::Starter);
+        self.inside = self.entries.iter().map(|e| self.inside(e)).collect();
         self.menu = Menu::Patches {
             at: at.min(self.entries.len() - 1),
             deleting: false,
@@ -713,6 +740,35 @@ mod tests {
     }
 
     #[test]
+    fn the_list_stays_open_and_shows_what_plays() {
+        let folder = Folder::new("list");
+        let mut r = folder.rack(Some("orb,twist"));
+        press(&mut r, "sa\n");
+        let other = "[matrix] on\n[cube] off\n[trails] on locked\n";
+        r.change_to_text(other, None).unwrap();
+        press(&mut r, "sb\n");
+        let at = |r: &Rack| match r.menu {
+            Menu::Patches { at, .. } => r.entries[at].title().to_owned(),
+            _ => "closed".into(),
+        };
+        press(&mut r, "l");
+        assert_eq!(at(&r), "b"); // the one that is playing
+        assert_eq!(r.inside[..2], ["Orb Twi", "Mat Zoo"]);
+        press(&mut r, "^\n");
+        assert_eq!((at(&r).as_str(), playing(&r)), ("a", vec!["orb", "twist"]));
+        // Undo works in the list, which then shows that b plays again.
+        press(&mut r, "u");
+        assert_eq!((at(&r).as_str(), r.patch.as_deref()), ("a", Some("b")));
+        let rows = r.draw(40);
+        let of = |name: &str| rows.iter().find(|l| l.contains(&format!(" {name}  ")));
+        assert!(of("2 b").unwrap().contains('●') && !of("1 a").unwrap().contains('●'));
+        press(&mut r, "U");
+        assert_eq!(r.patch.as_deref(), Some("a"));
+        press(&mut r, "l");
+        assert_eq!(at(&r), "closed");
+    }
+
+    #[test]
     fn components_listed_later_are_not_changes() {
         let folder = Folder::new("listed-later");
         let mut r = folder.rack(Some("cube,twist"));
@@ -743,14 +799,15 @@ mod tests {
         settle(&mut r);
         assert_eq!(playing(&r), ["hexagons", "cube", "trails"]);
         assert!(r.slots.iter().all(|s| !s.leaving));
-        press(&mut r, "l1");
+        assert!(r.choosing()); // the list stays
+        press(&mut r, "1");
         assert_eq!(
             (playing(&r), r.patch.as_deref()),
             (vec!["orb"], Some("round"))
         );
-        press(&mut r, "l2"); // back to the one before, which swaps them
+        press(&mut r, "2"); // back to the one before, which swaps them
         assert_eq!(playing(&r), ["hexagons", "cube", "trails"]);
-        press(&mut r, "l2");
+        press(&mut r, "2");
         assert_eq!(
             (playing(&r), r.patch.as_deref()),
             (vec!["orb"], Some("round"))
@@ -821,10 +878,11 @@ mod tests {
         assert!(r.typing() && r.message.contains("again"), "{}", r.message);
         press(&mut r, "\x1b");
         assert_eq!(r.patch.as_deref(), Some("two"));
-        press(&mut r, "ln<<<two\n"); // that name is taken
+        press(&mut r, "l^n<<<two\n"); // that name is taken
         assert!(r.typing() && r.patch_exists("one"));
         press(&mut r, "<<<three\n");
         assert!(r.patch_exists("three") && !r.patch_exists("one"));
+        press(&mut r, "n\x1b"); // stays with the same one
         press(&mut r, "x");
         assert!(r.patch_exists("three"));
         press(&mut r, "x");

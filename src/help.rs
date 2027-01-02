@@ -8,7 +8,7 @@ const GROUPS: [Group; 7] = [
         &[
             ("shift ↑ ↓", "column, then triggers"),
             ("shift ← →", "the one beside it"),
-            ("tab", "next one"),
+            ("tab", "next one that plays"),
         ],
     ),
     (
@@ -17,7 +17,7 @@ const GROUPS: [Group; 7] = [
             ("space", "switch on or off"),
             ("a", "add another"),
             ("x", "remove"),
-            ("[ ]", "move earlier or later"),
+            ("[ ]", "draw earlier or later"),
             ("k", "lock: g and m skip it"),
         ],
     ),

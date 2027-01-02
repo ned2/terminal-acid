@@ -3,7 +3,7 @@
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 use super::auto::{DOES, MODES};
-use super::{AUTO, Knob, Menu, Rack, THRESHOLD};
+use super::{AUTO, Entry, Knob, Menu, Rack, THRESHOLD};
 
 pub const WIDTH: u16 = 42;
 
@@ -26,8 +26,19 @@ const SWITCH: i32 = 3;
 
 /// The keys for the menus. The others are on the help panel.
 const PICK_HELP: [&str; 1] = [" ↑↓ ←→   enter/1-9 add   esc cancel"];
-const PATCH_HELP: [&str; 2] = [" ↑↓ enter/1-9 load   esc cancel", " n rename   x delete"];
+const PATCH_HELP: [&str; 2] = [
+    " ↑↓ enter/1-9 load   u undo   esc close",
+    " n rename   x delete",
+];
 const NAME_HELP: [&str; 1] = [" enter when done   esc cancel"];
+
+/// Which arrows do what, beside the names of what they do it to.
+const SELECT: &str = "shift ↑↓←→";
+const SET: &str = "↑↓ ←→";
+/// This many of a list go before the help.
+const ENOUGH: usize = 6;
+/// How wide most names of patches are.
+const NAME: usize = 12;
 
 const BASE: &str = "\x1b[0;48;5;235;38;5;250m";
 const BRIGHT: &str = "\x1b[1;38;5;231m";
@@ -95,15 +106,21 @@ impl Rack {
             lines.extend([Row::Change, Row::Triggers]);
         }
         lines.push(Row::Heading);
-        // The help goes first when space is short, then the lists scroll.
+        // The help goes only when there is hardly any space. Long lists scroll.
         let room = rows.saturating_sub(lines.len() + 1);
-        let help = if items.len() + help.len() <= room {
+        let help = if items.len().min(ENOUGH) + help.len() <= room {
             help
         } else {
             &[]
         };
         let visible = room - help.len();
-        let first = (at + 1).saturating_sub(visible);
+        let mut first = (at + 1).saturating_sub(visible);
+        if matches!(self.menu, Menu::Patches { .. }) {
+            // This one stays open, so it only moves when it has to.
+            let most = items.len().saturating_sub(visible);
+            first = self.top.get().clamp(first.min(at), at).min(most);
+            self.top.set(first);
+        }
         lines.extend(items.into_iter().skip(first).take(visible));
         // The global sliders stay at the bottom, away from the component's own.
         let spare = rows.saturating_sub(1 + help.len() + lines.len());
@@ -139,8 +156,12 @@ impl Rack {
                     _ => self.in_sources(),
                 };
                 let slots = self.trigger.is_none();
+                // In a menu, the arrows are for that.
+                let arrows = if self.menu_closed() { SELECT } else { "" };
+                let w = HALF - arrows.chars().count();
                 kind("Sources", slots && sources, HALF)
-                    + &kind("Operators", slots && !sources, HALF)
+                    + &kind("Operators", slots && !sources, w)
+                    + &format!("{DIM}{arrows}{BASE}")
             }
             Row::Slots(two) => self.pair(two, |i| self.draw_slot(i)),
             Row::Change => kind("Triggers: change the patch on", self.trigger.is_some(), W),
@@ -149,8 +170,7 @@ impl Rack {
                 .collect(),
             Row::Heading if self.trigger.is_some() && self.menu_closed() => {
                 let t = &self.triggers[self.trigger.unwrap_or(0)];
-                let text = format!("{}: {}", t.name, t.hears);
-                format!("\x1b[38;5;80m ── {:<w$.w$} ", text, w = W - 5)
+                heading(&format!("{}: {}", t.name, t.hears), true)
             }
             Row::Heading => {
                 let text = match (&self.menu, self.slots.get(self.selected)) {
@@ -166,7 +186,7 @@ impl Rack {
                     (_, Some(s)) => &s.title,
                     _ => "Empty. Press a to add something.",
                 };
-                format!("\x1b[38;5;80m ── {:<w$.w$} ", text, w = W - 5)
+                heading(text, self.menu_closed() && !self.slots.is_empty())
             }
             Row::Global => format!("\x1b[38;5;80m ── {:<w$}", "Global", w = W - 4),
             Row::Knob(i) if self.shared_at(i).is_some() => {
@@ -201,11 +221,24 @@ impl Rack {
             Row::Patch(i) => {
                 let chosen = matches!(self.menu, Menu::Patches { at, .. } if at == i);
                 let (mark, style) = if chosen { (">", BRIGHT) } else { (" ", "") };
+                let title = self.entries[i].title();
+                let saved = matches!(self.entries[i], Entry::Saved(_));
+                let plays = saved && self.patch.as_deref() == Some(title);
+                let light = if plays { "\x1b[38;5;120m●" } else { " " };
                 let number = digit(Some(i));
+                let space = W - 6;
+                let name = title.chars().count().clamp(NAME, space);
+                // As many as fit whole.
+                let mut inside = String::new();
+                for part in self.inside.get(i).map_or("", |s| s).split_whitespace() {
+                    if name + inside.chars().count() + 1 + part.chars().count() > space {
+                        break;
+                    }
+                    inside = format!("{inside} {part}");
+                }
                 format!(
-                    "{style} {mark} {number} {:<w$.w$}",
-                    self.entries[i].title(),
-                    w = W - 5
+                    "{style} {mark}{light}{BASE}{style} {number} {title:<name$.name$}{BASE}{DIM}{inside:<w$}",
+                    w = space - name
                 )
             }
             Row::Name => {
@@ -356,6 +389,17 @@ impl Rack {
                 }
             }
             Row::Patch(i) if left => self.choose(i),
+            Row::Patch(_) => {
+                let last = self.entries.len() - 1;
+                if let Menu::Patches { at, deleting } = &mut self.menu {
+                    match event.kind {
+                        MouseEventKind::ScrollUp => *at = at.saturating_sub(1),
+                        MouseEventKind::ScrollDown => *at = (*at + 1).min(last),
+                        _ => return,
+                    }
+                    *deleting = false;
+                }
+            }
             Row::Knob(i) => {
                 let start = self.track_start(i) as i32;
                 let track = start - 1..=start + TRACK as i32;
@@ -372,8 +416,12 @@ impl Rack {
                     MouseEventKind::Down(MouseButton::Right) => self.reset(),
                     MouseEventKind::ScrollUp => self.nudge(1.0),
                     MouseEventKind::ScrollDown => self.nudge(-1.0),
-                    _ => self.knob = selected, // just passing over
+                    _ => {
+                        self.knob = selected; // just passing over
+                        return;
+                    }
                 }
+                self.select_knob(i);
             }
             _ => {}
         }
@@ -402,6 +450,16 @@ fn columns(left: Vec<usize>, right: Vec<usize>, row: fn([Option<usize>; 2]) -> R
     let heading = (rows > 0).then_some(Row::Kinds);
     let pairs = (0..rows).map(|i| row([left.get(i).copied(), right.get(i).copied()]));
     heading.into_iter().chain(pairs).collect()
+}
+
+/// The name above some sliders, with the arrows for those if there is space.
+fn heading(text: &str, sliders: bool) -> String {
+    let w = WIDTH as usize - 5;
+    let start = w - SET.chars().count();
+    if sliders && text.chars().count() < start {
+        return format!("\x1b[38;5;80m ── {text:<start$}{DIM}{SET} ");
+    }
+    format!("\x1b[38;5;80m ── {text:<w$.w$} ")
 }
 
 /// The name of a kind of thing, brighter if one of them is selected.
@@ -561,6 +619,44 @@ mod tests {
         }
         let empty = Rack::new().draw(20);
         assert!(empty.len() == 20 && empty.iter().all(|l| width(l) == WIDTH as usize));
+    }
+
+    #[test]
+    fn a_long_list_scrolls_only_when_it_has_to() {
+        let mut r = rack();
+        r.entries = vec![Entry::Saved("one".into()); 40];
+        r.menu = Menu::Patches {
+            at: 0,
+            deleting: false,
+        };
+        let shown = |r: &Rack| {
+            let rows = r.rows(40);
+            assert!(rows.contains(&Row::Help(PATCH_HELP[1])));
+            let first = rows.iter().position(|r| matches!(r, Row::Patch(_)));
+            let Row::Patch(i) = rows[first.unwrap()] else {
+                unreachable!()
+            };
+            let count = rows.iter().filter(|r| matches!(r, Row::Patch(_))).count();
+            (first.unwrap() as u16, i, count)
+        };
+        let at = |r: &Rack| match r.menu {
+            Menu::Patches { at, .. } => at,
+            _ => 99,
+        };
+        let (row, first, count) = shown(&r);
+        assert!(first == 0 && count > 20);
+        for _ in 0..count {
+            mouse(&mut r, MouseEventKind::ScrollDown, 9, row);
+        }
+        assert_eq!((at(&r), shown(&r).1), (count, 1));
+        for _ in 0..5 {
+            mouse(&mut r, MouseEventKind::ScrollUp, 9, row);
+        }
+        assert_eq!((at(&r), shown(&r).1), (count - 5, 1));
+        for _ in 0..99 {
+            mouse(&mut r, MouseEventKind::ScrollDown, 9, row);
+        }
+        assert_eq!((at(&r), shown(&r).1), (39, 40 - count));
     }
 
     #[test]

@@ -44,7 +44,11 @@ tempo, how hard each beat hits, the drops, or a slow wave.
 
 | Key | |
 |---|---|
-| `shift` with an arrow, or `tab` | select another component |
+| `shift` with an arrow | select another component or a trigger (`alt` works too) |
+| `tab` | go to the next component that is playing |
+| `↑` `↓` | choose a slider |
+| `←` `→` | change it; faster with `ctrl` |
+| `[` `]` | draw the selected component earlier or later |
 | `space` | bring the selected component in or out |
 | `g` | surprise me: a random patch |
 | `m` | mutate the current patch a little |
@@ -57,6 +61,9 @@ tempo, how hard each beat hits, the drops, or a slow wave.
 | `,` `.` | how strongly it follows |
 | `s` `l` | save or load a patch |
 | `b` | look through the gallery |
+
+The list of patches stays open while you try them, and shows what is playing in each.
+`esc` closes it.
 
 A new patch fades in over the old one, or the sliders glide if nothing else is
 different. **Patch fade**, under Global in the sidebar, sets how many seconds that

@@ -124,6 +124,8 @@ impl Rack {
             over = over.min(GHOST);
         }
         self.changes.since = 0.0;
+        // You may be setting one that has nothing to do with the patch.
+        let shared = self.shared_at(self.knob);
         let mut old = std::mem::take(&mut self.slots);
         let mut slots = to.slots;
         let glide = glides(&old, &slots);
@@ -153,6 +155,9 @@ impl Rack {
         self.slots = slots;
         self.sort();
         self.select(to.selected.min(self.slots.len().saturating_sub(1)), true);
+        if let Some(shared) = shared {
+            self.knob = self.own().len() + shared;
+        }
         self.patch = to.patch;
         self.saved = to.saved;
         self.changed = self.is_changed();

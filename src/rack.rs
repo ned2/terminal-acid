@@ -11,6 +11,7 @@ mod patches;
 mod sidebar;
 mod sweep;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
@@ -464,9 +465,14 @@ pub struct Rack {
     selected: usize,
     /// The selected slider of the selected component.
     knob: usize,
+    /// The slider that was last selected, for each component and trigger.
+    knobs_left: BTreeMap<String, usize>,
     menu: Menu,
-    /// The list of patches, as it was when it was opened.
+    /// The list of patches, as it was when it was opened, and what plays in each.
     entries: Vec<Entry>,
+    inside: Vec<String>,
+    /// The first one that there was space for. Drawing keeps this up to date.
+    top: Cell<usize>,
     /// `None` if there is nowhere to save.
     store: Option<Store>,
     /// The patch this began as, what is in its file, and whether the rack has
@@ -521,8 +527,11 @@ impl Rack {
             next_id: 0,
             selected: 0,
             knob: 0,
+            knobs_left: BTreeMap::new(),
             menu: Menu::Closed,
             entries: Vec::new(),
+            inside: Vec::new(),
+            top: Cell::new(0),
             store: None,
             patch: None,
             saved: None,
@@ -545,6 +554,13 @@ impl Rack {
 
     /// The names of all the components, in a good order for the stack.
     fn in_order(&self) -> Vec<String> {
+        let mut all: Vec<_> = self.components.iter().collect();
+        all.sort_by_key(|c| (!c.is_source, self.place(&c.name)));
+        all.iter().map(|c| c.name.clone()).collect()
+    }
+
+    /// Where a component goes among those of its kind.
+    fn place(&self, component: &str) -> (usize, usize) {
         // Backdrops and solid things go first, or they would hide the others.
         // Components of your own follow the sources or operators here.
         const ORDER: [&str; 10] = [
@@ -559,17 +575,10 @@ impl Rack {
             "equaliser",
             "shockwave",
         ];
-        let mut all: Vec<_> = self.components.iter().collect();
-        all.sort_by_key(|c| {
-            (
-                !c.is_source,
-                ORDER
-                    .iter()
-                    .position(|o| *o == c.name)
-                    .unwrap_or(ORDER.len()),
-            )
-        });
-        all.iter().map(|c| c.name.clone()).collect()
+        let first = ORDER.iter().position(|o| *o == component);
+        let listed = self.components.iter().position(|c| c.name == component);
+        let last = self.components.len();
+        (first.unwrap_or(ORDER.len()), listed.unwrap_or(last))
     }
 
     /// Every component there is, with a few switched on to start with.
@@ -843,12 +852,39 @@ impl Rack {
             self.selected = slot;
             return;
         }
-        if slot != self.selected || force {
-            self.knob = 0;
-            self.dragging = None;
-        }
+        let other = slot != self.selected || force;
         self.selected = slot;
+        if other {
+            self.back_to_knob();
+        }
         self.knob = self.knob.min(self.knobs().saturating_sub(1));
+    }
+
+    /// The name of the selected component or trigger.
+    fn here(&self) -> Option<&str> {
+        match self.trigger {
+            Some(t) => Some(self.triggers[t].name),
+            None => self.slots.get(self.selected).map(|s| s.component.as_str()),
+        }
+    }
+
+    /// Selects a slider, and remembers that for when you come back.
+    fn select_knob(&mut self, knob: usize) {
+        self.knob = knob;
+        if self.shared_at(knob).is_none()
+            && let Some(here) = self.here().map(str::to_owned)
+        {
+            self.knobs_left.insert(here, knob);
+        }
+    }
+
+    /// Selects the slider that was selected here the last time.
+    fn back_to_knob(&mut self) {
+        let left = self.here().and_then(|h| self.knobs_left.get(h)).copied();
+        // An edited shader may have fewer.
+        let last = self.own().len().saturating_sub(1);
+        self.knob = left.unwrap_or(0).min(last);
+        self.dragging = None;
     }
 
     /// Selects another component, if there is one that way.
@@ -863,24 +899,28 @@ impl Rack {
     fn select_trigger(&mut self, trigger: Option<usize>) {
         if trigger != self.trigger {
             self.trigger = trigger;
-            self.knob = 0;
-            self.dragging = None;
+            self.back_to_knob();
         }
     }
 
-    /// Selects the one after or before, through the sources, the operators and
-    /// then the triggers.
+    /// Selects the next component that plays, or the one before, through the
+    /// sources and then the operators.
     fn step(&mut self, forward: bool) {
-        let slots = [self.column(true), self.column(false)].concat();
-        let all: Vec<usize> = (0..slots.len() + self.triggers.len()).collect();
-        let here = match self.trigger {
-            Some(t) => Some(slots.len() + t),
-            None => slots.iter().position(|i| *i == self.selected),
+        let all = [self.column(true), self.column(false)].concat();
+        let here = all.iter().position(|i| *i == self.selected);
+        let here = here.filter(|_| self.trigger.is_none());
+        let plays = |i: &&usize| self.slots[**i].on;
+        // From a trigger, to the first or the last.
+        let next = if forward {
+            let (before, after) = all.split_at(here.map_or(0, |h| h + 1));
+            after.iter().chain(before).find(plays)
+        } else {
+            let (before, after) = all.split_at(here.unwrap_or(0));
+            before.iter().rev().chain(after.iter().rev()).find(plays)
         };
-        let next = along(&all, here.unwrap_or(0), forward).unwrap_or(0);
-        match next.checked_sub(slots.len()) {
-            Some(t) => self.select_trigger(Some(t)),
-            None => self.go_to(Some(slots[next])),
+        match next.copied() {
+            Some(next) => self.go_to(Some(next)),
+            None => self.message = "nothing is playing".into(),
         }
     }
 
@@ -939,24 +979,27 @@ impl Rack {
 
     fn remove_selected(&mut self) {
         self.remember();
-        if let Some(s) = self.slots.get_mut(self.selected) {
+        let (here, kind) = (self.selected, self.in_sources());
+        let row = self.column(kind).iter().position(|i| *i == here);
+        if let Some(s) = self.slots.get_mut(here) {
             s.leaving = true;
             s.on = false;
         }
-        // Move to the nearest one that is staying.
-        let here = self.selected;
-        let staying = (0..self.slots.len()).filter(|i| !self.slots[*i].leaving);
-        let kind = |i: usize| self.slots.get(i).map(|s| s.is_source);
-        let far = |i: &usize| (kind(*i) != kind(here), i.abs_diff(here), here > *i);
-        if let Some(next) = staying.min_by_key(far) {
-            self.select(next, false);
+        // Go on with the one that takes its place in the list.
+        let (column, other) = (self.column(kind), self.column(!kind));
+        let next = column.get(row.unwrap_or(0)).or(column.last());
+        if let Some(next) = next.or(other.first()) {
+            self.select(*next, false);
         }
     }
 
-    /// The slots in one column of the sidebar, from the top.
+    /// The slots in one column of the sidebar, from the top. Each component has
+    /// its own place there, whatever order the patch draws them in.
     fn column(&self, is_source: bool) -> Vec<usize> {
         let shown = |i: &usize| !self.slots[*i].leaving && self.slots[*i].is_source == is_source;
-        (0..self.slots.len()).filter(shown).collect()
+        let mut column: Vec<usize> = (0..self.slots.len()).filter(shown).collect();
+        column.sort_by_key(|i| self.place(&self.slots[*i].component));
+        column
     }
 
     /// Which column the keys act on.
@@ -970,14 +1013,31 @@ impl Rack {
         (0..self.components.len()).filter(same).collect()
     }
 
-    /// Moves the selected component up or down its section.
-    fn shift(&mut self, by: isize) {
-        let to = self.selected as isize + by;
-        let kind = |i: usize| self.slots.get(i).map(|s| s.is_source);
-        if to >= 0 && kind(to as usize).is_some() && kind(to as usize) == kind(self.selected) {
-            self.slots.swap(self.selected, to as usize);
-            self.selected = to as usize;
-        }
+    /// Has the selected component drawn before or after the next one of its kind
+    /// that plays. The list doesn't show that order, so it says what happened.
+    fn shift(&mut self, later: bool) {
+        let here = self.selected;
+        let Some(slot) = self.slots.get(here) else {
+            return;
+        };
+        let plays = |i: &usize| {
+            let s = &self.slots[*i];
+            s.on && s.is_source == slot.is_source
+        };
+        let to = if later {
+            (here + 1..self.slots.len()).find(plays)
+        } else {
+            (0..here).rev().find(plays)
+        };
+        let when = if later { "after" } else { "before" };
+        let Some(to) = to else {
+            self.message = format!("nothing to draw it {when}");
+            return;
+        };
+        self.message = format!("now drawn {when} {}", self.slots[to].title);
+        let slot = self.slots.remove(here);
+        self.slots.insert(to, slot);
+        self.selected = to;
     }
 
     /// How many sliders the selected one has, with the shared ones last.
@@ -1084,7 +1144,9 @@ impl Rack {
             }
         }
         let knobs = self.knobs();
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        // Some terminals keep one of them for themselves.
+        let either = KeyModifiers::SHIFT | KeyModifiers::ALT;
+        let shift = key.modifiers.intersects(either);
         let faster = if key.modifiers.contains(KeyModifiers::CONTROL) {
             5.0
         } else {
@@ -1103,7 +1165,10 @@ impl Rack {
                     sure: false,
                 };
             }
-            KeyCode::Char('l') => self.list_patches(0),
+            KeyCode::Char('l') => {
+                let playing = self.patch.clone().map(Entry::Saved);
+                self.list_from(playing.as_ref());
+            }
             KeyCode::Tab | KeyCode::BackTab => self.step(key.code == KeyCode::Tab),
             KeyCode::Up | KeyCode::Down if shift => self.step_in_column(key.code == KeyCode::Down),
             KeyCode::Left | KeyCode::Right if shift => {
@@ -1122,14 +1187,14 @@ impl Rack {
                     self.go_to(across(columns, self.selected));
                 }
             }
-            KeyCode::Up if knobs > 0 => self.knob = (self.knob + knobs - 1) % knobs,
-            KeyCode::Down if knobs > 0 => self.knob = (self.knob + 1) % knobs,
+            KeyCode::Up if knobs > 0 => self.select_knob((self.knob + knobs - 1) % knobs),
+            KeyCode::Down if knobs > 0 => self.select_knob((self.knob + 1) % knobs),
             KeyCode::Left => self.nudge(-faster),
             KeyCode::Right => self.nudge(faster),
             KeyCode::Char('x' | '[' | ']' | 'k') | KeyCode::Delete if self.needs_component() => {}
             KeyCode::Char('x') | KeyCode::Delete => self.remove_selected(),
-            KeyCode::Char('[') => self.shift(-1),
-            KeyCode::Char(']') => self.shift(1),
+            KeyCode::Char('[') => self.shift(false),
+            KeyCode::Char(']') => self.shift(true),
             KeyCode::Char(',') => self.deepen(-0.1),
             KeyCode::Char('.') => self.deepen(0.1),
             KeyCode::Char('c') => self.connect_selected(),
@@ -1201,26 +1266,28 @@ impl Rack {
             (KeyCode::Char('n' | 'x') | KeyCode::Delete, None) => {
                 self.message = "that one is built in".into()
             }
+            (KeyCode::Char('u'), _) => self.go_back(),
+            (KeyCode::Char('U'), _) => self.go_forward(),
             (KeyCode::Esc | KeyCode::Char('l'), _) => self.menu = Menu::Closed,
             _ => return false,
         }
         true
     }
 
-    /// Loads something from the list of patches.
+    /// Loads something from the list of patches, which stays open.
     fn choose(&mut self, at: usize) {
         let Some(entry) = self.entries.get(at).cloned() else {
             return;
         };
         match self.load_entry(&entry) {
-            Ok(()) => {
-                self.menu = Menu::Closed;
-                if self.message.is_empty() {
-                    self.message = format!("loaded {}", entry.title());
-                }
+            Ok(()) if self.message.is_empty() => {
+                self.message = format!("loaded {}", entry.title());
             }
+            Ok(()) => {}
             Err(e) => self.message = e,
         }
+        // There is another one before this now.
+        self.list_from(Some(&entry));
     }
 
     /// Typing a name, to save under or to rename a patch to.
@@ -1249,7 +1316,10 @@ impl Rack {
                 text.pop();
             }
             KeyCode::Esc => match renaming {
-                Some(_) => self.list_patches(0),
+                Some(name) => {
+                    let entry = Entry::Saved(name.clone());
+                    self.list_from(Some(&entry));
+                }
                 None => self.menu = Menu::Closed,
             },
             KeyCode::Enter => {
@@ -1278,15 +1348,7 @@ impl Rack {
                 return;
             }
             let result = self.rename(&from, name);
-            self.list_patches(0);
-            let at = self
-                .entries
-                .iter()
-                .position(|e| *e == Entry::Saved(name.to_owned()));
-            self.menu = Menu::Patches {
-                at: at.unwrap_or(0),
-                deleting: false,
-            };
+            self.list_from(Some(&Entry::Saved(name.to_owned())));
             self.message = result.err().unwrap_or_default();
         } else if exists && !self.is_yours(name) && !sure {
             self.message = "already exists: enter again to replace".into();
@@ -1404,13 +1466,15 @@ mod tests {
         };
         use KeyCode::{BackTab, Down, Left, Right, Tab, Up};
         let shift = KeyModifiers::SHIFT;
-        // Round the sources. The triggers come between the last and the first.
-        assert_eq!(go(shift, &[Up, Up, Down, Down, Left]), [0, 2, 2, 0, 0]);
-        assert_eq!(go(shift, &[Right, Right, Up, Up, Left]), [3, 3, 3, 4, 1]);
-        assert_eq!(go(shift, &[Down, Right]), [2, 4]); // the shorter column
-        assert_eq!(go(KeyModifiers::NONE, &[Tab; 7]), [4, 4, 4, 0, 1, 2, 3]);
-        assert_eq!(go(shift, &[BackTab]), [2]);
-        go(shift, &[Right]);
+        // The terrain is above the orb, whatever the patch says. The triggers come
+        // between the last and the first.
+        assert_eq!(go(shift, &[Up, Up, Down, Down, Left]), [2, 2, 2, 0, 0]);
+        let alt = KeyModifiers::ALT;
+        assert_eq!(go(alt, &[Right, Right, Down, Down, Left]), [4, 4, 4, 3, 2]);
+        assert_eq!(go(shift, &[Up, Up, Right]), [2, 1, 4]); // the shorter column
+        assert_eq!(go(KeyModifiers::NONE, &[Tab; 6]), [2, 0, 1, 3, 4, 2]);
+        assert_eq!(go(shift, &[BackTab, BackTab, Up]), [4, 3, 3]);
+        assert_eq!(go(shift, &[BackTab]), [4]); // from the triggers
         // The number keys do nothing here.
         let key = KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE);
         assert!(!r.play(key) && !r.key(key) && r.slots.iter().all(|s| s.on));
@@ -1420,6 +1484,91 @@ mod tests {
         assert!(!r.slots[r.selected].is_source && r.slots.len() == 6);
         press(&mut r, KeyCode::Char('x'));
         assert!(!r.slots[r.selected].is_source);
+    }
+
+    #[test]
+    fn components_keep_their_places() {
+        let mut r = Rack::new();
+        let names = |r: &Rack| {
+            let all = [r.column(true), r.column(false)].concat();
+            let names = all.iter().map(|i| r.slots[*i].component.clone());
+            names.collect::<Vec<_>>()
+        };
+        r.starter();
+        let before = names(&r);
+        for patch in [
+            "[orb] on\n[matrix] on\n[twist] on\n",
+            "[twist] on\n[cube] on\n",
+        ] {
+            r.apply(patch).unwrap();
+            assert_eq!(names(&r), before);
+        }
+        // They are still drawn in the order of the patch.
+        r.apply("[orb] on\n[cube] off\n[matrix] on\n").unwrap();
+        r.select(0, true);
+        press(&mut r, KeyCode::Char(']'));
+        assert_eq!(stack(&r)[..3], ["cube", "matrix", "orb"]);
+        assert!(r.message.contains("after Matrix") && r.selected == 2);
+        press(&mut r, KeyCode::Char(']'));
+        assert!(r.message.contains("nothing") && names(&r) == before);
+        press(&mut r, KeyCode::Char('['));
+        assert_eq!(stack(&r)[..3], ["cube", "orb", "matrix"]);
+        // Removing one goes on with the one that is then in its place.
+        press(&mut r, KeyCode::Char('x'));
+        let place = before.iter().position(|n| n == "orb").unwrap();
+        assert_eq!(r.slots[r.selected].component, before[place + 1]);
+    }
+
+    #[test]
+    fn tab_goes_to_what_plays() {
+        let mut r = Rack::new();
+        r.starter(); // the hexagons, the cube and the trails
+        let mut go = |code, times| -> Vec<String> {
+            let steps = (0..times).map(|_| {
+                press(&mut r, code);
+                r.slots[r.selected].component.clone()
+            });
+            steps.collect()
+        };
+        assert_eq!(go(KeyCode::Tab, 3), ["trails", "hexagons", "cube"]);
+        assert_eq!(go(KeyCode::BackTab, 2), ["hexagons", "trails"]);
+        r.slots.iter_mut().for_each(|s| s.on = false);
+        let before = r.selected;
+        press(&mut r, KeyCode::Tab);
+        assert!(r.selected == before && r.message.contains("nothing"));
+    }
+
+    #[test]
+    fn remembers_the_slider_of_each_component() {
+        let mut r = Rack::new();
+        r.fill("cube,orb,twist").unwrap();
+        let begin = |r: &mut Rack, c: &str| {
+            r.go_to(r.slots.iter().position(|s| s.component == c));
+            r.knob
+        };
+        begin(&mut r, "cube");
+        for _ in 0..3 {
+            press(&mut r, KeyCode::Down);
+        }
+        assert_eq!(begin(&mut r, "orb"), 0);
+        press(&mut r, KeyCode::Down);
+        r.select_trigger(Some(1));
+        assert_eq!(r.knob, 0);
+        press(&mut r, KeyCode::Down);
+        assert_eq!((begin(&mut r, "cube"), begin(&mut r, "orb")), (3, 1));
+        r.select_trigger(Some(1));
+        assert_eq!(r.knob, 1);
+        // Also in another patch, but there is no going back to the shared ones.
+        r.change_to_text("[cube] on\n", None).unwrap();
+        assert_eq!(begin(&mut r, "cube"), 3);
+        let shared = r.own().len() + 1;
+        r.select_knob(shared);
+        begin(&mut r, "twist");
+        assert_eq!(begin(&mut r, "cube"), 3);
+        // While you set a shared one, the patch can change.
+        r.select_knob(shared);
+        r.change_to_text("[orb] on\n", None).unwrap();
+        assert_eq!(r.shared_at(r.knob), Some(1));
     }
 
     #[test]

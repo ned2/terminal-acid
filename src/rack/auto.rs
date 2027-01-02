@@ -654,13 +654,10 @@ mod tests {
         assert!(r.triggers[HIT].knobs[1].param.value == 10.0);
         shift(&mut r, KeyCode::Up);
         assert_eq!((r.trigger, r.knob), (None, 0));
-        // All the way round.
-        let count = r.column(true).len() + r.column(false).len() + 3;
-        let start = r.selected;
-        for _ in 0..count {
-            press_tab(&mut r);
-        }
-        assert_eq!((r.trigger, r.selected), (None, start));
+        // From a trigger to what plays.
+        r.select_trigger(Some(HIT));
+        press_tab(&mut r);
+        assert!(r.trigger.is_none() && r.slots[r.selected].on);
         // With the controls closed, space is for components.
         r.trigger = Some(HIT);
         r.controls_closed();
