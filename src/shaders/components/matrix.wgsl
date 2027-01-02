@@ -104,8 +104,7 @@ fn rain(p: vec2f, size: f32, seed: f32, pulse: f32) -> vec2f {
 }
 
 fn part(p: vec2f) -> vec3f {
-    // `beat` fades at a known rate, which tells how long ago the beat was.
-    let ago = -log(max(u.beat, 0.0001)) / 5.0;
+    let ago = since_beat();
     let r = length(p);
     let d = r - ago * 2.6;
     let swell = exp(-d * d * 30.0) * exp(-ago * 2.2) * params.ripple;

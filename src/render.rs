@@ -25,6 +25,10 @@ pub struct Uniforms {
     pub beat: f32,
     pub scroll: f32,
     pub beats: f32,
+    pub clock: f32,
+    pub drop: f32,
+    pub drops: f32,
+    unused: f32,
 }
 
 impl Uniforms {
@@ -39,6 +43,10 @@ impl Uniforms {
             beat: l.beat,
             scroll,
             beats: l.beats,
+            clock: l.clock,
+            drop: l.drop,
+            drops: l.drops,
+            unused: 0.0,
         }
     }
 }

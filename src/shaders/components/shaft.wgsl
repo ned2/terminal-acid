@@ -53,9 +53,8 @@ fn part(p: vec2f) -> vec3f {
         light += under(vec2f(side, at.z + f32(i) * 0.2 * stretch) * scale) * 0.2;
     }
 
-    // `beat` fades at a known rate, which tells how long ago the beat was. Its light
-    // races away along the walls.
-    let ago = -log(max(u.beat, 0.0001)) / 5.0;
+    // The light of the beat races away along the walls.
+    let ago = since_beat();
     let front = far - ago * 22.0;
     light *= 1.0 + params.pulse * exp(-front * front * 0.35) * smoothstep(1.2, 0.6, ago);
     light *= exp(-far * params.fog) * (1.0 + 3.0 * params.fog);

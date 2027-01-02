@@ -41,6 +41,9 @@ const SHOWN: f32 = 0.3;
 /// Beats to go on for in a gap, and to fade over after that.
 const HOLD: f32 = 8.0;
 const FADE: f32 = 4.0;
+/// Beats after which the clock for the shaders starts again. Most whole numbers of
+/// beats up to 16 fit into it.
+const LAP: f64 = 960.0;
 /// Rises smaller than this are only the wavering of a held note.
 const FAINT: f32 = 0.15;
 
@@ -67,6 +70,8 @@ pub struct Tempo {
     shown: f64,
     /// What is still to be added to that, to be in time.
     owed: f32,
+    /// The same as `shown`, but it never jumps, and starts again after `LAP`.
+    clock: f64,
     /// Whether it is in time yet.
     locked: bool,
     sure: f32,
@@ -87,6 +92,7 @@ impl Tempo {
             count: 0.0,
             shown: 0.0,
             owed: 0.0,
+            clock: 0.0,
             locked: false,
             sure: 0.0,
             until_look: LOOK,
@@ -120,6 +126,12 @@ impl Tempo {
         self.swell(4.0)
     }
 
+    /// Beats so far, with the part of the one that is going on. It goes on at the
+    /// last tempo if there is no beat, and only ever a little faster or slower.
+    pub fn clock(&self) -> f32 {
+        self.clock as f32
+    }
+
     fn swell(&self, beats: f64) -> f32 {
         let part = (self.shown / beats).fract() as f32;
         let strength = ((self.sure() - SHOWN) / (1.0 - SHOWN)).max(0.0);
@@ -131,6 +143,16 @@ impl Tempo {
     /// chunks. `more` is how many steps of sound have not been counted yet.
     pub fn follow(&mut self, dt: f32, more: f32) {
         let on = dt / (self.period * STEP);
+        self.show(dt, on, more);
+        // A new beat may start anywhere, so this has to get there. How many bars it
+        // was doesn't matter.
+        let on = f64::from(on);
+        let gap = self.shown - self.clock - on;
+        let gap = gap - 4.0 * (gap / 4.0).round();
+        self.clock = (self.clock + on + gap.clamp(-0.8 * on, 2.0 * on)).rem_euclid(LAP);
+    }
+
+    fn show(&mut self, dt: f32, on: f32, more: f32) {
         self.shown += f64::from(on);
         let heard = self.count + f64::from(more / self.period);
         let error = (heard - self.shown) as f32;
@@ -719,6 +741,31 @@ mod tests {
             }
             let tempo = &a.beats.tempo;
             assert!((tempo.shown - tempo.count).abs() < 0.06 && tempo.beat().is_some());
+        }
+    }
+
+    /// Music that stops and starts again somewhere else must not make things jump.
+    #[test]
+    fn the_clock_never_jumps() {
+        let start = BUFFER as f32 / RATE as f32;
+        let mut sound = silence(start + 50.0);
+        groove(&mut sound, start + 2.3, 15.0, HOUSE, |_| 126.0);
+        groove(&mut sound, start + 31.1, 18.0, HOUSE, |_| 97.0);
+        let mut a = Analyser::new();
+        a.beats.tempo.clock = super::LAP - 20.0; // so that it starts again on the way
+        let fps = 60.0;
+        for frame in 1..(50.0 * fps) as usize {
+            let now = (frame as f32 / fps * RATE as f32) as usize;
+            let before = a.beats.tempo.clock;
+            a.listen(&sound[now..now + BUFFER], RATE as f32 / fps, 1.0 / fps);
+            let tempo = &a.beats.tempo;
+            let went = (tempo.clock - before).rem_euclid(super::LAP) as f32;
+            assert!(went > 0.0 && went < 3.5 / fps * 3.0, "{frame}: {went}");
+            // In time with the pulse, some time after the music starts.
+            if (12.0..16.0).contains(&(frame as f32 / fps)) || frame as f32 / fps > 42.0 {
+                let apart = (tempo.clock - tempo.shown).rem_euclid(4.0);
+                assert!(apart.min(4.0 - apart) < 0.001, "{frame}: {apart}");
+            }
         }
     }
 }

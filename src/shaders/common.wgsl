@@ -42,6 +42,11 @@ struct Uniforms {
     beat: f32,   // 1 on a beat, then decays
     scroll: f32, // 0 to 1: how far the spectrum history is to its next row
     beats: f32,  // how many beats so far
+    // Beats by the tempo, going on smoothly, also in between and when there are none.
+    // It starts again after 960, so count in parts of that.
+    clock: f32,
+    drop: f32,   // 1 when the music drops, then decays slowly
+    drops: f32,  // how many drops so far
 };
 
 struct Me {
@@ -102,6 +107,17 @@ fn under(p: vec2f) -> vec3f {
 // This component's last frame at a point.
 fn before(p: vec2f) -> vec3f {
     return textureSampleLevel(previous, smp, p / aspect() * 0.5 + 0.5, 0.0).rgb;
+}
+
+// Seconds since the last beat, up to about 1.8. `beat` fades at a known rate, which
+// tells how long ago it was.
+fn since_beat() -> f32 {
+    return -log(max(u.beat, 0.0001)) / 5.0;
+}
+
+// The same for the last drop, up to about 7.7.
+fn since_drop() -> f32 {
+    return -log(max(u.drop, 0.0001)) / 1.2;
 }
 
 // How lit a line is at distance `d` from its middle; never thinner than a pixel.

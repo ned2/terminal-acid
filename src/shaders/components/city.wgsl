@@ -139,9 +139,8 @@ fn part(p: vec2f) -> vec3f {
 
     let at = eye + ray * far;
     let pixel = far * 2.0 / (u.resolution.y * FOCAL);
-    // `beat` fades at a known rate, which tells how long ago the beat was. Its light
-    // races away down the street.
-    let ago = -log(max(u.beat, 0.0001)) / 5.0;
+    // The light of the beat races away down the street.
+    let ago = since_beat();
     let front = at.z - eye.z - ago * 24.0;
     let beat = 1.0 + params.pulse * 2.0 * exp(-front * front * 0.25) * smoothstep(1.2, 0.6, ago);
 

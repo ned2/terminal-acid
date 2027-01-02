@@ -13,8 +13,7 @@ struct Params {
 
 fn part(p: vec2f) -> vec3f {
     let q = p - vec2f(params.x, -params.y);
-    // `beat` fades at a known rate, which tells how long ago the beat was.
-    let ago = -log(max(u.beat, 0.0001)) / 5.0;
+    let ago = since_beat();
     let strength = exp(-ago / params.linger) * (1.0 - smoothstep(1.3, 1.8, ago));
     let r = length(q);
     let edge = ago * params.pace + params.rough * 0.25 * ring_wave(turn_of(q));

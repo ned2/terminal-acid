@@ -218,6 +218,10 @@ pub struct Levels {
     pub pulse: f32,
     /// The same, but over four beats. Nobody knows which of them is the first.
     pub bar: f32,
+    /// Beats by the tempo, going on smoothly. See `Tempo::clock`.
+    pub clock: f32,
+    /// Drops so far.
+    pub drops: f32,
     /// Whether a drop may be coming, as the bass has gone.
     pub primed: bool,
 }
@@ -232,6 +236,7 @@ pub struct Analyser {
     count: f32,
     hit: f32,
     drop: f32,
+    drops: f32,
     pub beats: BeatDetector,
     /// User sensitivity; 1.0 is neutral.
     pub gain: f32,
@@ -263,6 +268,7 @@ impl Analyser {
             count: 0.0,
             hit: 0.0,
             drop: 0.0,
+            drops: 0.0,
             beats: BeatDetector::new(),
             gain: 1.0,
             wave: [0.0; WAVE_POINTS],
@@ -338,6 +344,7 @@ impl Analyser {
         self.drop *= (-dt * 1.2).exp();
         if hits.dropped {
             self.drop = 1.0;
+            self.drops += 1.0;
         }
         let [bass, mid, treble] = self.smooth;
         Levels {
@@ -353,6 +360,8 @@ impl Analyser {
             bpm: self.beats.tempo.bpm(),
             pulse: self.beats.tempo.pulse(),
             bar: self.beats.tempo.bar(),
+            clock: self.beats.tempo.clock(),
+            drops: self.drops,
             primed: hits.primed,
         }
     }

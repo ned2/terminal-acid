@@ -46,8 +46,7 @@ fn part(p: vec2f) -> vec3f {
     let count = i32(params.count + 0.5);
     let pixel = 2.0 / u.resolution.y;
     let beat = i32(u.beats);
-    // `beat` fades at a known rate, which tells how long ago the beat was.
-    let ago = -log(max(u.beat, 0.0001)) / 5.0;
+    let ago = since_beat();
     let melted = smoothstep(0.0, 0.35, ago);
 
     var color = under(p);
