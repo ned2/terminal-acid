@@ -81,8 +81,9 @@ const FADE_TIME: usize = 1;
 const AUTO: usize = 2;
 /// Seconds for a single component to come in or go out.
 const FADE: f32 = 0.35;
-/// Seconds for the slow wave to go up and down.
+/// Seconds for the wave to go up and down, and for the slow one.
 const WAVE_PERIOD: f32 = 8.0;
+const SLOW_PERIOD: f32 = 30.0;
 /// Every component has this slider first; the rest come from its shader.
 const AMOUNT: &str = "amount: f32, // slider: Amount, 0 to 1, step 0.05, default 1";
 /// These are the same whatever is playing.
@@ -102,32 +103,70 @@ fn join(component: &str, common: &str) -> String {
     format!("{}\n{common}", component.trim_end())
 }
 
+/// Where a signal comes from. A slider can follow one of each.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    /// Steady time. It goes on whatever there is to hear, or by the tempo.
+    Clock,
+    /// What is heard right now.
+    Heard,
+}
+
+impl Kind {
+    const ALL: [Self; 2] = [Self::Clock, Self::Heard];
+
+    fn other(self) -> Self {
+        match self {
+            Self::Clock => Self::Heard,
+            Self::Heard => Self::Clock,
+        }
+    }
+
+    /// Everything of this kind, in the order that its key goes through them.
+    fn signals(self) -> &'static [Signal] {
+        let (clocks, heard) = Signal::ALL.split_at(CLOCKS);
+        match self {
+            Self::Clock => clocks,
+            Self::Heard => heard,
+        }
+    }
+}
+
 /// A number from 0 to 1 that changes over time.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Signal {
+    // The clocks, the fastest first.
+    Pulse,
+    Bar,
+    Wave,
+    Slow,
+    // What is heard.
     Bass,
     Mid,
     Treble,
     Beat,
-    Pulse,
     Hit,
     Drop,
-    Wave,
 }
 
+/// How many of them are clocks.
+const CLOCKS: usize = 4;
+
 impl Signal {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
+        Self::Pulse,
+        Self::Bar,
+        Self::Wave,
+        Self::Slow,
         Self::Bass,
         Self::Mid,
         Self::Treble,
         Self::Beat,
-        Self::Pulse,
         Self::Hit,
         Self::Drop,
-        Self::Wave,
     ];
     /// The ones that keep a picture moving, for making patches up. Drops are
-    /// too rare for that, and the pulse needs longer than a try-out takes.
+    /// too rare for that, and the other clocks need longer than a try-out takes.
     const LIVELY: [Self; 6] = [
         Self::Bass,
         Self::Mid,
@@ -137,9 +176,17 @@ impl Signal {
         Self::Wave,
     ];
 
+    fn kind(self) -> Kind {
+        if (self as usize) < CLOCKS {
+            Kind::Clock
+        } else {
+            Kind::Heard
+        }
+    }
+
     fn name(self) -> &'static str {
         [
-            "bass", "mid", "treble", "beat", "pulse", "hit", "drop", "wave",
+            "pulse", "bar", "wave", "slow", "bass", "mid", "treble", "beat", "hit", "drop",
         ][self as usize]
     }
 
@@ -148,36 +195,51 @@ impl Signal {
     }
 
     fn value(self, l: &Levels, time: f32) -> f32 {
+        let wave = |period: f32| 0.5 - 0.5 * (time * std::f32::consts::TAU / period).cos();
         // Levels average 1, so an ordinary moment is about a half.
         match self {
+            Self::Pulse => l.pulse,
+            Self::Bar => l.bar,
+            Self::Wave => wave(WAVE_PERIOD),
+            Self::Slow => wave(SLOW_PERIOD),
             Self::Bass => (l.bass / 2.0).min(1.0),
             Self::Mid => (l.mid / 2.0).min(1.0),
             Self::Treble => (l.treble / 2.0).min(1.0),
             Self::Beat => l.beat,
-            Self::Pulse => l.pulse,
             Self::Hit => l.hit,
             Self::Drop => l.drop,
-            Self::Wave => 0.5 - 0.5 * (time * std::f32::consts::TAU / WAVE_PERIOD).cos(),
         }
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Link {
     signal: Signal,
     /// How far the signal moves the slider: 1 is its whole range, upwards.
     depth: f32,
-    /// Where the slider was, and where it was put to leave room to move.
-    moved: (f32, f32),
 }
 
-/// A slider that can follow a signal.
+/// How strongly a slider follows something at first...
+const DEPTH: f32 = 0.5;
+/// ...and if it follows something else already. Both together would often push it
+/// past its end.
+const SECOND_DEPTH: f32 = 0.2;
+
+/// A slider that can follow a clock and something heard, both at once.
 #[derive(Clone)]
 struct Knob {
     param: Param,
-    link: Option<Link>,
+    /// One for each `Kind`, in that order.
+    links: [Option<Link>; 2],
+    /// How strong they were when they were last there, for when they come back.
+    depths: [Option<f32>; 2],
+    /// Where the slider was before the first of them, and where it was put to
+    /// leave room to move.
+    moved: Option<(f32, f32)>,
     /// The value in use on this frame.
     live: f32,
+    /// What it would be if it only followed the clock.
+    clocked: f32,
     /// Set to the old value when a new one should be reached smoothly.
     glide_from: Option<f32>,
     /// How far there still is to glide, and how fast.
@@ -189,81 +251,121 @@ impl Knob {
     fn new(param: Param) -> Self {
         let mut knob = Self {
             live: param.value,
+            clocked: param.value,
             param,
-            link: None,
+            links: [None; 2],
+            depths: [None; 2],
+            moved: None,
             glide_from: None,
             behind: 0.0,
             rate: 0.0,
         };
-        knob.link = knob.first_link();
+        knob.reset();
         knob
     }
 
+    /// Puts it back as it came, with the connection it comes with, if any.
     fn reset(&mut self) {
-        self.link = self.first_link();
+        self.links = [None; 2];
+        self.depths = [None; 2];
+        self.moved = None;
         self.param.value = self.param.default;
-    }
-
-    /// The connection it comes with, if any.
-    fn first_link(&self) -> Option<Link> {
-        let (signal, depth) = self.param.follows.as_ref()?;
-        let value = self.param.default;
-        Some(Link {
-            signal: Signal::named(signal)?,
-            depth: *depth,
-            moved: (value, value),
-        })
+        if let Some((signal, depth)) = &self.param.follows
+            && let Some(signal) = Signal::named(signal)
+        {
+            let depth = *depth;
+            self.links[signal.kind() as usize] = Some(Link { signal, depth });
+        }
     }
 
     fn update(&mut self, levels: &Levels, time: f32, dt: f32) {
         let p = &self.param;
         let push = self
-            .link
-            .as_ref()
-            .map_or(0.0, |l| l.depth * l.signal.value(levels, time));
-        let target = (p.value + push * (p.max - p.min)).clamp(p.min, p.max);
+            .links
+            .map(|l| l.map_or(0.0, |l| l.depth * l.signal.value(levels, time)));
+        let at = |push: f32| (p.value + push * (p.max - p.min)).clamp(p.min, p.max);
+        let target = at(push[0] + push[1]);
         if let Some(from) = self.glide_from.take() {
             self.behind = from - target;
         }
-        self.live = (target + self.behind).clamp(p.min, p.max);
-        self.behind *= (-dt * self.rate).exp();
-        if p.step >= 1.0 {
-            self.live = self.live.round(); // half a slice makes no sense
-        }
-    }
-
-    /// Connects to a signal, starting halfway up the slider's range at most, so
-    /// that there is room to move. `None` disconnects.
-    fn connect(&mut self, signal: Option<Signal>) {
-        match (&mut self.link, signal) {
-            (Some(link), Some(signal)) => link.signal = signal,
-            (None, Some(signal)) => {
-                let from = self.param.value;
-                let depth = 0.5;
-                self.param
-                    .set(from.min(self.param.max - depth * (self.param.max - self.param.min)));
-                self.link = Some(Link {
-                    signal,
-                    depth,
-                    moved: (from, self.param.value),
-                });
-            }
-            (_, None) => {
-                if let Some(link) = self.link.take()
-                    && self.param.value == link.moved.1
-                {
-                    self.param.value = link.moved.0;
-                }
-            }
-        }
-    }
-
-    fn connect_next(&mut self) {
-        let next = match &self.link {
-            None => Some(Signal::ALL[0]),
-            Some(l) => Signal::ALL.get(l.signal as usize + 1).copied(),
+        let shown = |target: f32| {
+            let value = (target + self.behind).clamp(p.min, p.max);
+            // Half a slice makes no sense.
+            if p.step >= 1.0 { value.round() } else { value }
         };
-        self.connect(next);
+        self.live = shown(target);
+        self.clocked = shown(at(push[0]));
+        self.behind *= (-dt * self.rate).exp();
+    }
+
+    fn link(&self, kind: Kind) -> Option<Link> {
+        self.links[kind as usize]
+    }
+
+    /// Connects to a signal instead of any other of its kind. The first connection
+    /// puts the slider halfway up its range at most, so that there is room to move.
+    fn connect(&mut self, signal: Signal) {
+        let kind = signal.kind();
+        let alone = self.link(kind.other()).is_none();
+        let depth = match self.link(kind) {
+            Some(l) => l.depth,
+            None => {
+                if alone {
+                    let (from, p) = (self.param.value, &mut self.param);
+                    p.set(from.min(p.max - DEPTH * (p.max - p.min)));
+                    self.moved = Some((from, p.value));
+                }
+                let usual = if alone { DEPTH } else { SECOND_DEPTH };
+                self.depths[kind as usize].unwrap_or(usual)
+            }
+        };
+        self.links[kind as usize] = Some(Link { signal, depth });
+    }
+
+    /// Without any connection left, the slider goes back to where it was, unless
+    /// it has been moved since.
+    fn disconnect(&mut self, kind: Kind) {
+        let Some(link) = self.links[kind as usize].take() else {
+            return;
+        };
+        // If nobody has chosen this, it can start as it likes next time.
+        if link.depth != DEPTH {
+            self.depths[kind as usize] = Some(link.depth);
+        }
+        if self.links == [None; 2]
+            && let Some((from, to)) = self.moved.take()
+            && self.param.value == to
+        {
+            self.param.value = from;
+        }
+    }
+
+    /// The next one of its kind, or nothing after the last.
+    fn connect_next(&mut self, kind: Kind) {
+        let all = kind.signals();
+        let next = match self.link(kind) {
+            None => all.first(),
+            Some(l) => all.iter().skip_while(|s| **s != l.signal).nth(1),
+        };
+        match next {
+            Some(signal) => self.connect(*signal),
+            None => self.disconnect(kind),
+        }
+    }
+
+    fn deepen(&mut self, kind: Kind, by: f32) {
+        if let Some(link) = &mut self.links[kind as usize] {
+            link.depth = ((link.depth + by) * 10.0).round().clamp(-10.0, 10.0) / 10.0;
+            self.depths[kind as usize] = Some(link.depth);
+        }
+    }
+
+    /// What a key for this kind is about: if the slider only follows something of
+    /// the other kind, then that.
+    fn meant(&self, kind: Kind) -> Option<Kind> {
+        [kind, kind.other()]
+            .into_iter()
+            .find(|k| self.link(*k).is_some())
     }
 }
 
@@ -364,7 +466,9 @@ impl Slot {
                 if before.param.changed() {
                     knob.param.set(before.param.value);
                 }
-                knob.link = before.link;
+                knob.links = before.links;
+                knob.depths = before.depths;
+                knob.moved = before.moved;
             }
             self.knobs.push(knob);
         }
@@ -506,6 +610,8 @@ pub struct Rack {
     gallery: Option<Gallery>,
     dragging: Option<usize>,
     message: String,
+    /// What you are choosing from for a slider, until you do something else.
+    picking: Option<Kind>,
     checked: Option<Instant>,
 }
 
@@ -560,6 +666,7 @@ impl Rack {
             gallery: None,
             dragging: None,
             message: String::new(),
+            picking: None,
             checked: None,
         }
     }
@@ -599,15 +706,10 @@ impl Rack {
             self.push(name);
         }
         for slot in &mut self.slots {
-            let link = match slot.component.as_str() {
-                "hexagons" => Some(("bulge", Signal::Wave, 0.5)),
-                _ => None,
-            };
-            if let Some((name, signal, depth)) = link
-                && let Some(knob) = slot.knobs.iter_mut().find(|k| k.param.name == name)
+            if slot.component == "hexagons"
+                && let Some(knob) = slot.knobs.iter_mut().find(|k| k.param.name == "bulge")
             {
-                knob.connect(Some(signal));
-                knob.link.as_mut().unwrap().depth = depth;
+                knob.connect(Signal::Wave);
             }
             slot.on = ["hexagons", "cube", "trails"].contains(&slot.component.as_str());
         }
@@ -1078,32 +1180,35 @@ impl Rack {
         i.checked_sub(self.knobs() - self.shared.len())
     }
 
-    fn connect_selected(&mut self) {
+    fn connect_selected(&mut self, kind: Kind) {
         if !self.can_follow() {
-            self.message = "this one can't follow the music".into();
+            self.message = "this one can't follow anything".into();
         } else {
-            self.knob_at_mut(self.knob).connect_next();
+            self.knob_at_mut(self.knob).connect_next(kind);
+            self.picking = Some(kind);
         }
     }
 
-    fn disconnect_selected(&mut self) {
+    fn disconnect_selected(&mut self, kind: Kind) {
         let knob = self.knob_at_mut(self.knob);
         let label = knob.param.label.clone();
-        let followed = knob.link.as_ref().map(|l| l.signal.name());
-        knob.connect(None);
-        self.message = match followed {
-            Some(signal) => format!("{label} no longer follows {signal}"),
+        let link = knob.meant(kind).and_then(|k| knob.link(k));
+        self.message = match link {
+            Some(l) => {
+                knob.disconnect(l.signal.kind());
+                format!("{label} no longer follows {}", l.signal.name())
+            }
             None => format!("{label} follows nothing"),
         };
     }
 
-    fn deepen(&mut self, by: f32) {
-        if !self.can_follow() {
-            self.message = "this one can't follow the music".into();
-        } else if let Some(link) = &mut self.knob_at_mut(self.knob).link {
-            link.depth = ((link.depth + by) * 10.0).round().clamp(-10.0, 10.0) / 10.0;
-        } else {
-            self.message = "press c to connect it first".into();
+    fn deepen(&mut self, kind: Kind, by: f32) {
+        let can = self.can_follow();
+        let knob = self.knob_at_mut(self.knob);
+        match knob.meant(kind) {
+            _ if !can => self.message = "this one can't follow anything".into(),
+            Some(kind) => knob.deepen(kind, by),
+            None => self.message = "press c or v to connect it first".into(),
         }
     }
 
@@ -1130,6 +1235,7 @@ impl Rack {
 
     /// The keys for playing, which work with the sidebar open or closed.
     pub fn play(&mut self, key: KeyEvent) -> bool {
+        self.picking = None;
         if !self.choosing() {
             self.message.clear();
         }
@@ -1220,10 +1326,14 @@ impl Rack {
             KeyCode::Delete => self.remove_selected(),
             KeyCode::Char('[') => self.shift(false),
             KeyCode::Char(']') => self.shift(true),
-            KeyCode::Char(',') => self.deepen(-0.1),
-            KeyCode::Char('.') => self.deepen(0.1),
-            KeyCode::Char('c') => self.connect_selected(),
-            KeyCode::Char('C') => self.disconnect_selected(),
+            KeyCode::Char('<') => self.deepen(Kind::Clock, -0.1),
+            KeyCode::Char('>') => self.deepen(Kind::Clock, 0.1),
+            KeyCode::Char(',') => self.deepen(Kind::Heard, -0.1),
+            KeyCode::Char('.') => self.deepen(Kind::Heard, 0.1),
+            KeyCode::Char('c') => self.connect_selected(Kind::Clock),
+            KeyCode::Char('v') => self.connect_selected(Kind::Heard),
+            KeyCode::Char('C') => self.disconnect_selected(Kind::Clock),
+            KeyCode::Char('V') => self.disconnect_selected(Kind::Heard),
             KeyCode::Char('k') => self.lock(self.selected),
             KeyCode::Char('0') | KeyCode::Backspace => self.reset(),
             KeyCode::Char('r') => self.reset_all(),
@@ -1415,10 +1525,7 @@ impl Rack {
         };
         let mut fresh = slot.knobs.clone();
         fresh.iter_mut().for_each(Knob::reset);
-        let same = |(a, b): (&Knob, &Knob)| {
-            let link = |k: &Knob| k.link.as_ref().map(|l| (l.signal, l.depth));
-            a.param.value == b.param.value && link(a) == link(b)
-        };
+        let same = |(a, b): (&Knob, &Knob)| a.param.value == b.param.value && a.links == b.links;
         let title = slot.title.clone();
         if slot.knobs.iter().zip(&fresh).all(same) {
             self.message = format!("{title} is as it came");
@@ -1677,7 +1784,7 @@ mod tests {
         let mut r = Rack::new();
         r.fill("cube").unwrap();
         for _ in 0..4 {
-            press(&mut r, KeyCode::Char('c')); // bass, mid, treble, beat
+            press(&mut r, KeyCode::Char('v')); // bass, mid, treble, beat
         }
         settle(&mut r);
         // The amount was at the top, so it makes room to rise.
@@ -1688,11 +1795,11 @@ mod tests {
         assert_eq!((amount(&mut r, 0.0), amount(&mut r, 1.0)), (0.5, 1.0));
         press(&mut r, KeyCode::Char(','));
         assert!((amount(&mut r, 1.0) - 0.9).abs() < 1e-5);
-        for _ in 0..5 {
-            press(&mut r, KeyCode::Char('c')); // pulse, hit, drop, wave, nothing
+        for _ in 0..3 {
+            press(&mut r, KeyCode::Char('v')); // hit, drop, nothing
         }
         assert_eq!(
-            (amount(&mut r, 1.0), r.slots[0].knobs[0].link.is_none()),
+            (amount(&mut r, 1.0), r.slots[0].knobs[0].links == [None; 2]),
             (1.0, true)
         );
     }
@@ -1703,24 +1810,112 @@ mod tests {
         r.fill("cube").unwrap();
         let amount = |r: &Rack| r.slots[0].knobs[0].param.value;
         let before = amount(&r);
-        press(&mut r, KeyCode::Char('c'));
-        press(&mut r, KeyCode::Char('c'));
+        press(&mut r, KeyCode::Char('v'));
+        press(&mut r, KeyCode::Char('v'));
         assert!(amount(&r) < before);
-        press(&mut r, KeyCode::Char('C'));
+        press(&mut r, KeyCode::Char('V'));
         assert!(
             r.message.ends_with("no longer follows mid"),
             "{}",
             r.message
         );
-        assert!(r.slots[0].knobs[0].link.is_none() && amount(&r) == before);
-        press(&mut r, KeyCode::Char('C'));
+        assert!(r.slots[0].knobs[0].links == [None; 2] && amount(&r) == before);
+        press(&mut r, KeyCode::Char('V'));
         assert!(r.message.ends_with("follows nothing") && amount(&r) == before);
         // What you have set since stays.
-        press(&mut r, KeyCode::Char('c'));
+        press(&mut r, KeyCode::Char('v'));
         press(&mut r, KeyCode::Left);
         let set = amount(&r);
-        press(&mut r, KeyCode::Char('C'));
+        press(&mut r, KeyCode::Char('V'));
         assert_eq!(amount(&r), set);
+    }
+
+    /// The cube with its amount selected, which comes without a connection.
+    fn bare() -> Rack {
+        let mut r = Rack::new();
+        r.fill("cube").unwrap();
+        r
+    }
+
+    fn keys(r: &mut Rack, keys: &str) {
+        keys.chars().for_each(|c| press(r, KeyCode::Char(c)));
+    }
+
+    /// What the amount follows, and where it is set.
+    fn follows(r: &Rack) -> String {
+        let k = &r.slots[0].knobs[0];
+        let links = k.links.iter().flatten();
+        let links = links.map(|l| format!(" {} {:+.1}", l.signal.name(), l.depth));
+        format!("{:.1}{}", k.param.value, links.collect::<String>())
+    }
+
+    #[test]
+    fn every_signal_is_in_its_place() {
+        for (i, s) in Signal::ALL.into_iter().enumerate() {
+            assert!(s as usize == i && Signal::named(s.name()) == Some(s));
+            assert!(s.kind().signals().contains(&s));
+        }
+        let waves = |t| [Signal::Wave, Signal::Slow].map(|s| s.value(&Levels::default(), t));
+        assert_eq!(waves(0.0), [0.0, 0.0]);
+        assert!(waves(4.0)[0] > 0.999 && waves(15.0)[1] > 0.999);
+    }
+
+    #[test]
+    fn a_slider_follows_a_clock_and_a_signal_at_once() {
+        let mut r = bare();
+        keys(&mut r, "cv");
+        // Only the first makes room, and the second starts gently.
+        assert_eq!(follows(&r), "0.5 pulse +0.5 bass +0.2");
+        settle(&mut r);
+        let now = Levels {
+            pulse: 0.5,
+            bass: 1.0,
+            ..Levels::default()
+        };
+        r.update(&now, 0.0, 0.0);
+        let k = &r.slots[0].knobs[0];
+        assert!((k.clocked - 0.75).abs() < 1e-5 && (k.live - 0.85).abs() < 1e-5);
+        // It never goes past the end.
+        r.update(&Levels { pulse: 1.0, ..now }, 0.0, 0.0);
+        assert_eq!(r.slots[0].knobs[0].live, 1.0);
+        keys(&mut r, "<<..");
+        assert_eq!(follows(&r), "0.5 pulse +0.3 bass +0.4");
+        // It only goes back to where it was when the last one goes.
+        keys(&mut r, "C");
+        assert_eq!(follows(&r), "0.5 bass +0.4");
+        keys(&mut r, "V");
+        assert_eq!(follows(&r), "1.0");
+    }
+
+    #[test]
+    fn the_keys_for_either_work_on_the_only_one() {
+        let mut r = bare();
+        keys(&mut r, "c.<<");
+        assert_eq!(follows(&r), "0.5 pulse +0.4");
+        keys(&mut r, "V");
+        assert_eq!(follows(&r), "1.0");
+        keys(&mut r, "v>");
+        assert_eq!(follows(&r), "0.5 bass +0.6");
+        keys(&mut r, "c");
+        keys(&mut r, "CC"); // the clock first, and then the other
+        assert_eq!(follows(&r), "1.0");
+        keys(&mut r, ".");
+        assert!(r.message.contains("press c or v"));
+    }
+
+    #[test]
+    fn amounts_come_back_after_nothing() {
+        let mut r = bare();
+        keys(&mut r, "v,,vvvvvv");
+        assert_eq!(follows(&r), "1.0");
+        keys(&mut r, "v");
+        assert_eq!(follows(&r), "0.5 bass +0.3");
+        // One that nobody has chosen doesn't, or both would be strong.
+        let mut r = bare();
+        keys(&mut r, "cCvc");
+        assert_eq!(follows(&r), "0.5 pulse +0.2 bass +0.5");
+        keys(&mut r, "0v");
+        assert_eq!(follows(&r), "0.5 bass +0.5");
     }
 
     #[test]
@@ -1741,8 +1936,8 @@ mod tests {
             r.slots[0].knobs[1].live
         };
         assert!((tear(&mut r) - 0.65).abs() < 1e-5);
-        for _ in 0..5 {
-            press(&mut r, KeyCode::Char('c')); // pulse, hit, drop, wave, nothing
+        for _ in 0..3 {
+            press(&mut r, KeyCode::Char('v')); // hit, drop, nothing
         }
         assert!((tear(&mut r) - 0.05).abs() < 1e-5);
         // Loading keeps it disconnected, and a reset connects it again.
@@ -1750,7 +1945,7 @@ mod tests {
         r.apply(&text).unwrap();
         r.slots.retain(|s| s.component == "glitch" && !s.leaving);
         r.select(0, true);
-        assert!(r.slots[0].knobs[1].link.is_none());
+        assert!(r.slots[0].knobs[1].links == [None; 2]);
         r.knob = 1;
         press(&mut r, KeyCode::Char('0'));
         assert!((tear(&mut r) - 0.65).abs() < 1e-5);
@@ -1772,7 +1967,7 @@ mod tests {
             }
             assert!((r.beat_threshold() - before.0 - 0.02).abs() < 1e-5);
             assert_eq!(r.patch_fade(), before.1 + 0.25);
-            assert!(r.shared.iter().all(|k| k.link.is_none()));
+            assert!(r.shared.iter().all(|k| k.links == [None; 2]));
         }
         press(&mut r, KeyCode::Char('0'));
         assert_eq!(r.beat_threshold(), 0.12);
@@ -1786,7 +1981,7 @@ mod tests {
         r.compile(&mut Renderer::new(16, 16).unwrap());
         r.fill("kaleidoscope").unwrap();
         press(&mut r, KeyCode::Down);
-        press(&mut r, KeyCode::Char('c'));
+        press(&mut r, KeyCode::Char('v'));
         r.update(
             &Levels {
                 bass: 0.7,

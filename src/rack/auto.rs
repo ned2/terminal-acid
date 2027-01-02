@@ -663,7 +663,7 @@ mod tests {
         r.key(KeyEvent::from(KeyCode::Delete));
         press(&mut r, ']');
         press(&mut r, ' ');
-        assert!(!r.triggers[HIT].on && r.triggers[HIT].knobs[1].link.is_none());
+        assert!(!r.triggers[HIT].on && r.triggers[HIT].knobs[1].links == [None; 2]);
         assert_eq!(r.to_text(), patch);
         // A new patch leaves them alone, and selected.
         press(&mut r, 'g');

@@ -3,17 +3,21 @@
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 use super::auto::{DOES, MODES};
-use super::{AUTO, Entry, Knob, Menu, Rack, THRESHOLD};
+use super::{AUTO, Entry, Kind, Knob, Menu, Rack, THRESHOLD};
 
-pub const WIDTH: u16 = 42;
+pub const WIDTH: u16 = 48;
 
-// Columns: " > label        ━━━●────────  0.50 treble "
+// Columns: " > label        ━━━●────────  0.50 pulse treble "
 const LABEL: usize = 13;
 const TRACK_START: usize = 3 + LABEL;
 const TRACK: usize = 12;
 const TAG_START: usize = TRACK_START + TRACK + 7;
-const TAG: usize = 6;
-/// The shared sliders have longer names, but no signal to show.
+/// The clock that a slider follows, and after it what it hears.
+const CLOCK: usize = 5;
+const HEARD: usize = 6;
+const HEARD_START: usize = TAG_START + CLOCK + 1;
+const TAGS: usize = CLOCK + 1 + HEARD;
+/// The shared sliders have longer names, but follow nothing.
 const WIDER: usize = 2;
 /// Sources are on the left, operators on the right.
 const HALF: usize = WIDTH as usize / 2;
@@ -35,6 +39,8 @@ const NAME_HELP: [&str; 1] = [" enter when done   esc cancel"];
 /// Which arrows do what, beside the names of what they do it to.
 const SELECT: &str = "shift ↑↓←→";
 const SET: &str = "↑↓ ←→";
+/// Where that goes beside the name of a component: above the sliders.
+const SET_START: usize = TRACK_START + 3;
 /// This many of a list go before the help.
 const ENOUGH: usize = 6;
 /// How wide most names of patches are.
@@ -43,6 +49,21 @@ const NAME: usize = 12;
 const BASE: &str = "\x1b[0;48;5;235;38;5;250m";
 const BRIGHT: &str = "\x1b[1;38;5;231m";
 const DIM: &str = "\x1b[38;5;244m";
+const PLAIN: &str = "\x1b[38;5;253m";
+const TEAL: &str = "\x1b[38;5;80m";
+/// Clocks are violet and what is heard is orange, wherever they show. Nothing else
+/// on a slider has these colours. They are far apart for the colour-blind too.
+const VIOLET: &str = "\x1b[38;5;141m";
+const ORANGE: &str = "\x1b[38;5;215m";
+/// For what is locked.
+const YELLOW: &str = "\x1b[38;5;228m";
+
+fn colour(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Clock => VIOLET,
+        Kind::Heard => ORANGE,
+    }
+}
 
 /// What one line of the sidebar shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -172,32 +193,31 @@ impl Rack {
                 let t = &self.triggers[self.trigger.unwrap_or(0)];
                 heading(&format!("{}: {}", t.name, t.hears), true)
             }
+            Row::Heading if self.menu_closed() && !self.slots.is_empty() => {
+                columns_heading(&self.slots[self.selected].title)
+            }
             Row::Heading => {
-                let text = match (&self.menu, self.slots.get(self.selected)) {
-                    (Menu::Add(_), _) => "Add:",
-                    (Menu::Patches { .. }, _) => "Patches",
-                    (
-                        Menu::Name {
-                            renaming: Some(_), ..
-                        },
-                        _,
-                    ) => "New name:",
-                    (Menu::Name { .. }, _) => "Save this rack as:",
-                    (_, Some(s)) => &s.title,
+                let text = match &self.menu {
+                    Menu::Add(_) => "Add:",
+                    Menu::Patches { .. } => "Patches",
+                    Menu::Name {
+                        renaming: Some(_), ..
+                    } => "New name:",
+                    Menu::Name { .. } => "Save this rack as:",
                     _ => "Empty. Press a to add something.",
                 };
-                heading(text, self.menu_closed() && !self.slots.is_empty())
+                heading(text, false)
             }
-            Row::Global => format!("\x1b[38;5;80m ── {:<w$}", "Global", w = W - 4),
+            Row::Global => format!("{TEAL} ── {:<w$}", "Global", w = W - 4),
             Row::Knob(i) if self.shared_at(i).is_some() => {
                 let (names, tag): (&[&str], _) = match self.shared_at(i) {
-                    Some(THRESHOLD) if self.beat_light => (&[], "●"),
-                    Some(THRESHOLD) => (&[], "·"),
-                    Some(AUTO) => (&MODES, ""),
-                    _ => (&[], "sec"),
+                    Some(THRESHOLD) if self.beat_light => (&[], (BRIGHT, "●")),
+                    Some(THRESHOLD) => (&[], (DIM, "·")),
+                    Some(AUTO) => (&MODES, (DIM, "")),
+                    _ => (&[], (DIM, "sec")),
                 };
                 let knob = self.knob_at(i);
-                draw_knob(knob, i == self.knob, LABEL + WIDER, names, tag)
+                draw_knob(knob, i == self.knob, LABEL + WIDER, names, Some(tag))
             }
             Row::Knob(i) if self.trigger.is_some() => {
                 let k = self.knob_at(i);
@@ -205,18 +225,9 @@ impl Rack {
                     "does" => (&DOES, ""),
                     _ => (&[], "sec"),
                 };
-                draw_knob(k, i == self.knob, LABEL, names, tag)
+                draw_knob(k, i == self.knob, LABEL, names, Some((DIM, tag)))
             }
-            Row::Knob(i) => {
-                let k = self.knob_at(i);
-                draw_knob(
-                    k,
-                    i == self.knob,
-                    LABEL,
-                    &[],
-                    k.link.as_ref().map_or("", |l| l.signal.name()),
-                )
-            }
+            Row::Knob(i) => draw_knob(self.knob_at(i), i == self.knob, LABEL, &[], None),
             Row::Picks(two) => self.pair(two, |i| self.draw_pick(i)),
             Row::Patch(i) => {
                 let chosen = matches!(self.menu, Menu::Patches { at, .. } if at == i);
@@ -249,7 +260,7 @@ impl Rack {
                 };
                 format!("{BRIGHT}   {:<w$.w$}", format!("{text}█"), w = W - 3)
             }
-            Row::Info => format!("\x1b[38;5;215m {:<w$.w$}", self.info(), w = W - 1),
+            Row::Info => format!(" {}", fit(&self.info(), W - 1)),
             Row::Help(text) => format!("{DIM}{text:<W$.W$}"),
             Row::Blank => " ".repeat(W),
         };
@@ -268,15 +279,15 @@ impl Rack {
         let s = &self.slots[i];
         let chosen = i == self.selected && self.trigger.is_none();
         let back = if chosen { "\x1b[48;5;238m" } else { "" };
-        let light = match (s.locked, s.on) {
-            (false, true) => "\x1b[38;5;120m●",
-            (false, false) => "\x1b[38;5;240m○",
-            (true, true) => "\x1b[38;5;215m◆",
-            (true, false) => "\x1b[38;5;215m◇",
+        let (shade, light) = match (s.locked, s.on) {
+            (false, true) => ("\x1b[38;5;120m", "●"),
+            (false, false) => ("\x1b[38;5;240m", "○"),
+            (true, true) => (YELLOW, "◆"),
+            (true, false) => (YELLOW, "◇"),
         };
         let name = if s.on { BRIGHT } else { DIM };
         let w = HALF - 3;
-        format!("{back} {light}{name} {:<w$.w$}{BASE}", s.title)
+        format!("{back} {shade}{light}{name} {:<w$.w$}{BASE}", s.title)
     }
 
     fn draw_trigger(&self, i: usize) -> String {
@@ -314,33 +325,52 @@ impl Rack {
         format!("{style} {mark} {number} {:<w$.w$}{BASE}", c.title)
     }
 
-    fn info(&self) -> String {
+    /// The line at the bottom, in its colours.
+    fn info(&self) -> Vec<(&'static str, String)> {
+        let plain = |text: &str| vec![(PLAIN, text.to_owned())];
         if !self.message.is_empty() || self.choosing() {
-            return self.message.clone();
+            return plain(&self.message);
         }
         let k = self.knob_at(self.knob);
-        match &k.link {
-            _ if self.shared_at(self.knob) == Some(THRESHOLD) => {
-                "higher: fewer beats. Shared by everything".into()
-            }
-            _ if self.shared_at(self.knob) == Some(AUTO) => {
-                "changes the patch by itself. Key: A".into()
-            }
-            _ if self.shared_at(self.knob).is_some() => {
-                "for g, m, undo and loading. 0: at once".into()
-            }
-            _ if let Some(t) = self.trigger => self.trigger_status(t),
-            Some(l) => format!(
-                "{} follows {} by {:+.1}",
-                k.param.label,
-                l.signal.name(),
-                l.depth
-            ),
-            None if self.slots.get(self.selected).is_some_and(|s| s.locked) => {
-                "locked: g and m leave this one alone".into()
-            }
-            None => String::new(),
+        match self.shared_at(self.knob) {
+            Some(THRESHOLD) => return plain("higher: fewer beats. Shared by everything"),
+            Some(AUTO) => return plain("changes the patch by itself. Key: A"),
+            Some(_) => return plain("for g, m, undo and loading. 0: at once"),
+            None => {}
         }
+        if let Some(t) = self.trigger {
+            return plain(&self.trigger_status(t));
+        }
+        let Some(slot) = self.slots.get(self.selected) else {
+            return Vec::new();
+        };
+        if let Some(kind) = self.picking {
+            return choices(k, kind);
+        }
+        if k.links == [None; 2] {
+            if slot.locked {
+                return plain("locked: g and m leave this one alone");
+            }
+            return vec![
+                (VIOLET, "c: follow a clock   ".into()),
+                (ORANGE, "v: follow a signal".into()),
+            ];
+        }
+        let mut line = plain(&format!("{}:", k.param.label));
+        for kind in Kind::ALL {
+            if let Some(l) = k.link(kind) {
+                let keys = match kind {
+                    Kind::Clock => "<>",
+                    Kind::Heard => ",.",
+                };
+                line.push((
+                    colour(kind),
+                    format!(" {} {:+.1}", l.signal.name(), l.depth),
+                ));
+                line.push((DIM, format!(" {keys} ")));
+            }
+        }
+        line
     }
 
     /// Handles the mouse. `x` is relative to the sidebar.
@@ -404,13 +434,33 @@ impl Rack {
                 let start = self.track_start(i) as i32;
                 let track = start - 1..=start + TRACK as i32;
                 let selected = std::mem::replace(&mut self.knob, i);
+                // In the columns for it, everything is about what it follows.
+                let follows = match x as usize {
+                    _ if !self.can_follow() => None,
+                    HEARD_START.. => Some(Kind::Heard),
+                    TAG_START.. => Some(Kind::Clock),
+                    _ => None,
+                };
+                if event.kind != MouseEventKind::Moved {
+                    self.picking = None;
+                    self.message.clear();
+                }
                 match event.kind {
+                    MouseEventKind::Down(MouseButton::Left) if let Some(kind) = follows => {
+                        self.connect_selected(kind);
+                    }
+                    MouseEventKind::Down(MouseButton::Right) if let Some(kind) = follows => {
+                        self.knob_at_mut(i).disconnect(kind);
+                    }
+                    MouseEventKind::ScrollUp if let Some(kind) = follows => {
+                        self.knob_at_mut(i).deepen(kind, 0.1);
+                    }
+                    MouseEventKind::ScrollDown if let Some(kind) = follows => {
+                        self.knob_at_mut(i).deepen(kind, -0.1);
+                    }
                     MouseEventKind::Down(MouseButton::Left) if track.contains(&x) => {
                         self.dragging = Some(i);
                         self.slide(i, x);
-                    }
-                    MouseEventKind::Down(MouseButton::Left) if x >= TAG_START as i32 => {
-                        self.connect_selected();
                     }
                     MouseEventKind::Down(MouseButton::Left) => {}
                     MouseEventKind::Down(MouseButton::Right) => self.reset(),
@@ -457,9 +507,58 @@ fn heading(text: &str, sliders: bool) -> String {
     let w = WIDTH as usize - 5;
     let start = w - SET.chars().count();
     if sliders && text.chars().count() < start {
-        return format!("\x1b[38;5;80m ── {text:<start$}{DIM}{SET} ");
+        return format!("{TEAL} ── {text:<start$}{DIM}{SET} ");
     }
-    format!("\x1b[38;5;80m ── {text:<w$.w$} ")
+    format!("{TEAL} ── {text:<w$.w$} ")
+}
+
+/// The same for a component, with the names of the columns for what its sliders
+/// follow. A long name takes the place of the arrows.
+fn columns_heading(title: &str) -> String {
+    let short = title.chars().count() + 5 <= SET_START;
+    let (end, arrows) = if short {
+        (SET_START, SET)
+    } else {
+        (TAG_START - 1, "")
+    };
+    let w = TAG_START - end;
+    format!(
+        "{TEAL} ── {title:<name$.name$}{DIM}{arrows:<w$}{VIOLET}{:<CLOCK$} {ORANGE}{:<HEARD$} ",
+        "clock",
+        "signal",
+        name = end - 4,
+    )
+}
+
+/// Everything of a kind, with the one that a slider follows marked.
+fn choices(k: &Knob, kind: Kind) -> Vec<(&'static str, String)> {
+    let now = k.link(kind);
+    let names = kind.signals().iter().map(|s| s.name()).chain(["none"]);
+    let chosen = now.map_or("none", |l| l.signal.name());
+    let mut line = Vec::new();
+    let mut before = ' ';
+    for name in names {
+        let here = name == chosen;
+        line.push((PLAIN, if here { '‹' } else { before }.to_string()));
+        line.push((if here { colour(kind) } else { DIM }, name.to_owned()));
+        before = if here { '›' } else { ' ' };
+    }
+    line.push((PLAIN, before.to_string()));
+    if let Some(l) = now {
+        line.push((colour(kind), format!(" {:+.1}", l.depth)));
+    }
+    line
+}
+
+/// Puts some texts in a row that is exactly so wide.
+fn fit(texts: &[(&str, String)], width: usize) -> String {
+    let (mut line, mut left) = (String::new(), width);
+    for (style, text) in texts {
+        let text: String = text.chars().take(left).collect();
+        left -= text.chars().count();
+        line += &format!("{style}{text}");
+    }
+    line + &" ".repeat(left)
 }
 
 /// The name of a kind of thing, brighter if one of them is selected.
@@ -478,40 +577,54 @@ fn digit(row: Option<usize>) -> char {
         .map_or(' ', |r| char::from(b'1' + r as u8))
 }
 
-/// The dot is where you set the slider. When it follows a signal, the bright
-/// line shows where the signal has taken it.
-/// `tag` goes at the end.
+/// The dot is where you set the slider. When it follows something, a thick line
+/// shows where that has taken it, in the colour of what did it: first the clock, then
+/// what is heard. If that takes back some of what the clock did, a thin line shows
+/// how much.
 /// `names` are for the positions, if they mean something other than a number.
-fn draw_knob(k: &Knob, selected: bool, label: usize, names: &[&str], tag: &str) -> String {
+/// `tag` goes at the end, with its style. Without one, there is what it follows.
+fn draw_knob(
+    k: &Knob,
+    selected: bool,
+    label: usize,
+    names: &[&str],
+    tag: Option<(&str, &str)>,
+) -> String {
     let p = &k.param;
-    let column =
+    let cell =
         |value: f32| ((value - p.min) / (p.max - p.min) * (TRACK - 1) as f32).round() as usize;
-    let (set, live) = (column(p.value), column(k.live));
-    let (from, to) = if k.link.is_some() {
-        (set.min(live), set.max(live))
-    } else {
-        (0, set)
+    let (set, live) = (cell(p.value), cell(k.live));
+    let clocked = match k.links {
+        [None, _] => set,
+        [_, None] => live,
+        _ => cell(k.clocked),
     };
-    let line_colour = if k.link.is_some() {
-        "\x1b[38;5;215m"
-    } else {
-        "\x1b[38;5;80m"
-    };
+    let within = |i: usize, to: usize| (set.min(to)..=set.max(to)).contains(&i);
     let track: String = (0..TRACK)
         .map(|i| match i {
             _ if i == set => format!("{BRIGHT}●{BASE}"),
-            _ if (from..=to).contains(&i) => format!("{line_colour}━"),
+            _ if k.links == [None; 2] && i < set => format!("{TEAL}━"),
+            _ if within(i, live) && within(i, clocked) => format!("{VIOLET}━"),
+            _ if within(i, live) => format!("{ORANGE}━"),
+            _ if within(i, clocked) => format!("{ORANGE}─"),
             _ => "\x1b[38;5;240m─".to_owned(),
         })
         .collect();
     let (mark, style) = if selected { (">", BRIGHT) } else { (" ", "") };
-    let value_style = if p.changed() { "\x1b[1;38;5;215m" } else { "" };
-    let end = LABEL + TAG - label;
+    let value_style = if p.changed() { BRIGHT } else { "" };
+    let end = LABEL + TAGS - label;
     let value = match names.get(k.live as usize) {
         Some(name) => format!("{value_style}  {name:<w$}{BASE}", w = 5 + end),
         None => {
             let value = format!("{:.*}", p.decimals, k.live);
-            format!("{value_style}{value:>6.6} {BASE}\x1b[38;5;215m{tag:<end$}")
+            let tags = match tag {
+                Some((style, tag)) => format!("{style}{tag:<end$}"),
+                None => {
+                    let [clock, heard] = k.links.map(|l| l.map_or("", |l| l.signal.name()));
+                    format!("{VIOLET}{clock:<CLOCK$} {ORANGE}{heard:<HEARD$}")
+                }
+            };
+            format!("{value_style}{value:>6.6} {BASE}{tags}")
         }
     };
     format!(
@@ -522,6 +635,7 @@ fn draw_knob(k: &Knob, selected: bool, label: usize, names: &[&str], tag: &str) 
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Link, Signal};
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -546,19 +660,132 @@ mod tests {
         );
     }
 
-    /// Width on screen, ignoring colour codes.
+    /// What is on screen, without colour codes.
+    fn text(line: &str) -> String {
+        let mut parts = line.split('\x1b');
+        let first = parts.next().unwrap_or_default().to_owned();
+        first
+            + &parts
+                .map(|s| s.split_once('m').unwrap().1)
+                .collect::<String>()
+    }
+
     fn width(line: &str) -> usize {
-        line.split('\x1b')
-            .enumerate()
-            .map(|(i, s)| {
-                if i == 0 {
-                    s
-                } else {
-                    s.split_once('m').unwrap().1
-                }
-            })
-            .map(|s| s.chars().count())
-            .sum()
+        text(line).chars().count()
+    }
+
+    /// The track of a slider from 0 to 1.1, whose cells are 0.1 apart. Clocks are
+    /// `c`, signals `s`, and what those take back from the clock `-`.
+    fn track(set: f32, clock: Option<f32>, heard: Option<f32>) -> String {
+        let line = "a: f32, // slider: A, 0 to 1.1, step 0.1, default 0";
+        let mut k = Knob::new(crate::slider::parse_field(line).unwrap());
+        k.param.value = set;
+        let link = |signal| {
+            move |push: f32| Link {
+                signal,
+                depth: push / 1.1,
+            }
+        };
+        k.links = [
+            clock.map(link(Signal::Pulse)),
+            heard.map(link(Signal::Beat)),
+        ];
+        let levels = crate::audio::Levels {
+            pulse: 1.0,
+            beat: 1.0,
+            ..Default::default()
+        };
+        k.update(&levels, 0.0, 0.0);
+        let line = draw_knob(&k, false, LABEL, &[], None);
+        let mut cells = String::new();
+        for part in line.split('\x1b').skip(1) {
+            let (code, rest) = part.split_once('m').unwrap();
+            let Some(c) = rest.chars().next().filter(|c| "●━─".contains(*c)) else {
+                continue;
+            };
+            cells.push(match (format!("\x1b{code}m").as_str(), c) {
+                (_, '●') => 'o',
+                (TEAL, _) => '=',
+                (VIOLET, '━') => 'c',
+                (ORANGE, '━') => 's',
+                (ORANGE, _) => '-',
+                _ => '.',
+            });
+        }
+        cells
+    }
+
+    #[test]
+    fn the_line_shows_what_moves_a_slider() {
+        for (set, clock, heard, expected) in [
+            (0.3, None, None, "===o........"),
+            (0.3, Some(0.3), None, "...occc....."),
+            (0.3, None, Some(0.2), "...oss......"),
+            (0.3, Some(0.3), Some(0.2), "...occcss..."),
+            (0.3, Some(0.3), Some(-0.2), "...oc--....."),
+            (0.3, Some(0.3), Some(-0.3), "...o---....."),
+            (0.3, Some(0.2), Some(-0.4), ".sso--......"),
+            (0.9, Some(0.5), Some(0.5), ".........occ"),
+        ] {
+            assert_eq!(track(set, clock, heard), expected);
+        }
+    }
+
+    #[test]
+    fn the_columns_line_up_with_their_names() {
+        let mut r = rack();
+        r.slots[1].apply("size", "0.5, pulse +1.0, treble -1.0");
+        for (i, title) in [(1, "Cube"), (2, "Kaleidoscope")] {
+            r.select(i, true);
+            r.knob = 1;
+            let lines: Vec<Vec<char>> = r
+                .draw(40)
+                .iter()
+                .map(|l| text(l).chars().collect())
+                .collect();
+            let at = |row: usize, from: usize, n: usize| -> String {
+                lines[row][from..from + n].iter().collect()
+            };
+            let head = lines
+                .iter()
+                .position(|l| l.starts_with(&[' ', '─', '─']))
+                .unwrap();
+            assert_eq!(at(head, 4, title.len() + 1), format!("{title} "));
+            assert_eq!(at(head, TAG_START, TAGS), "clock signal");
+            if i == 1 {
+                assert_eq!(at(head + 2, TAG_START, TAGS), "pulse treble");
+                assert!(text(&r.draw(40)[39]).contains("Size: pulse +1.0 <>  treble -1.0 ,."));
+            }
+        }
+    }
+
+    #[test]
+    fn the_longest_texts_fit_at_the_bottom() {
+        let r = rack();
+        let size =
+            |texts: &[(&str, String)]| -> usize { texts.iter().map(|t| t.1.chars().count()).sum() };
+        let mut k = r.slots[1].knobs[1].clone();
+        k.param.label = "W".repeat(LABEL);
+        for s in Signal::ALL {
+            k.links[s.kind() as usize] = Some(Link {
+                signal: s,
+                depth: -1.0,
+            });
+            assert!(size(&choices(&k, s.kind())) < WIDTH as usize, "{s:?}");
+        }
+        let mut r = rack();
+        for s in [Signal::Pulse, Signal::Treble] {
+            k.links[s.kind() as usize] = Some(Link {
+                signal: s,
+                depth: -1.0,
+            });
+        }
+        r.slots[1].knobs[1] = k;
+        r.select(1, true);
+        r.knob = 1;
+        assert!(size(&r.info()) < WIDTH as usize);
+        r.knob = 0;
+        assert!(size(&r.info()) < WIDTH as usize);
     }
 
     #[test]
@@ -682,10 +909,32 @@ mod tests {
         mouse(&mut r, MouseEventKind::Drag(MouseButton::Left), 500, 20);
         assert_eq!(r.slots[1].knobs[1].param.value, 2.0);
         mouse(&mut r, MouseEventKind::Up(MouseButton::Left), 500, 20);
-        mouse(&mut r, left, TAG_START as i32 + 1, 9);
-        assert!(r.slots[1].knobs[2].link.is_some());
+        let (clock, heard) = (TAG_START as i32 + 1, HEARD_START as i32);
+        let follows = |r: &Rack| {
+            let links = r.slots[1].knobs[2]
+                .links
+                .map(|l| l.map(|l| (l.signal, l.depth)));
+            (links[0], links[1])
+        };
+        let value = r.slots[1].knobs[2].param.value;
+        mouse(&mut r, left, heard, 9);
+        mouse(&mut r, left, clock, 9);
+        mouse(&mut r, left, clock, 9);
+        assert!(text(&r.draw(40)[39]).contains("pulse‹bar›wave slow none"));
+        mouse(&mut r, MouseEventKind::ScrollUp, clock, 9);
+        mouse(&mut r, MouseEventKind::ScrollDown, heard, 9);
+        let both = (Some((Signal::Bar, 0.3)), Some((Signal::Bass, 0.4)));
+        assert_eq!(follows(&r), both);
+        assert!(text(&r.draw(40)[39]).contains("bar +0.3 <>  bass +0.4 ,."));
+        mouse(&mut r, right, heard, 9);
+        assert_eq!(follows(&r), (both.0, None));
+        // Nothing to make stronger or to stop, so the slider is left alone too.
+        mouse(&mut r, MouseEventKind::ScrollUp, heard, 9);
+        mouse(&mut r, right, heard, 9);
+        assert_eq!(follows(&r), (both.0, None));
         mouse(&mut r, right, 5, 9);
-        assert!(r.slots[1].knobs[2].link.is_none());
+        assert_eq!(follows(&r), (None, None));
+        assert_eq!(r.slots[1].knobs[2].param.value, value);
         r.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
         let row = r
             .rows(40)

@@ -226,8 +226,7 @@ fn glides(old: &[Slot], new: &[Slot]) -> bool {
     old.len() == new.len()
         && old.iter().zip(new).all(|(a, b)| {
             let steps = a.knobs.iter().zip(&b.knobs).any(|(a, b)| {
-                let link = |k: &super::Knob| k.link.as_ref().map(|l| (l.signal, l.depth));
-                a.param.step >= 1.0 && (a.param.value != b.param.value || link(a) != link(b))
+                a.param.step >= 1.0 && (a.param.value != b.param.value || a.links != b.links)
             });
             a.on && a.component == b.component && !steps
         })
@@ -285,9 +284,9 @@ mod tests {
             let ids: Vec<u64> = r.layers().iter().map(|l| l.id).collect();
             let mut to = patch(&mut r, "cube,twist");
             let knob = &mut to.slots[1].knobs[1];
-            knob.link = None;
+            knob.links = [None; 2];
             knob.param.set(4.0);
-            r.slots[1].knobs[1].link = None;
+            r.slots[1].knobs[1].links = [None; 2];
             r.update(&Levels::default(), 0.0, DT);
             let from = r.slots[1].knobs[1].live;
             r.change(to, true);
@@ -426,7 +425,7 @@ mod tests {
         assert_eq!(r.blend()[0].stack[0].component, "cube");
         // Sliders of the new patch act at once, and the fade goes on.
         run(&mut r, 1.0);
-        r.slots[0].knobs[1].link = None;
+        r.slots[0].knobs[1].links = [None; 2];
         let max = r.slots[0].knobs[1].param.max;
         r.slots[0].knobs[1].param.set(max);
         r.update(&Levels::default(), 0.0, DT);
@@ -570,7 +569,7 @@ mod tests {
                     let bright = (i / every).is_multiple_of(2);
                     let mut to = patch(&mut r, if bright { "orb,colour" } else { "waveform" });
                     for k in to.slots.iter_mut().flat_map(|s| &mut s.knobs) {
-                        k.link = None;
+                        k.links = [None; 2];
                         match k.param.name.as_str() {
                             "size" | "rim" | "light" if bright => k.param.set(k.param.max),
                             "amount" if !bright => k.param.set(0.0),

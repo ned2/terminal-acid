@@ -382,7 +382,7 @@ mod tests {
         // The others for building do nothing while they are closed.
         let mut t = Test::new(WIDE);
         let before = t.rack.draw(60);
-        t.keys("[]k.,cC0rd");
+        t.keys("[]k.,<>cCvV0rd");
         t.press(KeyCode::Right);
         t.press(KeyCode::Delete);
         assert!(t.rack.draw(60) == before && t.on() == (false, false, false));

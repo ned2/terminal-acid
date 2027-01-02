@@ -112,7 +112,16 @@ impl Tempo {
     /// Swells into each beat and out of it again, from 0 to 1. Still if there is
     /// no steady beat.
     pub fn pulse(&self) -> f32 {
-        let part = self.shown.fract() as f32;
+        self.swell(1.0)
+    }
+
+    /// The same, but once in four beats.
+    pub fn bar(&self) -> f32 {
+        self.swell(4.0)
+    }
+
+    fn swell(&self, beats: f64) -> f32 {
+        let part = (self.shown / beats).fract() as f32;
         let strength = ((self.sure() - SHOWN) / (1.0 - SHOWN)).max(0.0);
         strength * (0.5 + 0.5 * (std::f32::consts::TAU * part).cos())
     }
@@ -621,8 +630,15 @@ mod tests {
         for (sure, moves) in [(0.1, false), (0.29, false), (0.31, true), (1.0, true)] {
             t.sure = sure;
             assert_eq!((t.pulse() > 0.0, t.bpm().is_some()), (moves, moves));
+            assert_eq!(t.bar() > 0.0, moves);
         }
-        assert!(t.pulse() == 1.0);
+        assert!(t.pulse() == 1.0 && t.bar() == 1.0);
+        // Both are at their highest on a beat, but the bar only on one in four.
+        for beat in 1..=4 {
+            t.shown = f64::from(beat);
+            let bar = [0.5, 0.0, 0.5, 1.0][beat as usize - 1];
+            assert!(t.pulse() > 0.999 && (t.bar() - bar).abs() < 1e-3, "{beat}");
+        }
     }
 
     #[test]

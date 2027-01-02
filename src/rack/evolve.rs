@@ -387,35 +387,55 @@ impl Slot {
         let linked: Vec<usize> = able
             .iter()
             .copied()
-            .filter(|i| self.knobs[*i].link.is_some())
+            .filter(|i| self.knobs[*i].links != [None; 2])
             .collect();
+        let links = self.knobs.iter().flat_map(|k| k.links).flatten().count();
         let i = if rng.chance(0.6) {
             rng.pick(&linked).or(rng.pick(&able))
         } else {
             rng.pick(&able)
         }?;
         // Never leave a component with no connection at all.
-        let spare = linked.len() > 1;
+        let spare = links > 1;
         let knob = &mut self.knobs[i];
         let depth = |rng: &mut Rng| {
             let d = 0.2 + 0.1 * rng.below(4) as f32;
             if rng.chance(0.25) { -d } else { d }
         };
-        match &mut knob.link {
-            Some(_) if spare && rng.chance(0.3) => knob.connect(None),
-            Some(link) if rng.chance(0.5) => link.depth = depth(rng),
-            Some(link) => link.signal = rng.pick(&Signal::LIVELY).unwrap(),
-            None => {
-                let value = knob.param.value;
-                let signal = rng.pick(&Signal::LIVELY).unwrap();
-                knob.link = Some(Link {
-                    signal,
-                    depth: depth(rng),
-                    moved: (value, value),
+        // Only you can make a slider follow two things. If it does, this is about
+        // one of them, and what comes instead is of the same kind.
+        let followed: Vec<Link> = knob.links.into_iter().flatten().collect();
+        match rng.pick(&followed) {
+            Some(l) if spare && rng.chance(0.3) => knob.disconnect(l.signal.kind()),
+            Some(l) => {
+                let fits = |s: &Signal| s.kind() == l.signal.kind() && *s != l.signal;
+                let others: Vec<Signal> = Signal::LIVELY.into_iter().filter(fits).collect();
+                let other = rng.pick(&others).filter(|_| rng.chance(0.5));
+                knob.links[l.signal.kind() as usize] = Some(match other {
+                    Some(signal) => Link { signal, ..l },
+                    None => Link {
+                        depth: depth(rng),
+                        ..l
+                    },
                 });
             }
+            None => {
+                let signal = rng.pick(&Signal::LIVELY)?;
+                let depth = depth(rng);
+                knob.links[signal.kind() as usize] = Some(Link { signal, depth });
+            }
         }
-        let now = knob.link.as_ref().map_or("nothing", |l| l.signal.name());
+        let names: Vec<_> = knob
+            .links
+            .iter()
+            .flatten()
+            .map(|l| l.signal.name())
+            .collect();
+        let now = if names.is_empty() {
+            "nothing".to_owned()
+        } else {
+            names.join(" & ")
+        };
         Some(format!(
             "{} {} ← {now}",
             self.title,
@@ -682,7 +702,7 @@ mod tests {
         r.slots[0].knobs[0].param.value = 0.0;
         assert_eq!(judge(&mut renderer, &r.slots), Some(Dud::Dark));
         let (mut r, _) = rack("cube");
-        r.slots[0].knobs[1].link = None;
+        r.slots[0].knobs[1].links = [None; 2];
         assert_eq!(judge(&mut renderer, &r.slots), Some(Dud::Deaf));
         r.slots[0].knobs[2].param.value = 0.0; // no spin
         assert_eq!(judge(&mut renderer, &r.slots), Some(Dud::Frozen));
@@ -889,6 +909,35 @@ mod tests {
     }
 
     #[test]
+    fn mutating_keeps_to_one_connection_unless_you_made_two() {
+        let (mut r, _) = rack("cube");
+        let mut rng = Rng::new();
+        let slot = &mut r.slots[0];
+        for _ in 0..300 {
+            slot.rewire(&mut rng);
+            let two = |k: &super::super::Knob| k.links.iter().flatten().count() == 2;
+            assert!(!slot.knobs.iter().any(two));
+        }
+        let before = [(Signal::Bar, 0.3), (Signal::Bass, 0.3)];
+        let before = before.map(|(signal, depth)| Some(Link { signal, depth }));
+        let (mut changed, mut gone) = ([false; 2], [false; 2]);
+        for _ in 0..300 {
+            slot.knobs.iter_mut().for_each(|k| k.links = [None; 2]);
+            slot.knobs[1].links = before;
+            slot.rewire(&mut rng);
+            let now = slot.knobs[1].links;
+            let others = now.iter().zip(&before).filter(|(a, b)| a != b);
+            assert!(others.count() <= 1);
+            for (i, l) in now.iter().enumerate() {
+                gone[i] |= l.is_none();
+                changed[i] |= l.is_some_and(|l| Some(l.signal) != before[i].map(|b| b.signal));
+                assert!(l.is_none_or(|l| l.signal.kind() as usize == i));
+            }
+        }
+        assert_eq!((changed, gone), ([true; 2], [true; 2]));
+    }
+
+    #[test]
     fn removing_and_loading_can_be_undone() {
         let (mut r, _) = rack("cube,twist");
         let before = r.to_text();
@@ -909,7 +958,7 @@ mod tests {
         let twisted = r.to_text();
         r.slots[0].locked = true;
         r.slots[0].knobs[1].param.value = 0.3;
-        r.slots[0].knobs[1].link = None;
+        r.slots[0].knobs[1].links = [None; 2];
         let before = r.to_text();
         r.select(0, true);
         press(&mut r, 'r');

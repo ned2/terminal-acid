@@ -170,7 +170,7 @@ impl Slot {
         let mut text = format!("[{}] {on}{locked}\n", self.component);
         for k in &self.knobs {
             text += &format!("{} = {:.*}", k.param.name, k.param.decimals, k.param.value);
-            if let Some(l) = &k.link {
+            for l in k.links.iter().flatten() {
                 text += &format!(", {} {:+.1}", l.signal.name(), l.depth);
             }
             text.push('\n');
@@ -182,29 +182,28 @@ impl Slot {
         text
     }
 
-    /// Sets a slider. `text` is like "0.70, beat +0.3".
+    /// Sets a slider. `text` is like "0.70, wave +0.2, beat +0.3".
     pub(super) fn apply(&mut self, name: &str, text: &str) {
         let Some(knob) = self.knobs.iter_mut().find(|k| k.param.name == name) else {
             self.unplaced.push((name.to_owned(), text.to_owned()));
             return;
         };
-        let (value, link) = text
-            .split_once(',')
-            .map_or((text, None), |(v, l)| (v, Some(l)));
-        if let Some(value) = value.trim().parse().ok().filter(|v: &f32| v.is_finite()) {
+        let mut parts = text.split(',').map(str::trim);
+        let value = parts.next().and_then(|v| v.parse().ok());
+        if let Some(value) = value.filter(|v: &f32| v.is_finite()) {
             knob.param.set(value);
         }
-        knob.link = link.and_then(|l| {
-            let (signal, depth) = l.trim().split_once(' ')?;
+        let link = |text: &str| {
+            let (signal, depth) = text.split_once(' ')?;
             let signal = Signal::named(signal)?;
             let depth: f32 = depth.trim().parse().ok()?;
-            let value = knob.param.value;
-            depth.is_finite().then_some(Link {
-                signal,
-                depth: depth.clamp(-1.0, 1.0),
-                moved: (value, value),
-            })
-        });
+            let depth = depth.is_finite().then_some(depth.clamp(-1.0, 1.0))?;
+            Some(Link { signal, depth })
+        };
+        (knob.links, knob.moved) = ([None; 2], None);
+        for l in parts.filter_map(link) {
+            knob.links[l.signal.kind() as usize] = Some(l);
+        }
         knob.live = knob.param.value;
     }
 }
@@ -747,11 +746,14 @@ mod tests {
         let folder = Folder::new("round-trip");
         let mut r = folder.rack(Some("cube,twist,cube"));
         press(&mut r, "\t\t "); // the twist goes out
-        press(&mut r, "\t\t\t\t\tcccc,"); // past the triggers, round to the second cube
+        press(&mut r, "\t\t\t\t\tvvvv,cc"); // past the triggers, round to the second cube
         press(&mut r, "sq hex/<\n"); // letters that are also commands
         assert_eq!((r.patch.as_deref(), r.changed), (Some("q hex"), false));
         let text = r.to_text();
-        assert!(text.contains("amount = 0.50, beat +0.4"), "{text}");
+        assert!(
+            text.contains("amount = 0.50, bar +0.2, beat +0.4"),
+            "{text}"
+        );
         let again = folder.rack(Some("q hex"));
         // The rest are listed too, each at the end of its section.
         let all = again.to_text();
@@ -1033,6 +1035,25 @@ mod tests {
     }
 
     #[test]
+    fn both_connections_are_saved_the_clock_first() {
+        let mut r = Rack::new();
+        for text in [
+            "wave +0.3, bass -0.2",
+            "bass -0.2, wave +0.3",
+            "bass -0.2,wave 0.3",
+        ] {
+            r.fill("").unwrap();
+            r.apply(&format!("[orb] on\nsize = 0.40, {text}\n"))
+                .unwrap();
+            let saved = r.to_text();
+            assert!(
+                saved.contains("size = 0.40, wave +0.3, bass -0.2\n"),
+                "{saved}"
+            );
+        }
+    }
+
+    #[test]
     fn odd_files_do_no_harm() {
         let mut r = Rack::new();
         r.fill("orb").unwrap();
@@ -1047,10 +1068,13 @@ mod tests {
             ("cube", 2.0)
         );
         assert!(
-            cube.knobs[1].link.is_none()
+            cube.knobs[1].links == [None; 2]
                 && cube.knobs[2].param.value == cube.knobs[2].param.default
         );
-        assert_eq!(cube.knobs[2].link.as_ref().unwrap().depth, 1.0);
+        assert_eq!(
+            cube.knobs[2].link(super::super::Kind::Heard).unwrap().depth,
+            1.0
+        );
         r.apply(&"[cube] on\n".repeat(200)).unwrap();
         settle(&mut r);
         assert_eq!(r.slots.len(), MAX_SLOTS);

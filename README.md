@@ -39,8 +39,8 @@ It opens with whatever you had last time. To start with something else, use
 
 The rack is a stack of components. **Sources** draw something, such as a cube or
 a starfield. **Operators** change the picture so far, such as a kaleidoscope or
-zoom trails. Most sliders can follow the music: the bass, mid, treble or beat, the
-tempo, how hard each beat hits, the drops, or a slow wave.
+zoom trails. Most sliders can follow something heard in the music, such as the bass,
+and a clock that goes on steadily, such as a slow wave, or both at once.
 
 | Key | |
 |---|---|
@@ -59,11 +59,18 @@ tempo, how hard each beat hits, the drops, or a slow wave.
 | `u` `U` | undo, redo |
 | `0` | reset a slider |
 | `r` | reset every slider of the selected component |
-| `c` | choose what a slider follows |
-| `C` | make it follow nothing |
-| `,` `.` | how strongly it follows |
+| `c` `v` | choose a clock (`c`) or a signal (`v`) for a slider to follow |
+| `C` `V` | stop following the clock or the signal |
+| `<` `>` | follow the clock less or more; below zero it pushes the other way |
+| `,` `.` | the same for the signal |
 | `s` `l` | save or load a patch |
 | `b` | look through the gallery |
+
+If a slider follows only a clock or only a signal, the keys for either work on it. In
+the sidebar, the dot is where you have set a slider, and the line from there shows what
+pushes it right now: violet for the clock and orange for the signal. A thin orange line
+is what the signal takes back from the clock. With the mouse, click in the two columns
+to change what a slider follows, scroll for how strongly, and right click to stop it.
 
 The list of patches stays open while you try them, and shows what is playing in each.
 `esc` closes it.
@@ -78,15 +85,18 @@ change again before it has gone.
 Two things listen to the music, and they don't affect each other:
 
 - **Signals** move sliders. A signal is a number from 0 to 1: how much bass, mid or
-  treble there is, a jump on every `beat`, `pulse` (a smooth swell in time with
-  the tempo), `hit` (like `beat`, but only as high as the beat was hard), `drop`, or a
-  slow `wave`. What follows what is part of the patch.
+  treble there is, a jump on every `beat`, `hit` (like `beat`, but only as high as the
+  beat was hard), or a `drop`. What follows what is part of the patch.
 - **Triggers** change the patch, in auto mode. They are the same for every patch,
   and how you set them never changes how a patch looks.
 
+**Clocks** move sliders as well, but steadily. `pulse` swells on each beat of the tempo,
+and `bar` once in four beats, though it can't tell which of them is the first. `wave`
+takes 8 seconds and `slow` 30, whatever is playing.
+
 The status bar shows the tempo. It takes a few seconds to find, and shows `–` if there
-is no steady beat; then `pulse` is still. It may count half or twice as fast as you
-would.
+is no steady beat; then `pulse` and `bar` are still. It may count half or twice as fast
+as you would.
 
 | Trigger | Listens for | |
 |---|---|---|

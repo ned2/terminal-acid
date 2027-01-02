@@ -216,6 +216,8 @@ pub struct Levels {
     pub bpm: Option<f32>,
     /// Swells into each beat and out again, by the tempo.
     pub pulse: f32,
+    /// The same, but over four beats. Nobody knows which of them is the first.
+    pub bar: f32,
     /// Whether a drop may be coming, as the bass has gone.
     pub primed: bool,
 }
@@ -350,6 +352,7 @@ impl Analyser {
             hard: hits.hard,
             bpm: self.beats.tempo.bpm(),
             pulse: self.beats.tempo.pulse(),
+            bar: self.beats.tempo.bar(),
             primed: hits.primed,
         }
     }
