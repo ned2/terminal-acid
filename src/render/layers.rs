@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 
+use super::history::{History, Moment, Recorder};
 use super::{
     DISPLAY, FEEDBACK, FEEDBACK_FORMAT, POINTS, Renderer, Targets, Uniforms, compile, picture,
 };
@@ -48,10 +49,11 @@ struct Old {
 
 /// Must match `Me` in common.wgsl.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable, Default)]
 struct Me {
     amount: f32,
     phase: f32,
+    past: Moment,
     unused: [f32; 2],
 }
 
@@ -62,6 +64,8 @@ struct Slot {
     current: usize,
     me: wgpu::Buffer,
     params: wgpu::Buffer,
+    /// What it saw underneath, if it wants to know that.
+    history: Option<History>,
 }
 
 /// A component, ready for use.
@@ -69,6 +73,7 @@ struct Compiled {
     whole: wgpu::RenderPipeline,
     /// For one that has points, with how many there are.
     points: Option<(wgpu::RenderPipeline, u32)>,
+    remembers: bool,
 }
 
 pub struct Layers {
@@ -96,6 +101,7 @@ pub struct Layers {
     no_params: wgpu::Buffer,
     /// What the first component sees underneath.
     black: wgpu::TextureView,
+    recorder: Recorder,
 }
 
 impl Layers {
@@ -115,8 +121,17 @@ impl Layers {
         let old =
             "textureSampleLevel(previous, smp, p / vec2f(params.aspect, 1.0) * 0.5 + 0.5, 0.0).rgb";
         let resizer = compile(old, &FEEDBACK)?;
+        let recorder_me = r.uniform_buffer(size_of::<Me>());
+        let whole = Me {
+            amount: 1.0,
+            ..Default::default()
+        };
+        r.queue
+            .write_buffer(&recorder_me, 0, bytemuck::bytes_of(&whole));
+        let recorder = Recorder::new(r, &layout, recorder_me)?;
         Ok(Self {
             layout,
+            recorder,
             components: HashMap::new(),
             slots: HashMap::new(),
             spare: Vec::new(),
@@ -170,11 +185,16 @@ impl Renderer {
             true => Some((compile(&POINTS)?, count_points(source)?)),
             false => None,
         };
-        let compiled = Compiled { whole, points };
+        let compiled = Compiled {
+            whole,
+            points,
+            remembers: source.contains("fn earlier("),
+        };
         layers.components.insert(name.to_owned(), compiled);
         // A bad value (NaN) left behind by a broken edit would feed back for ever.
         layers.slots.clear();
         layers.mix = None;
+        layers.recorder.take_spare();
         Ok(())
     }
 
@@ -185,14 +205,16 @@ impl Renderer {
         let targets = std::mem::replace(&mut self.targets, targets);
         let mine = self.layers.as_mut().map(|l| {
             let spare = std::mem::take(&mut l.spare);
-            (std::mem::take(&mut l.slots), spare, l.mix.take())
+            let history = l.recorder.take_spare();
+            (std::mem::take(&mut l.slots), spare, l.mix.take(), history)
         });
         let result = run(self);
         self.targets = targets;
-        if let (Some(layers), Some((slots, spare, mix))) = (&mut self.layers, mine) {
+        if let (Some(layers), Some((slots, spare, mix, history))) = (&mut self.layers, mine) {
             layers.slots = slots;
             layers.spare = spare;
             layers.mix = mix;
+            layers.recorder.give_back(history);
             layers.size = (self.targets.width, self.targets.height);
         }
         result
@@ -250,7 +272,11 @@ impl Renderer {
         let outgoing = blend.iter().flat_map(|b| &b.stack);
         let shown: Vec<u64> = stack.iter().chain(outgoing).map(|l| l.id).collect();
         let gone = layers.slots.extract_if(|id, _| !shown.contains(id));
-        layers.spare.extend(gone.map(|(_, slot)| slot));
+        for (_, mut slot) in gone {
+            layers.recorder.give_back(slot.history.take());
+            layers.spare.push(slot);
+        }
+        layers.recorder.tidy();
         layers.spare.truncate(SPARE);
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -262,7 +288,9 @@ impl Renderer {
         let mut fades = 0;
         for blend in &blend {
             let view = match (blend.plays, blend.stack.last()) {
-                (true, _) | (_, None) => self.draw_stack(&mut layers, &mut encoder, &blend.stack),
+                (true, _) | (_, None) => {
+                    self.draw_stack(&mut layers, &mut encoder, &blend.stack, uniforms.dt)
+                }
                 (false, Some(last)) => match layers.slots.get(&last.id) {
                     Some(slot) => slot.views[slot.current].clone(),
                     None => continue, // lost when a component was compiled again
@@ -275,7 +303,7 @@ impl Renderer {
                 ghost: blend.ghost,
             });
         }
-        let picture = self.draw_stack(&mut layers, &mut encoder, stack);
+        let picture = self.draw_stack(&mut layers, &mut encoder, stack, uniforms.dt);
         let picture = self.mix(&mut layers, &mut encoder, picture, old, &mut fades);
         let bind = self.bind(
             &layers.layout,
@@ -297,7 +325,7 @@ impl Renderer {
         let me = Me {
             amount: 1.0,
             phase: 0.0,
-            unused: [0.0; 2],
+            ..Default::default()
         };
         let aspect = width as f32 / height.max(1) as f32;
         self.queue
@@ -315,6 +343,7 @@ impl Renderer {
             super::draw(encoder, &layers.resizer, &bind, &views[0]);
             slot.views = views;
             slot.current = 0;
+            slot.history = slot.history.take().filter(|h| h.suits(self.size()));
         }
     }
 
@@ -336,7 +365,7 @@ impl Renderer {
         let amount = Me {
             amount: if ghost { 1.0 } else { left },
             phase: if ghost { left } else { 0.0 },
-            unused: [0.0; 2],
+            ..Default::default()
         };
         self.queue.write_buffer(me, 0, bytemuck::bytes_of(&amount));
         let pictures = layers
@@ -355,6 +384,7 @@ impl Renderer {
         layers: &mut Layers,
         encoder: &mut wgpu::CommandEncoder,
         stack: &[Layer],
+        dt: f32,
     ) -> wgpu::TextureView {
         let mut below = layers.black.clone();
         for layer in stack {
@@ -371,20 +401,36 @@ impl Renderer {
                 }
                 slot
             });
+            let past = if component.remembers {
+                let history = slot
+                    .history
+                    .get_or_insert_with(|| layers.recorder.history(self));
+                let recorder = &layers.recorder;
+                let inputs = (&below, &recorder.me);
+                let bind = self.bind(&layers.layout, &layers.black, &history.params, inputs);
+                if let Some(into) = history.next(dt) {
+                    super::draw(encoder, &recorder.pipeline, &bind, into);
+                }
+                history.moment()
+            } else {
+                Moment::default()
+            };
             let me = Me {
                 amount: layer.amount,
                 phase: layer.phase,
-                unused: [0.0; 2],
+                past,
+                ..Default::default()
             };
             self.queue
                 .write_buffer(&slot.me, 0, bytemuck::bytes_of(&me));
             self.queue
                 .write_buffer(&slot.params, 0, bytemuck::cast_slice(&layer.params));
-            let bind = self.bind(
+            let bind = self.bind_with(
                 &layers.layout,
                 &slot.views[slot.current],
                 &slot.params,
                 (&below, &slot.me),
+                slot.history.as_ref().map_or(&self.no_history, |h| &h.all),
             );
             slot.current = 1 - slot.current;
             let view = &slot.views[slot.current];
@@ -411,6 +457,7 @@ impl Renderer {
             current: 0,
             me: self.uniform_buffer(size_of::<Me>()),
             params: self.uniform_buffer(MAX_PARAMS * 4),
+            history: None,
         }
     }
 
@@ -422,6 +469,18 @@ impl Renderer {
         params: &wgpu::Buffer,
         (under, me): (&wgpu::TextureView, &wgpu::Buffer),
     ) -> wgpu::BindGroup {
+        self.bind_with(layout, previous, params, (under, me), &self.no_history)
+    }
+
+    /// The same, for one that has a history.
+    fn bind_with(
+        &self,
+        layout: &wgpu::BindGroupLayout,
+        previous: &wgpu::TextureView,
+        params: &wgpu::Buffer,
+        (under, me): (&wgpu::TextureView, &wgpu::Buffer),
+        history: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         let inputs = [
             self.uniforms.as_entire_binding(),
             self.wave.as_entire_binding(),
@@ -432,6 +491,7 @@ impl Renderer {
             wgpu::BindingResource::TextureView(under),
             me.as_entire_binding(),
             wgpu::BindingResource::TextureView(&self.glyphs),
+            wgpu::BindingResource::TextureView(history),
         ];
         let entries: Vec<_> = (0..)
             .zip(inputs)

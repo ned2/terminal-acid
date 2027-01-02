@@ -1,6 +1,7 @@
 //! Offscreen wgpu renderer. The rack is drawn in layers.rs; this has the GPU, the
 //! inputs that every shader reads, and the way back to memory.
 
+mod history;
 mod layers;
 
 use anyhow::{Context, Result};
@@ -11,6 +12,8 @@ pub use layers::{Blend, Layer, MAX_FADES};
 
 const FEEDBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Small, as there are many. Like this, dark colours get finer steps than bright ones.
+const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// Which parts of a shader to use, and for what kind of picture.
 struct Pass {
@@ -35,6 +38,14 @@ const POINTS: Pass = Pass {
     fragment: "points",
     format: FEEDBACK_FORMAT,
     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+};
+
+/// Puts a picture into a history.
+const REMEMBER: Pass = Pass {
+    vertex: "fullscreen",
+    fragment: "feedback",
+    format: HISTORY_FORMAT,
+    blend: None,
 };
 
 /// Makes the finished picture ready for the screen.
@@ -93,6 +104,8 @@ pub struct Renderer {
     spectrum: wgpu::Buffer,
     sampler: wgpu::Sampler,
     glyphs: wgpu::TextureView,
+    /// For those that don't ask for one.
+    no_history: wgpu::TextureView,
     targets: Targets,
     /// Set up when the rack is first used.
     layers: Option<layers::Layers>,
@@ -137,6 +150,13 @@ impl Renderer {
         });
 
         let glyphs = load_glyphs(&device, &queue)?;
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING;
+        let no_history = pictures(&device, (1, 1), 2, HISTORY_FORMAT, usage).create_view(
+            &wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            },
+        );
         let targets = Targets::new(&device, width, height);
         let gpu_name = adapter.get_info().name;
         Ok(Self {
@@ -148,6 +168,7 @@ impl Renderer {
             spectrum,
             sampler,
             glyphs,
+            no_history,
             targets,
             layers: None,
         })
@@ -243,6 +264,14 @@ fn make_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         entry(6, texture),
         entry(7, buffer(wgpu::BufferBindingType::Uniform)),
         entry(8, texture),
+        entry(
+            9,
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+        ),
     ];
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
@@ -294,12 +323,23 @@ fn picture(
     format: wgpu::TextureFormat,
     usage: wgpu::TextureUsages,
 ) -> wgpu::Texture {
+    pictures(device, (width, height), 1, format, usage)
+}
+
+/// So many of them, as the layers of one texture.
+fn pictures(
+    device: &wgpu::Device,
+    (width, height): (u32, u32),
+    layers: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
             width,
             height,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: layers,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -564,6 +604,61 @@ fn shape(q: vec2f) -> f32 { return 1.0; }";
             let broken = crate::rack::complete(&DOTS.replace(from, to));
             let error = r.load_component("dots", &broken).unwrap_err();
             assert!(error.contains(want) && !error.contains('\n'), "{error}");
+        }
+    }
+
+    #[test]
+    fn earlier_is_what_was_there_then() {
+        let mut r = Renderer::new(64, 36).unwrap();
+        let light = "struct Params { unused: f32 };
+            fn part(p: vec2f) -> vec3f { return vec3f(me.phase); }";
+        for (name, source) in [
+            ("light", light.to_owned()),
+            ("late", light.replace("vec3f(me.phase)", "earlier(p, 0.5)")),
+            (
+                "smooth",
+                light.replace("vec3f(me.phase)", "earlier_smooth(p, 0.5)"),
+            ),
+        ] {
+            r.load_component(name, &crate::rack::complete(&source))
+                .unwrap();
+        }
+        let layer = |id, component, phase| Layer {
+            id,
+            component,
+            amount: 1.0,
+            phase,
+            params: vec![0.0],
+        };
+        // It gets brighter by the same amount every second.
+        let light = |t: f32| 0.1 + t * 0.2;
+        let shown = |light: f32| (1.0 - (-1.7 * light).exp()) * 255.0;
+        for (name, fps) in [
+            ("late", 60.0),
+            ("smooth", 60.0),
+            ("late", 144.0),
+            ("late", 25.0),
+        ] {
+            let id = (fps as u64) * 2 + u64::from(name == "late");
+            let mut pixels = Vec::new();
+            for i in 0..(fps * 3.0) as u32 {
+                let t = i as f32 / fps;
+                if t > 1.4 {
+                    r.resize(70, 36); // not enough to start again
+                }
+                let u = Uniforms::new(r.size(), t, 1.0 / fps, Levels::default(), 0.0);
+                let stack = [layer(1, "light", light(t)), layer(id, name, 0.0)];
+                r.frame_layers(&u, &Analyser::new(), &stack, &mut pixels)
+                    .unwrap();
+                let middle = pixels[(18 * r.size().0 as usize + 32) * 4] as f32;
+                // At the start, there is nothing older than the first frame.
+                let want = shown(light((t - 0.5).max(0.0)));
+                assert!(
+                    (middle - want).abs() < 4.0,
+                    "{name} {fps} {t}: {middle} {want}"
+                );
+            }
+            r.resize(64, 36);
         }
     }
 

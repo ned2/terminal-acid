@@ -120,17 +120,23 @@ pub fn complete(component: &str) -> String {
 }
 
 fn join(component: &str, common: &str) -> String {
-    let component = component.trim_end();
-    format!("{component}\n{}{common}", points(component))
+    let mut whole = component.trim_end().to_owned() + "\n";
+    for (_, source) in extras(component) {
+        whole += source;
+    }
+    whole + common
 }
 
-/// What a component needs besides common.wgsl to draw its points, if it has any.
-fn points(component: &str) -> &'static str {
-    if component.contains("fn point(") {
-        include_str!("shaders/points.wgsl")
-    } else {
-        ""
-    }
+/// The files that a component needs besides common.wgsl, for what it does.
+fn extras(component: &str) -> impl Iterator<Item = (&str, &str)> {
+    let points = ("points", include_str!("shaders/points.wgsl"));
+    let history = ("history", include_str!("shaders/history.wgsl"));
+    let wanted = [
+        component.contains("fn point(").then_some(points),
+        (component.contains("earlier(") || component.contains("earlier_smooth("))
+            .then_some(history),
+    ];
+    wanted.into_iter().flatten()
 }
 
 /// Where a signal comes from. A slider can follow one of each.
@@ -448,19 +454,20 @@ impl Component {
     /// Turns "line 90: ..." in the whole shader into the right file and line.
     fn locate(&self, error: &str) -> String {
         let parsed = error.strip_prefix("line ").and_then(|e| e.split_once(": "));
-        let Some((line, message)) = parsed.and_then(|(n, m)| Some((n.parse::<usize>().ok()?, m)))
+        let Some((mut line, message)) =
+            parsed.and_then(|(n, m)| Some((n.parse::<usize>().ok()?, m)))
         else {
             return format!("{}.wgsl: {error}", self.name);
         };
-        let own = self.source.trim_end().lines().count();
-        let points = points(&self.source).lines().count();
-        if line > own + points {
-            format!("common.wgsl line {}: {message}", line - own - points)
-        } else if line > own {
-            format!("points.wgsl line {}: {message}", line - own)
-        } else {
-            format!("{}.wgsl line {line}: {message}", self.name)
+        let own = (self.name.as_str(), self.source.trim_end());
+        for (file, source) in std::iter::once(own).chain(extras(&self.source)) {
+            let lines = source.lines().count();
+            if line <= lines {
+                return format!("{file}.wgsl line {line}: {message}");
+            }
+            line -= lines;
         }
+        format!("common.wgsl line {line}: {message}")
     }
 }
 
@@ -2040,7 +2047,7 @@ mod tests {
         assert_eq!(c.locate("oops"), "cube.wgsl: oops");
         assert_eq!(complete(&c.source).lines().nth(own), COMMON.lines().next());
 
-        let c = Component::new("dots".into(), "// Dots (source)\nfn point(".into());
+        let c = Component::new("dots".into(), "// Dots (source)\nfn point( earlier(".into());
         let whole = complete(&c.source);
         for (i, line) in whole.lines().enumerate() {
             let error = c.locate(&format!("line {}: oops", i + 1));
@@ -2048,8 +2055,13 @@ mod tests {
             let at: usize = at.trim_end_matches(": oops").parse().unwrap();
             let source = match file {
                 "dots" => &c.source,
-                "points" => points(&c.source),
-                _ => COMMON,
+                "common" => COMMON,
+                extra => {
+                    extras(&c.source)
+                        .find(|(name, _)| *name == extra)
+                        .unwrap()
+                        .1
+                }
             };
             assert_eq!(source.lines().nth(at - 1), Some(line), "{error}");
         }

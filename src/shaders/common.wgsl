@@ -13,7 +13,9 @@
 //
 // A source returns under(p) plus some light of its own. An operator returns
 // under() at some other point, or in other colours. Fading in and out is done
-// here. before(p) is this component's own last frame, for trails.
+// here. before(p) is this component's own last frame, for trails. earlier(p, seconds)
+// is under(p) up to two seconds ago. It takes a lot of memory, which a component gets
+// only if it calls that.
 //
 // A component can also draw a great many small things, over what part() gives:
 //
@@ -62,6 +64,12 @@ struct Uniforms {
 struct Me {
     amount: f32,
     phase: f32,
+    // For history.wgsl: the place of the newest picture, how many there are, how many
+    // are kept each second, and the age of the newest.
+    newest: f32,
+    kept: f32,
+    rate: f32,
+    age: f32,
     unused1: f32,
     unused2: f32,
 };
