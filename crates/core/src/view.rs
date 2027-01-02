@@ -5,6 +5,7 @@ use crate::help::{self, Panel};
 use crate::input::{KeyCode, KeyEvent};
 use crate::rack::{Rack, WIDTH};
 use crate::settings::Settings;
+use crate::timeline::Look;
 
 /// The least that is left for the picture beside the controls.
 const LEAST: u16 = 20;
@@ -42,8 +43,8 @@ pub struct View {
     open_before: bool,
     help: bool,
     help_before: bool,
-    timeline: bool,
-    timeline_before: bool,
+    timeline: Option<Look>,
+    timeline_before: Option<Look>,
 }
 
 impl View {
@@ -72,9 +73,11 @@ impl View {
         if self.open { WIDTH } else { 0 }
     }
 
-    /// Whether the timeline is showing. The help goes before it, as both are at the top.
-    pub fn timeline(&self, rack: &Rack, room: Room) -> bool {
-        self.timeline && room.kitty && !self.help && !rack.in_gallery()
+    /// What the timeline shows, if you can see it. The help goes before it, as both are at
+    /// the top.
+    pub fn timeline(&self, rack: &Rack, room: Room) -> Option<Look> {
+        let free = room.kitty && !self.help && !rack.in_gallery();
+        self.timeline.filter(|_| free)
     }
 
     /// Whether every key is part of a name.
@@ -131,11 +134,16 @@ impl View {
             KeyCode::Char('t') => {
                 // If the help is over it, this brings it out.
                 let hidden = std::mem::take(&mut self.help);
-                self.timeline = hidden || !self.timeline;
+                self.timeline = match self.timeline {
+                    Some(look) if hidden => Some(look),
+                    None => Some(Look::Waveform),
+                    Some(Look::Waveform) => Some(Look::Spectrogram),
+                    Some(Look::Spectrogram) => None,
+                };
             }
             KeyCode::Esc if self.open => self.switch_controls(room),
             _ if self.open && rack.key(key) => {}
-            KeyCode::Esc if self.timeline => self.timeline = false,
+            KeyCode::Esc if self.timeline.is_some() => self.timeline = None,
             KeyCode::Esc if self.full => {
                 self.full = false;
                 self.help = self.help_before;
@@ -167,8 +175,8 @@ impl View {
         }
         self.help &= !self.open || self.lay_out_help(room).1;
         // The terminal turned out not to show any pictures.
-        if self.timeline && !room.kitty {
-            self.timeline = false;
+        if self.timeline.is_some() && !room.kitty {
+            self.timeline = None;
             rack.tell(NEEDS_KITTY);
         }
     }
@@ -190,7 +198,7 @@ impl View {
             self.open_before = std::mem::take(&mut self.open) || std::mem::take(&mut self.reopen);
         } else {
             self.help |= self.help_before;
-            self.timeline |= self.timeline_before;
+            self.timeline = self.timeline.or(self.timeline_before);
             // In the gallery, `settle` hides them again until that is over.
             if self.open_before && !self.open {
                 self.switch_controls(room);
@@ -435,52 +443,77 @@ mod tests {
     }
 
     #[test]
-    fn the_timeline_gives_way_to_the_rest() {
+    fn t_goes_through_the_looks_of_the_timeline() {
         let mut t = Test::new(WIDE);
-        let shows = |t: &Test| t.view.timeline(&t.rack, t.room);
-        t.keys("t");
-        assert!(shows(&t));
-        t.keys("e");
-        assert!(shows(&t) && t.view.open);
-        // The help is in the same place. `t` brings back the timeline.
-        t.keys("?");
-        assert!(!shows(&t));
-        t.keys("?");
-        assert!(shows(&t));
-        t.keys("?t");
-        assert!(shows(&t) && t.on() == (true, false, false));
-        t.rack.show_gallery(&["cube", "orb"]);
-        t.keys("t");
-        assert!(!shows(&t));
-        t.press(ESC);
-        assert!(shows(&t));
-        for back in [F11, ESC] {
-            t.press(F11);
-            assert!(!shows(&t));
-            t.press(back);
-            assert!(shows(&t));
+        for look in [Some(Look::Waveform), Some(Look::Spectrogram), None] {
+            t.keys("t");
+            assert_eq!(t.view.timeline(&t.rack, t.room), look);
         }
-        // Escape closes it last, and only then quits.
-        t.press(ESC);
-        assert!(shows(&t) && !t.view.open);
-        assert_eq!(t.press(ESC), Action::Nothing);
-        assert!(!shows(&t));
-        assert_eq!(t.press(ESC), Action::Quit);
+        // With the help over nothing, it starts with the first.
+        t.keys("?t");
+        assert_eq!(t.view.timeline, Some(Look::Waveform));
+        // What you open in full screen stays.
+        t.press(F11);
+        t.keys("tt");
+        t.press(F11);
+        assert_eq!(t.view.timeline, Some(Look::Spectrogram));
+    }
+
+    #[test]
+    fn the_timeline_gives_way_to_the_rest() {
+        for (keys, look) in [("t", Look::Waveform), ("tt", Look::Spectrogram)] {
+            let mut t = Test::new(WIDE);
+            let shows = |t: &Test| {
+                let shown = t.view.timeline(&t.rack, t.room);
+                assert!(shown.is_none_or(|l| l == look));
+                shown.is_some()
+            };
+            t.keys(keys);
+            assert!(shows(&t));
+            t.keys("e");
+            assert!(shows(&t) && t.view.open);
+            // The help is in the same place. `t` brings back the timeline.
+            t.keys("?");
+            assert!(!shows(&t));
+            t.keys("?");
+            assert!(shows(&t));
+            t.keys("?t");
+            assert!(shows(&t) && t.on() == (true, false, false));
+            t.rack.show_gallery(&["cube", "orb"]);
+            t.keys("t");
+            assert!(!shows(&t));
+            t.press(ESC);
+            assert!(shows(&t));
+            for back in [F11, ESC] {
+                t.press(F11);
+                assert!(!shows(&t));
+                t.press(back);
+                assert!(shows(&t));
+            }
+            // Escape closes it last, and only then quits.
+            t.press(ESC);
+            assert!(shows(&t) && !t.view.open);
+            assert_eq!(t.press(ESC), Action::Nothing);
+            assert!(!shows(&t));
+            assert_eq!(t.press(ESC), Action::Quit);
+        }
     }
 
     #[test]
     fn the_timeline_needs_kitty_graphics() {
-        let mut t = Test::new(WIDE);
-        t.keys("t");
-        t.room.kitty = false; // nobody read the pictures
-        t.view.settle(&mut t.rack, t.room);
-        assert!(!t.view.timeline && t.rack.news() == Some(NEEDS_KITTY));
+        for keys in ["t", "tt"] {
+            let mut t = Test::new(WIDE);
+            t.keys(keys);
+            t.room.kitty = false; // nobody read the pictures
+            t.view.settle(&mut t.rack, t.room);
+            assert!(t.view.timeline.is_none() && t.rack.news() == Some(NEEDS_KITTY));
+        }
         let mut t = Test::new(Room {
             kitty: false,
             ..WIDE
         });
         t.keys("t");
-        assert!(!t.view.timeline && t.rack.news() == Some(NEEDS_KITTY));
+        assert!(t.view.timeline.is_none() && t.rack.news() == Some(NEEDS_KITTY));
     }
 
     #[test]

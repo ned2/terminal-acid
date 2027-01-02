@@ -55,7 +55,8 @@ Keys: shift with an arrow  select a component    space  bring it in or out
       A  let it change by itself, on drops and beats
       s  save a patch   l  load one   b  look through the gallery
       e  open or close the controls    ?  show all the keys
-      t  show the last minute of the music, and when the triggers fired
+      t  show the last minute of the music, and when the triggers fired; again for its
+         pitches, and again to close it
       i  switch between microphone and system audio
       +/-  sensitivity    q  quit
       F11  full screen: only the picture, until F11 or esc
@@ -352,9 +353,8 @@ fn run(options: &Options, rack: &mut Rack) -> Result<()> {
         rack.update(&levels, time, dt);
         let (layers, blend) = (rack.layers(), rack.blend());
         renderer.frame_rack(&uniforms, &analyser, &layers, blend, &mut pixels)?;
-        if view.timeline(rack, screen.room()) {
-            timeline.draw(&mut pixels, size.0 as usize, &log, dt);
-        }
+        let look = view.timeline(rack, screen.room());
+        timeline.draw(look, &mut pixels, size.0 as usize, &log, dt);
 
         let status = match capture.error() {
             _ if let Some(e) = rack.error() => Some(format!(" shader error: {e}")),
