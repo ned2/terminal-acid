@@ -33,7 +33,7 @@ use patches::{Answer, Entry, Store};
 pub use sidebar::WIDTH;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
-const BUILT_IN: [(&str, &str); 31] = [
+const BUILT_IN: [(&str, &str); 32] = [
     ("waveform", include_str!("shaders/components/waveform.wgsl")),
     (
         "equaliser",
@@ -89,6 +89,7 @@ const BUILT_IN: [(&str, &str); 31] = [
     ("trails", include_str!("shaders/components/trails.wgsl")),
     ("colour", include_str!("shaders/components/colour.wgsl")),
     ("edges", include_str!("shaders/components/edges.wgsl")),
+    ("relief", include_str!("shaders/components/relief.wgsl")),
     ("flood", include_str!("shaders/components/flood.wgsl")),
     ("polar", include_str!("shaders/components/polar.wgsl")),
     // Its tiles would be torn up by anything that comes after.
