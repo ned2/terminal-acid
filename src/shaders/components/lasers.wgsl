@@ -94,7 +94,8 @@ fn part(p: vec2f) -> vec3f {
     let into = smoothstep(0.0, 1.0, u.clock - turn * params.every);
     let calm = 1.0 - 2.4 * into * (1.0 - into); // dimmer on the way, as it goes fast
     let now = pick(i32(turn));
-    let last = pick(i32(turn) - 1);
+    // Before the first turn comes the last one before the clock started again.
+    let last = pick(i32(select(turn, ceil(960.0 / params.every), turn < 1.0)) - 1);
 
     let n = i32(params.count);
     for (var i = 0; i < n && tunnel < 1.0; i++) {

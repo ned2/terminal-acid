@@ -724,10 +724,22 @@ mod tests {
         }
     }
 
-    /// Flying too fast makes the walls flash past.
+    /// Flying too fast makes the walls flash past, and light that changes all at
+    /// once on the beat is no better.
     #[test]
-    fn flying_is_calm_until_you_speed_up() {
-        for names in ["city", "seraph,city", "hexagons,shaft", "matrix,shaft"] {
+    fn components_are_calm_until_you_change_them() {
+        for names in [
+            "city",
+            "seraph,city",
+            "hexagons,shaft",
+            "matrix,shaft",
+            "tesseract",
+            "lasers",
+            "lasers,kaleidoscope",
+            "jellyfish",
+            "omen",
+            "murmuration",
+        ] {
             let (r, mut renderer) = rack(names);
             let film = audition(&mut renderer, &r.slots, 5.0, &|| true);
             assert!(film.is_ok(), "{names}: {:?}", film.err());

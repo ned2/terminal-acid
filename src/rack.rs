@@ -2150,6 +2150,41 @@ mod tests {
         }
     }
 
+    /// The clock in the shaders starts again now and then, which must not show.
+    #[test]
+    fn the_clock_has_no_seam() {
+        use crate::audio::Analyser;
+        use crate::render::Uniforms;
+        let mut renderer = Renderer::new(160, 90).unwrap();
+        let mut r = Rack::new();
+        r.compile(&mut renderer);
+        for name in ["lasers", "jellyfish", "murmuration"] {
+            r.slots.clear();
+            r.fill(name).unwrap();
+            settle(&mut r);
+            let mut at = |clock: f32| {
+                let levels = Levels {
+                    clock,
+                    ..levels(0.0)
+                };
+                let u = Uniforms::new((160, 90), 1.0, 0.0, levels, 0.0);
+                let mut pixels = Vec::new();
+                renderer
+                    .frame_layers(&u, &Analyser::new(), &r.layers(), &mut pixels)
+                    .unwrap();
+                pixels
+            };
+            let mut change = |a: f32, b: f32| -> u32 {
+                let (a, b) = (at(a), at(b));
+                a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b) as u32).sum()
+            };
+            // The same beat in an earlier round of everything that it drives.
+            let (usual, across) = (change(479.99, 480.01), change(959.99, 0.01));
+            println!("{name}: {usual} usually, {across} at the seam");
+            assert!(across <= usual * 2 + 500, "{name}: {usual}, {across}");
+        }
+    }
+
     /// Every component works at any setting: sources light up a black screen,
     /// and operators change what a source drew.
     #[test]
