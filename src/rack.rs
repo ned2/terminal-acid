@@ -33,7 +33,7 @@ use patches::{Answer, Entry, Store};
 pub use sidebar::WIDTH;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
-const BUILT_IN: [(&str, &str); 24] = [
+const BUILT_IN: [(&str, &str); 25] = [
     ("waveform", include_str!("shaders/components/waveform.wgsl")),
     (
         "equaliser",
@@ -59,6 +59,10 @@ const BUILT_IN: [(&str, &str); 24] = [
         include_str!("shaders/components/tesseract.wgsl"),
     ),
     ("lasers", include_str!("shaders/components/lasers.wgsl")),
+    (
+        "jellyfish",
+        include_str!("shaders/components/jellyfish.wgsl"),
+    ),
     // Last, as the other sources are its sky.
     ("city", include_str!("shaders/components/city.wgsl")),
     // Each operator works on what the ones before it made: tiles folded by the
