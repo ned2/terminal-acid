@@ -33,7 +33,7 @@ use patches::{Answer, Entry, Store};
 pub use sidebar::WIDTH;
 
 const COMMON: &str = include_str!("shaders/common.wgsl");
-const BUILT_IN: [(&str, &str); 18] = [
+const BUILT_IN: [(&str, &str); 20] = [
     ("waveform", include_str!("shaders/components/waveform.wgsl")),
     (
         "equaliser",
@@ -53,6 +53,7 @@ const BUILT_IN: [(&str, &str); 18] = [
     ("orb", include_str!("shaders/components/orb.wgsl")),
     ("glyphs", include_str!("shaders/components/glyphs.wgsl")),
     ("matrix", include_str!("shaders/components/matrix.wgsl")),
+    ("seraph", include_str!("shaders/components/seraph.wgsl")),
     // Each operator works on what the ones before it made: tiles folded by the
     // kaleidoscope look better than a tiled kaleidoscope, for example.
     ("tile", include_str!("shaders/components/tile.wgsl")),
@@ -60,6 +61,10 @@ const BUILT_IN: [(&str, &str); 18] = [
     (
         "kaleidoscope",
         include_str!("shaders/components/kaleidoscope.wgsl"),
+    ),
+    (
+        "elsewhere",
+        include_str!("shaders/components/elsewhere.wgsl"),
     ),
     ("twist", include_str!("shaders/components/twist.wgsl")),
     ("trails", include_str!("shaders/components/trails.wgsl")),
@@ -1821,6 +1826,49 @@ mod tests {
             ),
             (size, 0.05)
         );
+    }
+
+    /// Some components move by going round a short loop, which must not show.
+    #[test]
+    fn endless_movement_has_no_seam() {
+        use crate::audio::Analyser;
+        use crate::render::Uniforms;
+        let mut renderer = Renderer::new(160, 90).unwrap();
+        let mut r = Rack::new();
+        r.compile(&mut renderer);
+        for (names, tunnel, seam) in [
+            ("seraph", 0.0, 3.0),
+            ("hexagons,elsewhere", 0.0, 2.0),
+            ("hexagons,elsewhere", 1.0, 2.0),
+        ] {
+            r.slots.clear();
+            r.fill(names).unwrap();
+            settle(&mut r);
+            let slot = r.slots.last_mut().unwrap();
+            for knob in &mut slot.knobs {
+                match knob.param.name.as_str() {
+                    "tunnel" => knob.live = tunnel,
+                    "nest" => knob.live = 0.0, // or it would remember the last one
+                    _ => {}
+                }
+            }
+            let mut at = |phase: f32| {
+                r.slots.last_mut().unwrap().phase = phase;
+                let u = Uniforms::new((160, 90), 1.0, 0.0, levels(0.0), 0.0);
+                let mut pixels = Vec::new();
+                renderer
+                    .frame_layers(&u, &Analyser::new(), &r.layers(), &mut pixels)
+                    .unwrap();
+                pixels
+            };
+            let mut change = |phase: f32| -> u32 {
+                let (a, b) = (at(phase - 0.002), at(phase + 0.002));
+                a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b) as u32).sum()
+            };
+            let (usual, across) = (change(seam - 0.3), change(seam));
+            println!("{names}, tunnel {tunnel}: {usual} usually, {across} at the seam");
+            assert!(usual > 0 && across < usual * 2, "{names}, tunnel {tunnel}");
+        }
     }
 
     /// Every component works at any setting: sources light up a black screen,
