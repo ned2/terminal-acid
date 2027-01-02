@@ -1,7 +1,7 @@
 # /// script
 # dependencies = ["fonttools", "numpy", "pillow", "scipy"]
 # ///
-"""Makes src/shaders/glyphs.png, the symbols that `glyph()` in common.wgsl draws.
+"""Makes crates/core/src/shaders/glyphs.png, the symbols that `glyph()` in common.wgsl draws.
 
 Run it with: uv run tools/glyphs.py
 It needs the Noto fonts, but the program itself doesn't.
@@ -105,7 +105,7 @@ def main():
     cells = np.stack([draw(symbol, fonts) for symbol in symbols])
     rows = cells.reshape(-1, ACROSS, CELL, CELL)
     sheet = rows.transpose(0, 2, 1, 3).reshape(-1, ACROSS * CELL)
-    out = Path(__file__).parent.parent / "src/shaders/glyphs.png"
+    out = Path(__file__).parent.parent / "crates/core/src/shaders/glyphs.png"
     Image.fromarray(sheet).save(out, optimize=True)
     print(f"{out}: {sheet.shape[1]} by {sheet.shape[0]}, {out.stat().st_size // 1024} kB")
 

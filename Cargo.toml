@@ -1,29 +1,18 @@
-[package]
-name = "terminal-acid"
+[workspace]
+members = ["crates/core", "crates/tui"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "A trippy music visualiser for the terminal, with a modular rack for building your own visuals live"
 repository = "https://github.com/ned2/terminal-acid"
 license = "MIT"
 
-[dependencies]
+[workspace.dependencies]
 anyhow = "1.0.105"
 bytemuck = { version = "1.25.2", features = ["derive"] }
-crossterm = "0.29.0"
-libpulse-binding = "2.30.1"
-libpulse-simple-binding = "2.29.0"
 png = "0.18.1"
-pollster = "1.0.3"
-realfft = "3.5.1"
-rustix = { version = "1", default-features = false, features = ["std", "event"] }
-signal-hook = "0.4.7"
-toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
-wgpu = "31.0.1"
-
-# The same version as in wgpu, to check that the shaders would work in browsers.
-[dev-dependencies]
-naga = { version = "31.0.1", features = ["glsl-out", "wgsl-in"] }
 
 # Keep our own code quick in debug builds, and dependencies fully optimised.
 [profile.dev]

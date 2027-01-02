@@ -664,7 +664,7 @@ impl Rack {
         rack
     }
 
-    pub fn new() -> Self {
+    fn new() -> Self {
         let components = BUILT_IN
             .map(|(name, source, spec)| Component::new(name.into(), source.into(), spec.into()));
         Self::with(Settings::shipped(), components.into())

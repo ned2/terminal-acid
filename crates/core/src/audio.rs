@@ -127,6 +127,12 @@ const BANDS: [(f32, f32); 3] = [(20.0, 250.0), (250.0, 2_000.0), (2_000.0, 10_00
 const PEAK_FLOOR: f32 = 0.02;
 const BAND_FLOOR: f32 = 1e-4;
 
+impl Default for Analyser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Analyser {
     pub fn new() -> Self {
         let window = (0..FFT_SIZE)

@@ -1192,12 +1192,22 @@ dependencies = [
  "crossterm",
  "libpulse-binding",
  "libpulse-simple-binding",
+ "png",
+ "rustix",
+ "signal-hook 0.4.7",
+ "terminal-acid-core",
+]
+
+[[package]]
+name = "terminal-acid-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
  "naga",
  "png",
  "pollster",
  "realfft",
- "rustix",
- "signal-hook 0.4.7",
  "toml_edit",
  "wgpu",
 ]

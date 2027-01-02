@@ -66,7 +66,7 @@ Three pairs of operators are different. I compared both orders side by side, wit
 | glitch, twist | **glitch first** (the tears bend with the swirl) | 8 of 8 |
 | trails, edges | trails first (the other way often washes out) | 6 of 8, could be chance |
 
-`in_order` in `src/rack.rs` leaves the operators in the order of `BUILT_IN`, which puts kaleidoscope before tile and twist before glitch: the losing order in both clear cases. I suggest **tile, glitch, kaleidoscope, twist, trails, colour, edges, polar**. Only the three pairs were tested; the rest of that order is a guess. The labels were hidden, but I had formed the idea from earlier sheets and the difference is easy to recognise, so confirm it with your own eye.
+`in_order` in `crates/core/src/rack.rs` leaves the operators in the order of `BUILT_IN`, which puts kaleidoscope before tile and twist before glitch: the losing order in both clear cases. I suggest **tile, glitch, kaleidoscope, twist, trails, colour, edges, polar**. Only the three pairs were tested; the rest of that order is a guess. The labels were hidden, but I had formed the idea from earlier sheets and the difference is easy to recognise, so confirm it with your own eye.
 
 ![Operator order](fitness/order.jpg)
 

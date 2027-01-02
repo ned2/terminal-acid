@@ -60,7 +60,7 @@ pub struct BeatDetector {
 }
 
 impl BeatDetector {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             fft: RealFftPlanner::new().plan_fft_forward(HALF),
             window: (0..HALF)

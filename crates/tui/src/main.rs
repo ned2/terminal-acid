@@ -1,29 +1,7 @@
-mod audio;
-mod beat;
 mod capture;
 mod config;
-mod convert;
-mod drops;
 mod events;
-mod help;
-mod hits;
-mod input;
-mod log;
-mod marks;
-mod patch;
-mod rack;
-mod render;
 mod screen;
-mod settings;
-mod shaders;
-mod signals;
-mod slider;
-mod spec;
-mod status;
-mod storage;
-mod tempo;
-mod timeline;
-mod view;
 
 use std::io::{self, IsTerminal, Write};
 use std::sync::Arc;
@@ -34,18 +12,19 @@ use anyhow::{Context, Result, bail};
 use crossterm::event::{self, Event};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-use audio::{Analyser, BUFFER, Source};
 use capture::Capture;
-use input::{KeyEvent, Mouse, MouseButton};
-use log::Log;
-use marks::Notes;
-use rack::Rack;
-use render::{Renderer, Uniforms};
 use screen::{Screen, Wait};
-use settings::Graphics;
-use storage::Folder;
-use timeline::Timeline;
-use view::{Action, View};
+use terminal_acid_core::audio::{Analyser, BUFFER, Source};
+use terminal_acid_core::input::{KeyEvent, Mouse, MouseButton};
+use terminal_acid_core::log::Log;
+use terminal_acid_core::marks::Notes;
+use terminal_acid_core::rack::Rack;
+use terminal_acid_core::render::{Renderer, Uniforms};
+use terminal_acid_core::settings::Graphics;
+use terminal_acid_core::storage::Folder;
+use terminal_acid_core::timeline::Timeline;
+use terminal_acid_core::view::{Action, View};
+use terminal_acid_core::{audio, beat, convert, marks, rack, status};
 
 const HELP: &str = "\
 terminal-acid: a music visualiser for the terminal
@@ -81,8 +60,8 @@ Keys: shift with an arrow  select a component    space  bring it in or out
       +/-  sensitivity    q  quit
       F11  full screen: only the picture, until F11 or esc
 
-Edits in src/shaders show up as soon as you save. A new .wgsl file in
-src/shaders/components, with a .toml file beside it, becomes a new component.";
+Edits in crates/core/src/shaders show up as soon as you save. A new .wgsl file
+in its components folder, with a .toml file beside it, becomes a new component.";
 
 struct Options {
     /// What to use instead of what the settings say.

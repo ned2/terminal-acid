@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use libpulse_binding::{def::BufferAttr, sample, stream::Direction};
 use libpulse_simple_binding::Simple;
 
-use crate::audio::{BUFFER, RATE, Source, demo};
+use terminal_acid_core::audio::{BUFFER, RATE, Source, demo};
 
 /// Samples per read: about 5 ms.
 const CHUNK: usize = 256;

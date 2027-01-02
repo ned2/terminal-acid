@@ -1,0 +1,21 @@
+[package]
+name = "terminal-acid-core"
+description = "The rack, the sound analysis and the drawing of terminal-acid, without the terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+png.workspace = true
+pollster = "1.0.3"
+realfft = "3.5.1"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+wgpu = "31.0.1"
+
+# The same version as in wgpu, to check that the shaders would work in browsers.
+[dev-dependencies]
+naga = { version = "31.0.1", features = ["glsl-out", "wgsl-in"] }

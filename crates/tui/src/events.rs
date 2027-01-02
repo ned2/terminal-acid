@@ -2,7 +2,7 @@
 
 use crossterm::event::{self, KeyEventKind, KeyModifiers, MouseEventKind};
 
-use crate::input::{self, KeyCode, Mouse, MouseButton};
+use terminal_acid_core::input::{self, KeyCode, Mouse, MouseButton};
 
 /// `None` for a key that is let go, which some terminals report too.
 pub fn key(event: event::KeyEvent) -> Option<input::KeyEvent> {

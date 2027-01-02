@@ -13,10 +13,10 @@ use crossterm::{cursor, execute, terminal};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
-use crate::help::Panel;
-use crate::input::KeyCode;
-use crate::settings::{Graphics, Settings};
-use crate::view::Room;
+use terminal_acid_core::help::Panel;
+use terminal_acid_core::input::KeyCode;
+use terminal_acid_core::settings::{Graphics, Settings};
+use terminal_acid_core::view::Room;
 
 /// The best that this terminal can show.
 pub fn detect() -> Graphics {
@@ -549,9 +549,9 @@ mod tests {
         dim(&mut pixels, 4, 2);
         assert_eq!(pixels[4..8], [84, 84, 84, 255]);
         assert_eq!(pixels[8..12], [255; 4]);
-        let help = crate::help::Panel {
+        let help = terminal_acid_core::help::Panel {
             width: 2,
-            spans: vec![crate::help::Span {
+            spans: vec![terminal_acid_core::help::Span {
                 row: 0,
                 column: 1,
                 style: "",
