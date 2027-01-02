@@ -2,6 +2,7 @@
 //! in history.wgsl.
 
 use std::collections::VecDeque;
+use std::thread::JoinHandle;
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -12,6 +13,8 @@ use super::{HISTORY_FORMAT, REMEMBER, Renderer, compile, pictures};
 const PICTURES: u32 = 128;
 /// How many pixels each has at most. With this, a history takes 66 MB.
 const PIXELS: f32 = 480.0 * 270.0;
+/// One with fewer pixels than this in each is made at once.
+const SMALL: u32 = 160 * 90 + 1;
 /// Seconds between two pictures, at least. Otherwise a fast screen would fill it up
 /// in no time.
 const GAP: f64 = 1.0 / 75.0;
@@ -89,10 +92,9 @@ pub struct History {
 }
 
 impl History {
-    fn new(r: &Renderer) -> Self {
-        let size = size_for(r.size());
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, size: (u32, u32)) -> Self {
         let usage = wgpu::TextureUsages::TEXTURE_BINDING;
-        let texture = pictures(&r.device, size, PICTURES, HISTORY_FORMAT, usage);
+        let texture = pictures(device, size, PICTURES, HISTORY_FORMAT, usage);
         let layer = |i| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -101,10 +103,9 @@ impl History {
                 ..Default::default()
             })
         };
-        let params = super::make_buffer(&r.device, 8, wgpu::BufferUsages::UNIFORM);
+        let params = super::make_buffer(device, 8, wgpu::BufferUsages::UNIFORM);
         let numbers = [size.0 as f32, size.1 as f32];
-        r.queue
-            .write_buffer(&params, 0, bytemuck::cast_slice(&numbers));
+        queue.write_buffer(&params, 0, bytemuck::cast_slice(&numbers));
         Self {
             size,
             all: texture.create_view(&wgpu::TextureViewDescriptor {
@@ -149,6 +150,8 @@ pub struct Recorder {
     pub me: wgpu::Buffer,
     spare: Option<History>,
     idle: u32,
+    /// One that is being made.
+    coming: Option<JoinHandle<History>>,
 }
 
 impl Recorder {
@@ -161,18 +164,29 @@ impl Recorder {
             me,
             spare: None,
             idle: 0,
+            coming: None,
         })
     }
 
-    /// An empty history.
-    pub fn history(&mut self, r: &Renderer) -> History {
-        match self.take_spare() {
-            Some(old) if old.suits(r.size()) => History {
+    /// An empty history, or nothing yet. Getting this much memory takes longer than a
+    /// frame, so that is done on the side. Ask again on the next frame.
+    pub fn history(&mut self, r: &Renderer) -> Option<History> {
+        if let Some(old) = self.spare.take_if(|h| h.suits(r.size())) {
+            return Some(History {
                 times: Times::default(),
                 ..old
-            },
-            _ => History::new(r),
+            });
         }
+        let size = size_for(r.size());
+        if size.0 * size.1 < SMALL {
+            return Some(History::new(&r.device, &r.queue, size));
+        }
+        if self.coming.is_none() {
+            let (device, queue) = (r.device.clone(), r.queue.clone());
+            let make = move || History::new(&device, &queue, size);
+            self.coming = Some(std::thread::spawn(make));
+        }
+        None
     }
 
     pub fn take_spare(&mut self) -> Option<History> {
@@ -188,6 +202,9 @@ impl Recorder {
 
     /// Call this every frame, to let go of memory that nothing uses.
     pub fn tidy(&mut self) {
+        if let Some(made) = self.coming.take_if(|c| c.is_finished()) {
+            self.give_back(made.join().ok());
+        }
         self.idle += 1;
         if self.idle > PATIENCE {
             self.spare = None;
@@ -219,6 +236,25 @@ mod tests {
         assert_eq!(times.moment().kept, 9.0);
         times.next(5.0);
         assert_eq!(times.moment().kept, 1.0);
+    }
+
+    #[test]
+    fn memory_is_used_again_soon_or_let_go() {
+        let r = Renderer::new(64, 36).unwrap();
+        let me = super::super::make_buffer(&r.device, 64, wgpu::BufferUsages::UNIFORM);
+        let layout = super::super::make_layout(&r.device);
+        let mut recorder = Recorder::new(&r, &layout, me).unwrap();
+        for (frames, kept) in [(10, true), (400, false)] {
+            let mut history = recorder.history(&r).unwrap();
+            history.next(0.1);
+            recorder.give_back(Some(history));
+            (0..frames).for_each(|_| recorder.tidy());
+            let spare = recorder.take_spare();
+            assert_eq!(spare.is_some(), kept);
+            recorder.give_back(spare);
+            let again = recorder.history(&r).unwrap();
+            assert_eq!(again.moment(), Moment::default(), "it starts empty");
+        }
     }
 
     #[test]

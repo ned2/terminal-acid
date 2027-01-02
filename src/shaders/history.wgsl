@@ -18,6 +18,9 @@ fn pictures_ago(seconds: f32) -> f32 {
 
 // under(p) so many seconds ago. When there is nothing that old yet, it is the oldest.
 fn earlier(p: vec2f, seconds: f32) -> vec3f {
+    if me.kept < 1.0 {
+        return under(p); // there is no memory for it yet
+    }
     let uv = p / aspect() * 0.5 + 0.5;
     let f = pictures_ago(seconds);
     if f <= 0.0 {
@@ -31,7 +34,7 @@ fn earlier(p: vec2f, seconds: f32) -> vec3f {
 fn earlier_smooth(p: vec2f, seconds: f32) -> vec3f {
     const REACH: f32 = 4.0; // pixels of a kept picture
     let f = pictures_ago(seconds);
-    if f <= 0.0 {
+    if f <= 0.0 || me.kept < 1.0 {
         return earlier(p, seconds);
     }
     let uv = p / aspect() * 0.5 + 0.5;

@@ -401,20 +401,19 @@ impl Renderer {
                 }
                 slot
             });
-            let past = if component.remembers {
-                let history = slot
-                    .history
-                    .get_or_insert_with(|| layers.recorder.history(self));
+            if component.remembers && slot.history.is_none() {
+                slot.history = layers.recorder.history(self);
+            }
+            let mut past = Moment::default();
+            if let Some(history) = &mut slot.history {
                 let recorder = &layers.recorder;
                 let inputs = (&below, &recorder.me);
                 let bind = self.bind(&layers.layout, &layers.black, &history.params, inputs);
                 if let Some(into) = history.next(dt) {
                     super::draw(encoder, &recorder.pipeline, &bind, into);
                 }
-                history.moment()
-            } else {
-                Moment::default()
-            };
+                past = history.moment();
+            }
             let me = Me {
                 amount: layer.amount,
                 phase: layer.phase,
